@@ -1,0 +1,8 @@
+Dusky
+Copyright 2026 Velos IO / Dusky Contributors
+
+This product includes software licensed under the Apache License, Version 2.0.
+
+Bundled third-party web UI assets (marked, DOMPurify, Mermaid) and their
+respective licenses and attributions are documented in:
+  crates/dusky-core/assets/vendor/THIRD-PARTY-NOTICES.txt

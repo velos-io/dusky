@@ -1,0 +1,29 @@
+!status.log
+/target
+/dist
+
+# Local environment and secrets
+.agent.env
+.env
+.env.*
+!config/agent.env.example
+
+# Local workspace & OS artefacts
+.DS_Store
+DUAL_AGENT.json
+/agent-work
+.worktrees/
+
+# Task execution claims (T21)
+.execution.lock
+.execution.lock.recover
+
+# SQLite databases
+*.db
+*.db-shm
+*.db-wal
+
+agent-work/log/T*
+.done
+_adhoc.md
+*.pid

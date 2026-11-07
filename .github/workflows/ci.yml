@@ -1,0 +1,56 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  lint-and-test:
+    name: Lint & Test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - ubuntu-latest
+          - macos-14
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Cargo registry & build artefacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Check formatting and Clippy lints
+        run: |
+          cargo fmt --all -- --check
+          cargo clippy --workspace --all-targets --all-features -- -D warnings
+
+      - name: Run Rust workspace unit & integration tests
+        env:
+          BOT_TOKEN: ""
+          CHAT_ID: ""
+          TELEGRAM_NOTIFIER_SH: ""
+        run: cargo test --workspace --all-targets --all-features
+
+      - name: Run shell regression smoke tests
+        env:
+          BOT_TOKEN: ""
+          CHAT_ID: ""
+          TELEGRAM_NOTIFIER_SH: ""
+        run: |
+          for test in tests/test_*.sh; do
+            echo "=== Running $test ==="
+            bash "$test"
+          done
