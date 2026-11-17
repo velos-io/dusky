@@ -1,0 +1,21 @@
+[package]
+name = "dusky-core"
+description = "Core orchestration engine, SQLite store, worktree manager, and embedded web UI for Dusky"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme = "../../README.md"
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+thiserror.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+serde_yaml.workspace = true
+rusqlite.workspace = true
+tempfile.workspace = true
+
