@@ -1,0 +1,1465 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>dusky | Agentic Dev UI</title>
+    <style>
+/* __DUSKY_STYLES__ */
+    </style>
+    <style>
+        .markdown-body { overflow-x:auto; overflow-y:visible; overflow-wrap:anywhere; padding:0.75rem; line-height:1.6; }
+        .markdown-body table { border-collapse:collapse; width:100%; }
+        .markdown-body th, .markdown-body td { border:1px solid var(--border); padding:0.4rem; text-align:left; }
+        .markdown-body pre { white-space:pre-wrap; background:var(--bg-elevated); padding:0.75rem; }
+        .markdown-body svg { max-width:100%; height:auto; }
+        #inspector-artifacts summary { cursor:pointer; padding:0.5rem; font-weight:600; }
+        .artifact-card {
+            background: var(--bg-surface);
+            border: 1px solid var(--border);
+            border-radius: 8px;
+            margin-bottom: 0.75rem;
+            overflow: hidden;
+            box-shadow: 0 1px 4px rgba(0,0,0,0.1);
+            transition: border-color 0.15s ease;
+        }
+        .artifact-card:hover {
+            border-color: var(--border-hover, #64748b);
+        }
+        .artifact-card-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            background: var(--bg-elevated);
+            padding: 0.55rem 0.85rem;
+            border-bottom: 1px solid var(--border);
+            font-size: 0.82rem;
+            font-weight: 600;
+            cursor: pointer;
+            user-select: none;
+            transition: background 0.15s ease;
+            position: sticky;
+            top: 0;
+            z-index: 5;
+        }
+        .artifact-card-header:hover {
+            background: rgba(148, 163, 184, 0.12);
+        }
+        .artifact-card.collapsed .artifact-card-header {
+            border-bottom: none;
+            position: static;
+        }
+        .artifact-card.collapsed .artifact-body {
+            display: none;
+        }
+        .artifact-body {
+            max-height: none;
+            overflow: visible;
+        }
+        .artifact-body .terminal-block,
+        .artifact-card .terminal-block,
+        #inspector-artifacts .terminal-block {
+            max-height: none;
+            overflow-y: visible;
+        }
+        .icon-action-btn {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            padding: 0.28rem 0.42rem;
+            line-height: 1;
+        }
+        @media print {
+            .modal-backdrop.open,
+            .modal-card.log-modal,
+            .inspector-body,
+            .phase-markdown-preview,
+            .terminal-block,
+            .artifact-body,
+            .artifact-card {
+                position: static !important;
+                max-height: none !important;
+                height: auto !important;
+                overflow: visible !important;
+                box-shadow: none !important;
+            }
+        }
+        .artifact-accordion-chevron {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            width: 14px;
+            height: 14px;
+            margin-right: 0.35rem;
+            color: var(--text-dim);
+            transition: transform 0.18s ease;
+            flex-shrink: 0;
+        }
+        .artifact-card.collapsed .artifact-accordion-chevron {
+            transform: rotate(-90deg);
+        }
+        .artifact-badge-num {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            background: var(--accent);
+            color: var(--bg-base);
+            width: 22px;
+            height: 22px;
+            border-radius: 50%;
+            font-size: 0.72rem;
+            font-weight: 700;
+            margin-right: 0.4rem;
+            flex-shrink: 0;
+            cursor: pointer;
+            transition: transform 0.15s ease, filter 0.15s ease;
+        }
+        .artifact-card-header:hover .artifact-badge-num {
+            filter: brightness(1.1);
+        }
+        .artifact-body {
+            padding: 0.75rem;
+            max-height: none;
+            overflow: visible;
+        }
+        .finops-modal-card {
+            max-width: 1080px;
+            width: 95vw;
+            max-height: 90vh;
+            padding: 1.5rem;
+            display: flex;
+            flex-direction: column;
+            gap: 0.85rem;
+        }
+        .docs-modal-card {
+            max-width: 1080px;
+            width: 95vw;
+            height: 90vh;
+            max-height: 90vh;
+            padding: 1.5rem;
+            display: flex;
+            flex-direction: column;
+            gap: 0.75rem;
+        }
+        .docs-iframe-wrap {
+            flex: 1;
+            min-height: 0;
+            border: 1px solid var(--border);
+            border-radius: 8px;
+            overflow: hidden;
+            background: var(--bg-surface);
+        }
+        .docs-iframe {
+            width: 100%;
+            height: 100%;
+            border: none;
+            display: block;
+            background: #ffffff;
+        }
+        .finops-body {
+            overflow-y: auto;
+            display: flex;
+            flex-direction: column;
+            gap: 0.85rem;
+            padding-right: 0.2rem;
+        }
+        .finops-table {
+            width: 100%;
+            border-collapse: collapse;
+            font-size: 0.78rem;
+            background: var(--bg-surface);
+            border: 1px solid var(--border);
+            border-radius: 8px;
+            overflow: hidden;
+        }
+        .finops-table th, .finops-table td {
+            padding: 0.5rem 0.65rem;
+            border-bottom: 1px solid var(--border);
+            text-align: left;
+        }
+        .finops-table th {
+            background: var(--bg-elevated);
+            color: var(--text-dim);
+            font-weight: 600;
+            font-size: 0.72rem;
+            text-transform: uppercase;
+            letter-spacing: 0.03em;
+        }
+        .finops-table td.num, .finops-table th.num {
+            text-align: right;
+            font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+            white-space: nowrap;
+        }
+        .finops-task-link {
+            background: none;
+            border: none;
+            padding: 0;
+            color: var(--accent);
+            font-weight: 700;
+            font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+            cursor: pointer;
+            text-decoration: underline;
+        }
+        .finops-card-btn {
+            color: var(--text-dim);
+        }
+        .finops-card-btn:hover {
+            color: var(--accent);
+        }
+        .finops-scope-tabs {
+            display: inline-flex;
+            align-items: center;
+            background: var(--bg-elevated);
+            border: 1px solid var(--border);
+            border-radius: 8px;
+            padding: 2px;
+            gap: 2px;
+        }
+        .finops-scope-tab {
+            border: none;
+            background: transparent;
+            color: var(--text-dim);
+            font-size: 0.74rem;
+            font-weight: 600;
+            padding: 0.28rem 0.65rem;
+            border-radius: 6px;
+            cursor: pointer;
+            transition: background 0.15s ease, color 0.15s ease;
+        }
+        .finops-scope-tab.active {
+            background: var(--accent);
+            color: #ffffff;
+        }
+        .finops-current-pill {
+            display: inline-block;
+            font-size: 0.65rem;
+            font-weight: 600;
+            text-transform: uppercase;
+            letter-spacing: 0.03em;
+            margin-left: 0.4rem;
+            padding: 0.08rem 0.4rem;
+            border-radius: 999px;
+            background: rgba(59, 130, 246, 0.15);
+            color: var(--accent);
+        }
+        .finops-project-subpath {
+            display: block;
+            font-size: 0.68rem;
+            color: var(--text-dim);
+            font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+            max-width: 320px;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+        }
+        .task-card.repo-accent-0 { border-bottom: 4px solid var(--repo-pastel-0); }
+        .task-card.repo-accent-1 { border-bottom: 4px solid var(--repo-pastel-1); }
+        .task-card.repo-accent-2 { border-bottom: 4px solid var(--repo-pastel-2); }
+        .task-card.repo-accent-3 { border-bottom: 4px solid var(--repo-pastel-3); }
+        .task-card.repo-accent-4 { border-bottom: 4px solid var(--repo-pastel-4); }
+        .task-card.repo-accent-5 { border-bottom: 4px solid var(--repo-pastel-5); }
+        .task-card.repo-accent-6 { border-bottom: 4px solid var(--repo-pastel-6); }
+        .repo-badge {
+            display: inline-flex;
+            align-items: center;
+            gap: 0.3rem;
+            font-size: 0.68rem;
+            font-weight: 600;
+            padding: 0.12rem 0.48rem;
+            border-radius: 999px;
+            background: var(--bg-elevated);
+            border: 1px solid var(--border);
+            color: var(--text-main);
+            max-width: 165px;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+        }
+        .repo-swatch {
+            display: inline-block;
+            width: 9px;
+            height: 9px;
+            border-radius: 50%;
+            flex-shrink: 0;
+        }
+        .worktree-badge {
+            display: inline-flex;
+            align-items: center;
+            gap: 0.2rem;
+            font-size: 0.65rem;
+            font-weight: 600;
+            padding: 0.1rem 0.42rem;
+            border-radius: 999px;
+            background: rgba(16, 185, 129, 0.12);
+            border: 1px solid rgba(16, 185, 129, 0.35);
+            color: #34d399;
+            max-width: 120px;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+            flex-shrink: 0;
+        }
+        [data-theme="light"] .worktree-badge {
+            color: #047857;
+            background: rgba(16, 185, 129, 0.14);
+        }
+        .inspector-worktree-panel {
+            margin: 0.65rem 0 0.85rem;
+            padding: 0.65rem 0.75rem;
+            border-radius: 8px;
+            border: 1px solid var(--border);
+            background: var(--bg-elevated);
+            font-size: 0.78rem;
+        }
+        .inspector-worktree-panel[hidden] { display: none !important; }
+        .inspector-worktree-title {
+            font-weight: 600;
+            font-size: 0.8rem;
+            margin-bottom: 0.45rem;
+            color: var(--text-main);
+        }
+        .inspector-worktree-details {
+            display: grid;
+            grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+            gap: 0.35rem 0.75rem;
+            margin: 0;
+        }
+        .inspector-worktree-details > div {
+            display: flex;
+            gap: 0.35rem;
+            align-items: baseline;
+            min-width: 0;
+        }
+        .inspector-worktree-details dt {
+            margin: 0;
+            font-weight: 600;
+            color: var(--text-dim);
+            flex-shrink: 0;
+        }
+        .inspector-worktree-details dd {
+            margin: 0;
+            min-width: 0;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+        }
+        .repo-badge-group {
+            display: inline-flex;
+            align-items: center;
+            gap: 0.25rem;
+            flex-wrap: wrap;
+            min-width: 0;
+        }
+        .repo-tag-list {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 0.4rem;
+            margin-bottom: 0.5rem;
+        }
+        .repo-tag-chip {
+            display: inline-flex;
+            align-items: center;
+            gap: 0.35rem;
+            padding: 0.22rem 0.5rem;
+            border-radius: 999px;
+            background: var(--bg-elevated);
+            border: 1px solid var(--border);
+            color: var(--text-main);
+            font-size: 0.78rem;
+            font-weight: 600;
+        }
+        .repo-tag-remove {
+            border: none;
+            background: transparent;
+            color: var(--text-dim);
+            cursor: pointer;
+            font-size: 0.88rem;
+            line-height: 1;
+            padding: 0 0.1rem;
+        }
+        .repo-tag-remove:hover {
+            color: #ef4444;
+        }
+        .repos-modal-card {
+            width: 100%;
+            max-width: 720px;
+        }
+        .repo-list-row {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 0.75rem;
+            padding: 0.65rem 0.75rem;
+            border: 1px solid var(--border);
+            border-radius: 8px;
+            background: var(--bg-elevated);
+            margin-bottom: 0.5rem;
+        }
+        .repo-list-main {
+            display: flex;
+            align-items: center;
+            gap: 0.65rem;
+            min-width: 0;
+            flex: 1;
+        }
+        .repo-path-mono {
+            display: block;
+            font-size: 0.72rem;
+            color: var(--text-dim);
+            font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+        }
+        .repo-inline-error {
+            font-size: 0.78rem;
+            color: #ef4444;
+            background: rgba(239, 68, 68, 0.1);
+            border: 1px solid rgba(239, 68, 68, 0.35);
+            border-radius: 6px;
+            padding: 0.45rem 0.65rem;
+            margin-bottom: 0.75rem;
+        }
+        .form-group[hidden], .repo-inline-error[hidden] {
+            display: none !important;
+        }
+        .artifact-time {
+            font-size: 0.72rem;
+            font-weight: 500;
+            color: var(--text-dim);
+            background: var(--bg-surface);
+            border: 1px solid var(--border);
+            border-radius: 4px;
+            padding: 0.12rem 0.45rem;
+            font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+        }
+        .new-task-tabs {
+            display: flex;
+            gap: 0.35rem;
+            background: var(--bg-surface);
+            border: 1px solid var(--border);
+            border-radius: 8px;
+            padding: 0.25rem;
+            margin-bottom: 1rem;
+        }
+        .new-task-tab {
+            flex: 1;
+            background: transparent;
+            border: none;
+            color: var(--text-dim);
+            font-size: 0.84rem;
+            font-weight: 600;
+            padding: 0.45rem 0.75rem;
+            border-radius: 6px;
+            cursor: pointer;
+            transition: background 0.15s ease, color 0.15s ease;
+        }
+        .new-task-tab.active {
+            background: var(--accent);
+            color: #fff;
+        }
+        .schedule-config-box {
+            background: var(--bg-surface);
+            border: 1px solid var(--border);
+            border-radius: 8px;
+            padding: 0.75rem 0.85rem;
+            margin-bottom: 0.85rem;
+        }
+        .schedule-row {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 0.65rem;
+        }
+        .schedule-item {
+            display: flex;
+            flex-direction: column;
+            gap: 0.4rem;
+            padding: 0.75rem 0.85rem;
+            border: 1px solid var(--border);
+            border-radius: 8px;
+            background: var(--bg-surface);
+            margin-bottom: 0.65rem;
+        }
+        .schedule-item-top {
+            display: flex;
+            justify-content: space-between;
+            align-items: flex-start;
+            gap: 0.75rem;
+        }
+        .schedule-item-meta {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 0.5rem 0.85rem;
+            font-size: 0.76rem;
+            color: var(--text-dim);
+        }
+        .schedule-status-pill {
+            display: inline-flex;
+            align-items: center;
+            padding: 0.12rem 0.48rem;
+            border-radius: 999px;
+            font-size: 0.7rem;
+            font-weight: 600;
+            border: 1px solid var(--border);
+        }
+        .schedule-status-pill.active {
+            color: var(--badge-ok);
+            border-color: var(--badge-ok);
+        }
+        .schedule-status-pill.paused {
+            color: var(--text-dim);
+        }
+    </style>
+</head>
+<body>
+    <header>
+        <div class="brand-container">
+            <span class="logo-symbol">🌊</span>
+            <div class="brand-title">
+                dusky
+                <span class="tag">v__DUSKY_VERSION__</span>
+            </div>
+        </div>
+        <div class="header-actions">
+            <div class="health-badge">
+                <span class="pulse-dot"></span>
+                <span id="health-label">Serving: OK</span>
+            </div>
+            <div id="slots-badge" class="health-badge" style="cursor:pointer;" onclick="openSettingsModal()" title="Active semaphore execution slots">
+                <span style="display:inline-flex; align-items:center; gap:0.35rem;">🔌 Slots: <strong id="slots-summary">0/1</strong></span>
+            </div>
+            <button class="action-btn" id="repos-btn" onclick="openReposModal()" title="Repositories — Manage Git projects" aria-label="Manage repositories"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z"/></svg><span id="repos-header-badge" style="font-size:0.72rem; font-weight:600; margin-left:0.25rem; display:none;"></span></button>
+            <button class="action-btn" id="schedules-btn" onclick="openSchedulesModal()" title="Scheduled Tasks — Recurring autonomous runs" aria-label="Manage scheduled tasks"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg><span id="schedules-header-badge" style="font-size:0.72rem; font-weight:600; margin-left:0.25rem; display:none;"></span></button>
+            <button class="action-btn" id="finops-btn" onclick="openFinOpsModal()" title="FinOps — Token &amp; Cost Telemetry" aria-label="FinOps token and cost telemetry"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M14.8 9a2.5 2.5 0 0 0-2.3-1.5h-1a2 2 0 0 0 0 4h1a2 2 0 0 1 0 4h-1a2.5 2.5 0 0 1-2.3-1.5M12 6v1.5M12 16.5V18"/></svg><span id="finops-header-badge" style="font-size:0.72rem; font-weight:600; margin-left:0.25rem; display:none;"></span></button>
+            <button class="action-btn" id="bin-btn" onclick="openBinModal()" title="Recycle bin for deleted tasks" aria-label="Recycle bin for deleted tasks"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18M9 6V4h6v2M5 6l1 14h12l1-14M10 10v6M14 10v6"/></svg> <span class="notification-badge" id="bin-count">0</span></button>
+            <button class="action-btn icon-btn" id="docs-btn" onclick="openDocsModal()" title="Help &amp; User Guide" aria-label="Help and documentation"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M9.5 9.5a2.5 2.5 0 0 1 4.9.8c0 1.7-2.4 2.1-2.4 3.4"/><circle cx="12" cy="17.2" r="0.6" fill="currentColor"/></svg></button>
+            <button class="action-btn icon-btn" onclick="openSettingsModal()" title="Settings & Concurrency">⚙️</button>
+            <button class="action-btn icon-btn" onclick="refreshBoard()" title="Refresh board" aria-label="Refresh board" style="color:var(--text-dim);"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 7v5h-5M4 17v-5h5M6.1 7a7 7 0 0 1 11.6-2L20 8M4 16l2.3 3A7 7 0 0 0 17.9 17"/></svg></button>
+            <button class="action-btn btn-primary" onclick="openNewTaskModal()">+ New Task</button>
+        </div>
+    </header>
+
+    <main>
+        <div class="board-controls">
+            <div class="board-stats">
+                Agentic Pipeline Board &bull; Real-time SQLite Logging &bull; Flow Gate Tracking
+            </div>
+            <div style="display:flex; gap:0.85rem; align-items:center; flex-wrap:wrap;">
+                <div class="board-priority-control">
+                    <label for="board-priority-filter">Priority</label>
+                    <div class="dusky-select" id="board-priority-dropdown" data-select-id="board-priority-filter">
+                        <select id="board-priority-filter" class="dusky-select-native" tabindex="-1" aria-hidden="true" onchange="handleBoardFilterChange('board-priority-filter')">
+                            <option value="" selected>All priorities</option>
+                            <option value="HIGH">High</option>
+                            <option value="MEDIUM">Medium</option>
+                            <option value="LOW">Low</option>
+                        </select>
+                        <button type="button" id="board-priority-trigger" class="dusky-select-trigger" role="combobox" aria-haspopup="listbox" aria-expanded="false" aria-controls="board-priority-menu" aria-label="Priority" onclick="toggleDuskySelect('board-priority-filter')" onkeydown="handleDuskySelectKeydown(event, 'board-priority-filter')">
+                            <span class="dusky-select-label" id="board-priority-label">All priorities</span>
+                            <svg class="dusky-select-chevron ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
+                        </button>
+                        <div id="board-priority-menu" class="dusky-select-menu" role="listbox" aria-label="Priority options" hidden></div>
+                    </div>
+                </div>
+                <div class="board-priority-control">
+                    <label for="board-status-filter">Workflow status</label>
+                    <div class="dusky-select" id="board-status-dropdown" data-select-id="board-status-filter">
+                        <select id="board-status-filter" class="dusky-select-native" tabindex="-1" aria-hidden="true" onchange="handleBoardFilterChange('board-status-filter')">
+                            <option value="" selected>All statuses</option>
+                        </select>
+                        <button type="button" id="board-status-trigger" class="dusky-select-trigger" role="combobox" aria-haspopup="listbox" aria-expanded="false" aria-controls="board-status-menu" aria-label="Workflow status" onclick="toggleDuskySelect('board-status-filter')" onkeydown="handleDuskySelectKeydown(event, 'board-status-filter')">
+                            <span class="dusky-select-label" id="board-status-label">All statuses</span>
+                            <svg class="dusky-select-chevron ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
+                        </button>
+                        <div id="board-status-menu" class="dusky-select-menu" role="listbox" aria-label="Workflow status options" hidden></div>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <div id="created-task-notice" hidden style="margin-bottom: 0.75rem;">
+            <span id="created-task-message" role="status"></span>
+            <button id="reveal-created-task" class="action-btn" type="button">Reveal task</button>
+        </div>
+
+        <div class="swimlane-container" id="task-board" role="region" aria-label="Task board" tabindex="-1">
+            <!-- TO DO -->
+            <div class="swimlane">
+                <div class="lane-header" style="border-left: 4px solid var(--swimlane-todo);">
+                    <span>To Do</span>
+                    <span class="lane-badge" id="count-todo">0</span>
+                </div>
+                <div class="lane-body" id="lane-todo">
+                    <div class="empty-placeholder">No tasks in to do</div>
+                </div>
+            </div>
+
+            <!-- IN PROGRESS -->
+            <div class="swimlane">
+                <div class="lane-header" style="border-left: 4px solid var(--swimlane-progress);">
+                    <span>In Progress</span>
+                    <span class="lane-badge" id="count-progress">0</span>
+                </div>
+                <div class="lane-body" id="lane-progress">
+                    <div class="empty-placeholder">No active execution</div>
+                </div>
+            </div>
+
+            <!-- REVIEW -->
+            <div class="swimlane">
+                <div class="lane-header" style="border-left: 4px solid var(--swimlane-review);">
+                    <span>Review</span>
+                    <span class="lane-badge" id="count-review">0</span>
+                </div>
+                <div class="lane-body" id="lane-review">
+                    <div class="empty-placeholder">No tasks under review</div>
+                </div>
+            </div>
+
+            <!-- COMPLETED -->
+            <div class="swimlane">
+                <div class="lane-header" style="border-left: 4px solid var(--swimlane-completed);">
+                    <span>Completed</span>
+                    <span class="lane-badge" id="count-completed">0</span>
+                </div>
+                <div class="lane-body" id="lane-completed">
+                    <div class="empty-placeholder">No completed tasks</div>
+                </div>
+            </div>
+
+        </div>
+
+        <h2 class="visually-hidden" id="attention-drawer-label">Attention drawer</h2>
+        <div id="attention-drawer" class="attention-drawer" role="region" aria-labelledby="attention-drawer-label" aria-hidden="true">
+            <div class="attention-drawer-header">
+                <span>Attention — blocked or awaiting input</span>
+                <button type="button" class="action-btn" style="padding:0.25rem 0.65rem; font-size:0.75rem;" onclick="setAttentionDrawerOpen(false)">Close</button>
+            </div>
+            <div id="attention-drawer-track" class="attention-drawer-track" role="list" aria-label="Tasks needing attention"></div>
+        </div>
+        <button type="button" id="attention-tab" class="attention-tab" hidden aria-controls="attention-drawer" aria-expanded="false" onclick="toggleAttentionDrawer()">Attention (<span id="attention-tab-count">0</span>)</button>
+    </main>
+
+    <!-- Modal dialogue for creating new task -->
+    <div id="new-task-modal" class="modal-backdrop">
+        <div class="modal-card">
+            <div class="modal-header">
+                <h2 id="new-task-modal-title">Create New Task</h2>
+                <button class="btn-close" onclick="closeNewTaskModal()">&times;</button>
+            </div>
+            <div class="new-task-tabs" role="tablist" aria-label="Task creation mode">
+                <button type="button" id="tab-new-task-once" class="new-task-tab active" role="tab" aria-selected="true" onclick="switchNewTaskTab('task')">Task</button>
+                <button type="button" id="tab-new-task-scheduled" class="new-task-tab" role="tab" aria-selected="false" onclick="switchNewTaskTab('scheduled')">Scheduled</button>
+            </div>
+            <form id="new-task-form" onsubmit="handleCreateTask(event)">
+                <div class="form-group" id="task-repo-group" hidden>
+                    <label for="task-repo-trigger">Repositories (Scope)</label>
+                    <div id="task-repo-tags" class="repo-tag-list" aria-label="Selected repositories"></div>
+                    <div class="dusky-select dusky-select-block" id="task-repo-dropdown" data-select-id="task-repo">
+                        <select id="task-repo" name="repo_id" class="dusky-select-native" tabindex="-1" aria-hidden="true" onchange="handleAddTaskRepoFromSelect(this.value)"></select>
+                        <button type="button" id="task-repo-trigger" class="dusky-select-trigger" role="combobox" aria-haspopup="listbox" aria-expanded="false" aria-controls="task-repo-menu" aria-label="Add repository to scope" onclick="toggleDuskySelect('task-repo')" onkeydown="handleDuskySelectKeydown(event, 'task-repo')">
+                            <span class="dusky-select-label" id="task-repo-label">+ Add repository to scope...</span>
+                            <svg class="dusky-select-chevron ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
+                        </button>
+                        <div id="task-repo-menu" class="dusky-select-menu" role="listbox" aria-label="Repository options" hidden></div>
+                    </div>
+                    <small style="color:var(--text-dim); display:block; margin-top:0.25rem;">
+                        First repository hosts task artefacts; agent access is strictly limited to the selected folder(s).
+                    </small>
+                </div>
+                <div class="form-group">
+                    <label for="task-title">Title *</label>
+                    <input type="text" id="task-title" required placeholder="Descriptive task title (slug is derived automatically)" />
+                </div>
+                <div class="form-group">
+                    <label for="task-priority">Priority</label>
+                    <select id="task-priority">
+                        <option value="HIGH" selected>High</option>
+                        <option value="MEDIUM">Medium</option>
+                        <option value="LOW">Low</option>
+                    </select>
+                </div>
+                <div class="form-group">
+                    <label for="task-mode">Mode</label>
+                    <select id="task-mode" class="dusky-select-native">
+                        <option value="auto" selected>Auto (Triage)</option>
+                        <option value="answer">Answer (One-shot)</option>
+                        <option value="research">Research</option>
+                        <option value="quick_fix">Quick Fix</option>
+                        <option value="feature">Feature (Full Flow)</option>
+                        <option value="initiative">Initiative (Decompose)</option>
+                    </select>
+                    <small style="color:var(--text-dim); display:block; margin-top:0.25rem;">
+                        Auto runs Stage 0 triage; other modes skip triage and use the selected pipeline profile.
+                    </small>
+                </div>
+                <div class="form-group">
+                    <label for="task-desc">Description</label>
+                    <textarea id="task-desc" rows="3" placeholder="Brief outline of objectives..."></textarea>
+                </div>
+                <div class="form-group" id="task-worktree-group">
+                    <label for="task-worktree-mode">Worktree</label>
+                    <select id="task-worktree-mode" onchange="updateNewTaskWorktreeVisibility()">
+                        <option value="main" selected>Main (default)</option>
+                        <option value="new">Create in new worktree (.worktrees/&lt;slug&gt;)</option>
+                        <option value="existing">Use existing registered worktree</option>
+                    </select>
+                    <input type="text" id="task-worktree-new-name" class="form-control" style="margin-top:0.45rem;" placeholder="Worktree slug (defaults from title)" hidden />
+                    <select id="task-worktree-existing" class="form-control" style="margin-top:0.45rem;" hidden></select>
+                    <div id="task-worktree-options-group" style="display:flex; flex-direction:column; gap:0.35rem; margin-top:0.5rem;" hidden>
+                        <label style="display:flex; align-items:center; gap:0.45rem; cursor:pointer; font-weight:normal; font-size:0.82rem;">
+                            <input type="checkbox" id="task-integrate-main-on-complete" checked />
+                            <span>Integrate into main when the task completes</span>
+                        </label>
+                    </div>
+                    <small style="color:var(--text-dim); display:block; margin-top:0.35rem;">
+                        Worktree tasks run in an isolated Git checkout. When integration is enabled, Dusky rebases onto main then fast-forward merges into main after git-commit.
+                    </small>
+                </div>
+                <div id="schedule-config-group" class="schedule-config-box" hidden>
+                    <div class="schedule-row">
+                        <div class="form-group" style="margin-bottom:0.5rem;">
+                            <label for="schedule-kind">Cadence</label>
+                            <select id="schedule-kind" onchange="updateScheduleCadenceFields()">
+                                <option value="daily" selected>Daily</option>
+                                <option value="hourly">Hourly</option>
+                                <option value="interval">Every N minutes (min 15)</option>
+                                <option value="weekly">Weekly</option>
+                            </select>
+                        </div>
+                        <div class="form-group" id="schedule-interval-group" style="margin-bottom:0.5rem;" hidden>
+                            <label for="schedule-interval-mins">Every (minutes, min 15)</label>
+                            <input type="number" id="schedule-interval-mins" min="15" max="43200" value="30" />
+                        </div>
+                        <div class="form-group" id="schedule-hours-group" style="margin-bottom:0.5rem;" hidden>
+                            <label for="schedule-interval-hours">Every (hours)</label>
+                            <input type="number" id="schedule-interval-hours" min="1" max="168" value="1" />
+                        </div>
+                        <div class="form-group" id="schedule-time-group" style="margin-bottom:0.5rem;">
+                            <label for="schedule-time-of-day">Run At (local time)</label>
+                            <input type="time" id="schedule-time-of-day" value="09:00" />
+                        </div>
+                    </div>
+                    <div class="form-group" id="schedule-dow-group" style="margin-bottom:0.5rem;" hidden>
+                        <label for="schedule-day-of-week">Day of Week</label>
+                        <select id="schedule-day-of-week">
+                            <option value="1" selected>Monday</option>
+                            <option value="2">Tuesday</option>
+                            <option value="3">Wednesday</option>
+                            <option value="4">Thursday</option>
+                            <option value="5">Friday</option>
+                            <option value="6">Saturday</option>
+                            <option value="0">Sunday</option>
+                        </select>
+                    </div>
+                    <div style="display:flex; flex-direction:column; gap:0.35rem; margin-top:0.35rem; font-size:0.82rem;">
+                        <label style="display:flex; align-items:center; gap:0.45rem; cursor:pointer; font-weight:normal;">
+                            <input type="checkbox" id="schedule-auto-start" checked />
+                            <span>Auto-queue minted task on trigger</span>
+                        </label>
+                        <label style="display:flex; align-items:center; gap:0.45rem; cursor:pointer; font-weight:normal;">
+                            <input type="checkbox" id="schedule-skip-if-active" checked />
+                            <span>Skip trigger if previous minted task is still open</span>
+                        </label>
+                    </div>
+                    <small style="color:var(--text-dim); display:block; margin-top:0.45rem;">
+                        Saved to SQLite and synced to <code>agent-work/log/scheduled.json</code>. Each trigger mints a fresh <code>T&lt;n&gt;</code> task. Minimum interval: 15 minutes.
+                    </small>
+                </div>
+                <div class="form-group" id="task-blocked-by-group">
+                    <label for="task-blocked-by">Blocked By (Dependencies)</label>
+                    <input type="text" id="task-blocked-by" placeholder="e.g. T1, T2 (optional comma-separated)" />
+                    <small style="color:var(--text-dim); display:block; margin-top:0.25rem;">
+                        Task execution will remain blocked until each prerequisite reaches REVIEW_DONE or COMPLETED.
+                    </small>
+                </div>
+                <div class="modal-actions">
+                    <button type="button" class="action-btn" onclick="closeNewTaskModal()">Cancel</button>
+                    <button type="submit" id="new-task-submit-btn" class="action-btn btn-primary">Create Task</button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <!-- Modal dialogue for managing recurring scheduled tasks -->
+    <div id="schedules-modal" class="modal-backdrop">
+        <div class="modal-card" style="max-width:720px; width:92vw;">
+            <div class="modal-header">
+                <h2>Scheduled Tasks</h2>
+                <div style="display:flex; align-items:center; gap:0.5rem;">
+                    <button type="button" class="action-btn btn-primary" onclick="closeSchedulesModal(); openNewTaskModal('scheduled');">+ New Schedule</button>
+                    <button class="btn-close" onclick="closeSchedulesModal()">&times;</button>
+                </div>
+            </div>
+            <p style="font-size:0.82rem; color:var(--text-dim); margin:0 0 0.85rem 0;">
+                Recurring blueprints persisted in SQLite and synced to <code>scheduled.json</code>. Each trigger mints a new <code>T&lt;n&gt;</code> task in its host repository.
+            </p>
+            <div id="schedules-list-container" style="max-height:60vh; overflow-y:auto;">
+                <div style="color:var(--text-dim); font-size:0.85rem; padding:1rem 0;">Loading schedules...</div>
+            </div>
+            <div class="modal-actions" style="margin-top:0.75rem;">
+                <button type="button" class="action-btn" onclick="closeSchedulesModal()">Close</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Modal dialogue for adding phase commentary -->
+    <div id="commentary-modal" class="modal-backdrop">
+        <div class="modal-card">
+            <div class="modal-header">
+                <h2>Steering Commentary for <span id="commentary-task-code"></span></h2>
+                <button class="btn-close" onclick="closeCommentaryModal()">&times;</button>
+            </div>
+            <form id="commentary-form" onsubmit="handleCreateCommentary(event)">
+                <input type="hidden" id="commentary-task-id" />
+                <input type="hidden" id="commentary-repo-id" value="" />
+                <input type="hidden" id="commentary-retry-phase" value="verify" />
+                <div class="form-group">
+                    <label for="commentary-phase">Target Phase</label>
+                    <select id="commentary-phase">
+                        <option value="any" selected>Any / Next Phase</option>
+                        <option value="requirement">Requirement</option>
+                        <option value="research">Research</option>
+                        <option value="design">Design</option>
+                        <option value="implement">Implement</option>
+                        <option value="verify">Verify</option>
+                        <option value="review">Review</option>
+                    </select>
+                </div>
+                <div class="form-group">
+                    <label for="commentary-text">Steering Commentary *</label>
+                    <textarea id="commentary-text" rows="4" required placeholder="Specific constraints, hints, or instructions to incorporate into prompt..."></textarea>
+                </div>
+                <div class="modal-actions">
+                    <button type="button" class="action-btn" onclick="closeCommentaryModal()">Cancel</button>
+                    <button type="button" id="commentary-btn-add-only" class="action-btn" hidden onclick="handleCommentaryAddOnly(event)">Add</button>
+                    <button type="submit" id="commentary-btn-primary" class="action-btn btn-primary" data-commentary-action="add">Submit Guidance</button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <!-- Modal dialogue for inspecting phase logs & analytics -->
+    <div id="log-inspector-modal" class="modal-backdrop">
+        <div class="modal-card log-modal" id="log-inspector-card">
+            <div class="modal-header">
+                <div style="display:flex; align-items:center; gap:0.75rem; flex-wrap:wrap;">
+                    <h2><span id="inspector-deleted-label" style="display:none; color:#f87171; font-weight:700;">DELETED: </span>Execution Inspector: <span id="inspector-task-code"></span></h2>
+                    <span id="inspector-created-at" style="font-size:0.75rem; color:var(--text-dim); background:var(--bg-elevated); border:1px solid var(--border); border-radius:999px; padding:0.15rem 0.55rem;" title="Task creation timestamp">Created: -</span>
+                    <span id="inspector-started-at" style="font-size:0.75rem; color:var(--text-dim); background:var(--bg-elevated); border:1px solid var(--border); border-radius:999px; padding:0.15rem 0.55rem;" title="Recorded when Start was first pressed">Not started</span>
+                    <span id="inspector-backlog-time" style="font-size:0.75rem; color:var(--text-dim); background:var(--bg-elevated); border:1px solid var(--border); border-radius:999px; padding:0.15rem 0.55rem;" title="Time neglected in backlog before Start was pressed">Backlog: -</span>
+                    <span id="inspector-blocked-time" style="display:none; font-size:0.75rem; color:#f59e0b; background:rgba(245,158,11,0.12); border:1px solid rgba(245,158,11,0.35); border-radius:999px; padding:0.15rem 0.55rem;" title="Cumulative time spent blocked or waiting for input">Blocked: 0s</span>
+                    <span id="live-indicator" style="display:none; align-items:center; gap:0.35rem; font-size:0.75rem; color:#10b981; font-weight:600;"><span class="pulse-dot"></span> Live</span>
+                </div>
+                <div style="display:flex; gap:0.45rem; align-items:center;">
+                    <button id="inspector-finops-btn" class="btn-card-action btn-secondary" style="color:var(--accent); padding:0.35rem 0.55rem;" onclick="openFinOpsModal(currentInspectorTask)" title="FinOps token &amp; cost breakdown for this task" aria-label="FinOps token and cost breakdown"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M14.8 9a2.5 2.5 0 0 0-2.3-1.5h-1a2 2 0 0 0 0 4h1a2 2 0 0 1 0 4h-1a2.5 2.5 0 0 1-2.3-1.5M12 6v1.5M12 16.5V18"/></svg></button>
+                    <button id="inspector-restore-btn" class="btn-card-action btn-secondary" style="display:none; color:#10b981; padding:0.35rem 0.55rem; margin-right:0.35rem;" onclick="restoreTaskFromInspector()" title="Restore from recycle bin" aria-label="Restore from recycle bin">↺ Restore</button>
+                    <button id="inspector-delete-btn" class="btn-card-action btn-secondary" style="color:#ef4444; padding:0.35rem 0.55rem; margin-right:0.35rem;" onclick="openDeleteTaskModal(currentInspectorTask, document.getElementById('inspector-task-code').textContent)" title="Delete task" aria-label="Delete task"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18M9 6V4h6v2M5 6l1 14h12l1-14M10 10v6M14 10v6"/></svg></button>
+                    <button id="inspector-refresh-btn" class="btn-card-action btn-secondary" onclick="refreshInspector()" style="color:var(--text-dim); padding:0.35rem 0.55rem;" title="Refresh" aria-label="Refresh"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 7v5h-5M4 17v-5h5M6.1 7a7 7 0 0 1 11.6-2L20 8M4 16l2.3 3A7 7 0 0 0 17.9 17"/></svg></button>
+                    <button id="inspector-fullscreen-btn" class="btn-card-action btn-secondary" onclick="toggleInspectorFullscreen()" style="color:var(--text-dim); padding:0.35rem 0.55rem;" title="Expand to full width" aria-label="Expand to full width"><svg id="inspector-fullscreen-icon" class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/></svg></button>
+                    <button class="btn-close" onclick="closeLogInspector()" title="Close" style="margin-left:0.25rem;">&times;</button>
+                </div>
+            </div>
+            <div class="inspector-body">
+                <div id="inspector-error-banner" class="inspector-error-banner" hidden></div>
+                <div id="inspector-question-banner" class="inspector-question-banner" hidden></div>
+                <div class="inspector-summary-panel">
+                    <div class="kpi-row">
+                        <div class="kpi-card">
+                            <div class="kpi-label">Total Runs</div>
+                            <div class="kpi-value" id="kpi-runs">0</div>
+                        </div>
+                        <div class="kpi-card">
+                            <div class="kpi-label">Total Duration</div>
+                            <div class="kpi-value" id="kpi-duration">0s</div>
+                        </div>
+                        <div class="kpi-card">
+                            <div class="kpi-label">Phases Logged</div>
+                            <div class="kpi-value" id="kpi-phases">0</div>
+                        </div>
+                        <div class="kpi-card">
+                            <div class="kpi-label">Latest Status</div>
+                            <div class="kpi-value" id="kpi-status" style="font-size:0.95rem;">-</div>
+                        </div>
+                    </div>
+
+                    <div id="inspector-worktree-panel" class="inspector-worktree-panel" hidden>
+                        <div class="inspector-worktree-title">Git worktree</div>
+                        <dl class="inspector-worktree-details">
+                            <div><dt>Branch</dt><dd id="inspector-wt-branch">—</dd></div>
+                            <div><dt>Path</dt><dd id="inspector-wt-path" class="repo-path-mono" title="">—</dd></div>
+                            <div><dt>Integrate into main</dt><dd id="inspector-wt-integrate">—</dd></div>
+                            <div id="inspector-wt-merged-row" hidden><dt>Merged</dt><dd id="inspector-wt-merged">—</dd></div>
+                        </dl>
+                    </div>
+
+                    <div id="inspector-steps-table-container"></div>
+
+                    <div class="phase-tabs" id="inspector-phase-tabs"></div>
+
+                    <div id="inspector-phase-content"></div>
+
+                    <div id="inspector-chat-history-container"></div>
+                </div>
+
+                <div style="display:flex; justify-content:space-between; align-items:center; margin-top:0.25rem;">
+                    <h3 style="margin:0; font-size:0.95rem;">Task files</h3>
+                    <div style="display:flex; align-items:center; gap:0.45rem; font-size:0.75rem; color:var(--text-dim);">
+                        <button type="button" class="btn-card-action btn-secondary icon-action-btn" id="btn-toggle-all-artifacts" onclick="toggleAllArtifactsAccordion()" style="display:none;" title="Expand all task files" aria-label="Expand all task files"><svg class="ui-icon" style="width:14px;height:14px;" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="7 13 12 18 17 13"/><polyline points="7 6 12 11 17 6"/></svg></button>
+                        <label for="artifact-sort-order-trigger">Order by:</label>
+                        <div class="dusky-select" id="artifact-sort-order-dropdown" data-select-id="artifact-sort-order" style="min-width:210px;">
+                            <select id="artifact-sort-order" class="dusky-select-native" tabindex="-1" aria-hidden="true" onchange="renderInspectorArtifactsList()">
+                                <option value="asc" selected>Created / Updated (Oldest First)</option>
+                                <option value="desc">Last Updated (Newest First)</option>
+                                <option value="stage">Pipeline Stage Order</option>
+                            </select>
+                            <button type="button" id="artifact-sort-order-trigger" class="dusky-select-trigger" role="combobox" aria-haspopup="listbox" aria-expanded="false" aria-controls="artifact-sort-order-menu" aria-label="Order task files by" onclick="toggleDuskySelect('artifact-sort-order')" onkeydown="handleDuskySelectKeydown(event, 'artifact-sort-order')" style="padding:0.25rem 0.55rem; font-size:0.74rem;">
+                                <span class="dusky-select-label" id="artifact-sort-order-label">Created / Updated (Oldest First)</span>
+                                <svg class="dusky-select-chevron ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
+                            </button>
+                            <div id="artifact-sort-order-menu" class="dusky-select-menu" role="listbox" aria-label="Order task files options" hidden></div>
+                        </div>
+                    </div>
+                </div>
+                <div id="inspector-artifacts"></div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Modal dialogue for settings -->
+    <div id="settings-modal" class="modal-backdrop">
+        <div class="modal-card settings-modal-card">
+            <div class="modal-header">
+                <div style="display:flex; align-items:center; gap:0.5rem;">
+                    <span style="font-size:1.15rem;">⚙️</span>
+                    <h2 style="margin:0; font-size:1.15rem;">dusky Settings</h2>
+                </div>
+                <button class="btn-close" onclick="closeSettingsModal()">&times;</button>
+            </div>
+            <form id="settings-form" onsubmit="handleSaveSettings(event)" style="display:flex; flex-direction:column; gap:0.75rem; overflow:hidden;">
+                <div class="settings-grid">
+                    <!-- Column 1: Core Engine & Task Archiving -->
+                    <div style="display:flex; flex-direction:column; gap:0.85rem;">
+                        <div class="settings-section">
+                            <div class="settings-section-title">⚡ Core Engine</div>
+                            <div class="form-group">
+                                <label for="setting-theme-trigger">UI Appearance Theme</label>
+                                <div class="dusky-select dusky-select-block" id="setting-theme-dropdown" data-select-id="setting-theme">
+                                    <select id="setting-theme" name="theme" class="dusky-select-native" tabindex="-1" aria-hidden="true" onchange="previewTheme(this.value)">
+                                        <option value="light" selected>☀️ Light Theme (Default)</option>
+                                        <option value="dark">🌙 Dark Theme</option>
+                                    </select>
+                                    <button type="button" id="setting-theme-trigger" class="dusky-select-trigger" role="combobox" aria-haspopup="listbox" aria-expanded="false" aria-controls="setting-theme-menu" aria-label="UI Appearance Theme" onclick="toggleDuskySelect('setting-theme')" onkeydown="handleDuskySelectKeydown(event, 'setting-theme')">
+                                        <span class="dusky-select-label" id="setting-theme-label">☀️ Light Theme (Default)</span>
+                                        <svg class="dusky-select-chevron ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
+                                    </button>
+                                    <div id="setting-theme-menu" class="dusky-select-menu" role="listbox" aria-label="UI Appearance Theme options" hidden></div>
+                                </div>
+                            </div>
+                            <div class="form-group">
+                                <label for="setting-provider-trigger">Agent CLI Provider / Model</label>
+                                <div class="dusky-select dusky-select-block" id="setting-provider-dropdown" data-select-id="setting-provider">
+                                    <select id="setting-provider" name="provider" class="dusky-select-native" tabindex="-1" aria-hidden="true">
+                                        <option value="gemini">Gemini (Antigravity agy)</option>
+                                        <option value="claude">Claude (Claude Code)</option>
+                                        <option value="openai">OpenAI (Codex CLI)</option>
+                                        <option value="cursor">Cursor Agent</option>
+                                        <option value="local">Local (Qwen / Ollama)</option>
+                                    </select>
+                                    <button type="button" id="setting-provider-trigger" class="dusky-select-trigger" role="combobox" aria-haspopup="listbox" aria-expanded="false" aria-controls="setting-provider-menu" aria-label="Agent CLI Provider" onclick="toggleDuskySelect('setting-provider')" onkeydown="handleDuskySelectKeydown(event, 'setting-provider')">
+                                        <span class="dusky-select-label" id="setting-provider-label">Gemini (Antigravity agy)</span>
+                                        <svg class="dusky-select-chevron ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
+                                    </button>
+                                    <div id="setting-provider-menu" class="dusky-select-menu" role="listbox" aria-label="Agent CLI Provider options" hidden></div>
+                                </div>
+                            </div>
+                            <div class="form-group">
+                                <label for="setting-session-mode-trigger">Flow Session Mode (<code>--session-mode</code>)</label>
+                                <div class="dusky-select dusky-select-block" id="setting-session-mode-dropdown" data-select-id="setting-session-mode">
+                                    <select id="setting-session-mode" name="session_mode" class="dusky-select-native" tabindex="-1" aria-hidden="true">
+                                        <option value="build" selected>Build — reuse req/design/implement; fresh gates (Default)</option>
+                                        <option value="plan-build">Plan + Build — 2 sessions (plan vs implement); fresh gates</option>
+                                        <option value="isolated">Isolated — fresh stateless session for every stage</option>
+                                        <option value="single">Single — one shared session across all stages</option>
+                                    </select>
+                                    <button type="button" id="setting-session-mode-trigger" class="dusky-select-trigger" role="combobox" aria-haspopup="listbox" aria-expanded="false" aria-controls="setting-session-mode-menu" aria-label="Flow Session Mode" onclick="toggleDuskySelect('setting-session-mode')" onkeydown="handleDuskySelectKeydown(event, 'setting-session-mode')">
+                                        <span class="dusky-select-label" id="setting-session-mode-label">Build — reuse req/design/implement; fresh gates (Default)</span>
+                                        <svg class="dusky-select-chevron ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
+                                    </button>
+                                    <div id="setting-session-mode-menu" class="dusky-select-menu" role="listbox" aria-label="Flow Session Mode options" hidden></div>
+                                </div>
+                                <small style="color:var(--text-dim); display:block; margin-top:0.25rem;">
+                                    Controls warm prompt-cache reuse vs adversarial stage isolation. Keeps <code>verify</code> &amp; <code>review</code> independent in <code>build</code> and <code>plan-build</code>.
+                                </small>
+                            </div>
+                            <div class="form-group">
+                                <label for="setting-observation-mode-trigger">Observation Phase (<code>--observation-mode</code>)</label>
+                                <div class="dusky-select dusky-select-block" id="setting-observation-mode-dropdown" data-select-id="setting-observation-mode">
+                                    <select id="setting-observation-mode" name="observation_mode" class="dusky-select-native" tabindex="-1" aria-hidden="true">
+                                        <option value="off" selected>Off — skip post-review observation phase (Default)</option>
+                                        <option value="write-only">Write Only — record observation.md after review</option>
+                                        <option value="create-tasks">Create Tasks — write observation.md &amp; queue follow-up tasks</option>
+                                    </select>
+                                    <button type="button" id="setting-observation-mode-trigger" class="dusky-select-trigger" role="combobox" aria-haspopup="listbox" aria-expanded="false" aria-controls="setting-observation-mode-menu" aria-label="Observation Phase" onclick="toggleDuskySelect('setting-observation-mode')" onkeydown="handleDuskySelectKeydown(event, 'setting-observation-mode')">
+                                        <span class="dusky-select-label" id="setting-observation-mode-label">Off — skip post-review observation phase (Default)</span>
+                                        <svg class="dusky-select-chevron ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
+                                    </button>
+                                    <div id="setting-observation-mode-menu" class="dusky-select-menu" role="listbox" aria-label="Observation Phase options" hidden></div>
+                                </div>
+                                <small style="color:var(--text-dim); display:block; margin-top:0.25rem;">
+                                    Runs after <code>review</code> to capture verify, review, and ADR observations in <code>observation.md</code> (and optionally create follow-up tasks in <code>index.json</code>).
+                                </small>
+                            </div>
+                            <div class="form-group">
+                                <label for="setting-auto-decompose" style="display:flex; align-items:center; gap:0.5rem; cursor:pointer;">
+                                    <input type="checkbox" id="setting-auto-decompose" name="auto_decompose" checked />
+                                    Auto-decompose big-ticket tasks based on effort (<code>--auto-decompose</code>)
+                                </label>
+                                <small style="color:var(--text-dim); display:block; margin-top:0.25rem;">
+                                    When enabled (default), large initiatives are broken into dependency-chained sibling tasks ending in an integration verify task, and the parent closes automatically once all children finish.
+                                </small>
+                            </div>
+                            <div class="form-group">
+                                <label for="setting-auto-queue-dependencies" style="display:flex; align-items:center; gap:0.5rem; cursor:pointer;">
+                                    <input type="checkbox" id="setting-auto-queue-dependencies" name="auto_queue_dependencies" />
+                                    Auto-queue unstarted dependencies when starting a dependent task
+                                </label>
+                                <small style="color:var(--text-dim); display:block; margin-top:0.25rem;">
+                                    When off (default), starting a task with unstarted prerequisites prompts you to confirm queueing its dependency chain first.
+                                </small>
+                            </div>
+                            <div class="form-group">
+                                <label for="setting-mcp-all-phases" style="display:flex; align-items:center; gap:0.5rem; cursor:pointer;">
+                                    <input type="checkbox" id="setting-mcp-all-phases" name="mcp_all_phases" />
+                                    Load MCP servers on every phase (<code>--mcp-all-phases</code>)
+                                </label>
+                                <small style="color:var(--text-dim); display:block; margin-top:0.25rem;">
+                                    Default smart policy: no MCP on <code>requirement</code>, <code>review</code> &amp; <code>git-commit</code>; non-Playwright MCP on <code>design</code> &amp; <code>implement</code>; Playwright on demand for UI <code>research</code> &amp; <code>verify</code>.
+                                </small>
+                            </div>
+                            <div class="form-group">
+                                <label for="setting-parallelism">Concurrency Limit (Execution Slots)</label>
+                                <input type="number" id="setting-parallelism" name="parallelism" class="form-control" min="1" max="32" value="1" required />
+                                <small style="color:var(--text-dim); display:block; margin-top:0.25rem;">
+                                    Max concurrent tasks via semaphore slots (.slots/slot-N.lock).
+                                </small>
+                            </div>
+                        </div>
+
+                        <div class="settings-section">
+                            <div class="settings-section-title">📦 Task Archiving</div>
+                            <div class="form-group">
+                                <label style="display:flex; align-items:center; gap:0.5rem; cursor:pointer;" title="Show archived tasks in the Completed lane">
+                                    <input type="checkbox" id="toggle-show-archived" onchange="toggleShowArchived(this.checked)" />
+                                    <span>Show Archived</span>
+                                </label>
+                            </div>
+                            <div class="form-group">
+                                <label style="display:flex; align-items:center; gap:0.5rem; cursor:pointer;">
+                                    <input type="checkbox" id="setting-auto-archive" name="auto_archive" checked />
+                                    <span>Auto-archive completed tasks</span>
+                                </label>
+                                <small style="color:var(--text-dim); display:block; margin-top:0.25rem;">
+                                    Keeps the active board clean by archiving older tasks.
+                                </small>
+                            </div>
+                            <div class="form-group">
+                                <label for="setting-archive-days">Completed Task Archive Threshold (Days)</label>
+                                <input type="number" id="setting-archive-days" name="archive_days" class="form-control" min="1" max="365" value="3" required />
+                            </div>
+                            <div>
+                                <button type="button" class="action-btn" onclick="archiveCompletedNow()" style="width:100%; justify-content:center;">📦 Archive Completed Tasks Now</button>
+                            </div>
+                        </div>
+
+                        <div class="settings-section">
+                            <div class="settings-section-title">🌿 Merged Worktree Cleanup</div>
+                            <div class="form-group">
+                                <label style="display:flex; align-items:center; gap:0.5rem; cursor:pointer;">
+                                    <input type="checkbox" id="setting-auto-cleanup-worktrees" name="auto_cleanup_worktrees" checked />
+                                    <span>Auto-remove merged worktrees</span>
+                                </label>
+                                <small style="color:var(--text-dim); display:block; margin-top:0.25rem;">
+                                    Deletes only merged Git checkouts under <code>.worktrees/</code>; Dusky logs in <code>~/.dusky/</code> are kept.
+                                </small>
+                            </div>
+                            <div class="form-group">
+                                <label for="setting-worktree-cleanup-days">Merged Worktree Retention (Days)</label>
+                                <input type="number" id="setting-worktree-cleanup-days" name="worktree_cleanup_days" class="form-control" min="1" max="365" value="3" required />
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Column 2: Provider Settings Files & Slots Status -->
+                    <div style="display:flex; flex-direction:column; gap:0.85rem;">
+                        <div class="settings-section">
+                            <div class="settings-section-title">📁 CLI Settings Files</div>
+                            <div class="form-group">
+                                <label>Provider Settings Files (--settings &lt;path&gt;)</label>
+                                <div id="provider-settings-container" style="display:flex; flex-direction:column; gap:0.45rem; max-height:165px; overflow-y:auto; padding-right:0.25rem;">
+                                    <em style="color:var(--text-dim); font-size:0.8rem;">Loading provider settings...</em>
+                                </div>
+                                <small style="color:var(--text-dim); display:block; margin-top:0.35rem;">
+                                    Custom settings JSON file paths passed down via <code>--settings</code>.
+                                </small>
+                            </div>
+                        </div>
+
+                        <div class="settings-section">
+                            <div class="settings-section-title">🛠️ Additional Provider CLI Arguments</div>
+                            <div class="form-group">
+                                <label>Extra CLI Parameters (parsed safely with quotes, no shell)</label>
+                                <div id="provider-args-container" style="display:flex; flex-direction:column; gap:0.45rem; max-height:165px; overflow-y:auto; padding-right:0.25rem;">
+                                    <em style="color:var(--text-dim); font-size:0.8rem;">Loading provider CLI arguments...</em>
+                                </div>
+                                <small style="color:var(--text-dim); display:block; margin-top:0.35rem;">
+                                    Extra flags appended only to the matching provider (e.g. <code>--effort high --label "strict mode"</code>).
+                                </small>
+                            </div>
+                        </div>
+
+                        <div class="settings-section">
+                            <div class="settings-section-title">🔌 Active Execution Slots</div>
+                            <div class="form-group">
+                                <div id="slots-list-container" style="background:var(--bg-surface); border:1px solid var(--border); border-radius:6px; padding:0.65rem 0.75rem; font-size:0.8rem; max-height:160px; overflow-y:auto;">
+                                    <em>Loading active slots...</em>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <div id="settings-error-banner" role="alert" style="display:none; padding:0.55rem 0.75rem; border-radius:6px; border:1px solid rgba(239,68,68,0.6); background:rgba(239,68,68,0.12); color:#fca5a5; font-size:0.8rem;"></div>
+
+                <div class="modal-footer" style="padding-top:0.75rem; border-top:1px solid var(--border); display:flex; justify-content:flex-end; gap:0.75rem;">
+                    <button type="button" class="action-btn" onclick="closeSettingsModal()">Cancel</button>
+                    <button type="submit" class="action-btn btn-primary">Save Settings</button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <!-- Confirmation modal for queueing unstarted dependencies -->
+    <div id="dep-queue-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="dep-queue-modal-title" style="z-index: 1055;">
+        <div class="modal-card" style="max-width: 520px;">
+            <div class="modal-header">
+                <h2 id="dep-queue-modal-title" style="margin:0; font-size:1.05rem;">Queue Prerequisites First?</h2>
+                <button type="button" class="btn-close" onclick="closeDepQueueModal()" title="Close">&times;</button>
+            </div>
+            <div style="display:flex; flex-direction:column; gap:0.85rem; margin-top:0.5rem;">
+                <p id="dep-queue-summary" style="margin:0; font-size:0.86rem; color:var(--text-main); line-height:1.5;"></p>
+                <div id="dep-queue-list" style="display:flex; flex-wrap:wrap; gap:0.35rem; align-items:center; padding:0.6rem 0.75rem; background:var(--bg-elevated); border:1px solid var(--border); border-radius:6px; font-size:0.78rem;"></div>
+                <label style="display:flex; align-items:center; gap:0.5rem; font-size:0.82rem; color:var(--text-dim); cursor:pointer;">
+                    <input type="checkbox" id="dep-queue-always-checkbox" />
+                    Always auto-queue unstarted dependencies (save to Settings)
+                </label>
+                <div class="modal-actions" style="display:flex; justify-content:flex-end; gap:0.65rem; padding-top:0.5rem; border-top:1px solid var(--border);">
+                    <button type="button" class="action-btn" onclick="closeDepQueueModal()">Cancel</button>
+                    <button type="button" id="dep-queue-confirm-btn" class="action-btn btn-primary" onclick="confirmDepQueueStart()">Queue All</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Overlay modal for FinOps token & cost telemetry -->
+    <div id="repos-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="repos-modal-title" style="z-index: 1065;">
+        <div class="modal-card repos-modal-card">
+            <div class="modal-header">
+                <div>
+                    <h2 id="repos-modal-title" style="margin:0; font-size:1.1rem;">Repositories</h2>
+                    <div style="font-size:0.75rem; color:var(--text-dim); margin-top:0.2rem;">Tick repositories to show their tasks on the aggregated board. Removing a repository never deletes files on disk.</div>
+                </div>
+                <button class="btn-close" onclick="closeReposModal()" aria-label="Close repositories dialog">&times;</button>
+            </div>
+            <div id="repos-list" style="margin-bottom:1rem; max-height:280px; overflow-y:auto;">
+                <div class="empty-placeholder">Loading repositories...</div>
+            </div>
+            <form id="add-repo-form" onsubmit="handleAddRepository(event)" style="border-top:1px solid var(--border); padding-top:0.85rem;">
+                <div style="font-size:0.82rem; font-weight:600; margin-bottom:0.55rem;">Add Git Repository</div>
+                <div id="repo-form-error" class="repo-inline-error" hidden></div>
+                <div style="display:grid; grid-template-columns: 1fr 1.6fr auto; gap:0.5rem; align-items:end;">
+                    <div class="form-group" style="margin-bottom:0;">
+                        <label for="repo-name-input">Friendly Name *</label>
+                        <input type="text" id="repo-name-input" required placeholder="e.g. Payments API" />
+                    </div>
+                    <div class="form-group" style="margin-bottom:0;">
+                        <label for="repo-path-input">Git Folder Path *</label>
+                        <input type="text" id="repo-path-input" required placeholder="/path/to/git-project" />
+                    </div>
+                    <button type="submit" class="action-btn btn-primary" style="height:38px;">Add</button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <div id="finops-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="finops-modal-title" style="z-index: 1060;">
+        <div class="modal-card finops-modal-card">
+            <div class="modal-header">
+                <div style="display:flex; align-items:center; gap:0.65rem; flex-wrap:wrap;">
+                    <h2 id="finops-modal-title" style="margin:0; font-size:1.1rem;">FinOps Telemetry</h2>
+                    <button type="button" id="finops-back-btn" class="btn-card-action btn-secondary" style="display:none;" onclick="navigateFinOpsBack()">&larr; All Tasks</button>
+                </div>
+                <div style="display:flex; align-items:center; gap:0.5rem; flex-wrap:wrap;">
+                    <div class="finops-scope-tabs" role="tablist" aria-label="FinOps scope">
+                        <button type="button" id="finops-scope-project" class="finops-scope-tab active" role="tab" aria-selected="true" onclick="setFinOpsScope('project')">This Project</button>
+                        <button type="button" id="finops-scope-global" class="finops-scope-tab" role="tab" aria-selected="false" onclick="setFinOpsScope('global')">Global (All Projects)</button>
+                    </div>
+                    <button type="button" id="finops-refresh-btn" class="btn-card-action btn-secondary" style="display:inline-flex; align-items:center; justify-content:center; padding:0.35rem 0.55rem;" onclick="refreshFinOpsModal()" title="Refresh FinOps telemetry" aria-label="Refresh FinOps telemetry"><svg class="ui-icon" style="width:14px;height:14px;" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" role="img" aria-label="Refresh"><title>Refresh</title><path d="M20 7v5h-5M4 17v-5h5M6.1 7a7 7 0 0 1 11.6-2L20 8M4 16l2.3 3A7 7 0 0 0 17.9 17"/></svg></button>
+                    <button type="button" class="btn-close" onclick="closeFinOpsModal()" title="Close">&times;</button>
+                </div>
+            </div>
+            <div class="finops-body">
+                <div class="kpi-row">
+                    <div class="kpi-card">
+                        <div class="kpi-label">Input Tokens</div>
+                        <div class="kpi-value" id="finops-kpi-input">0</div>
+                    </div>
+                    <div class="kpi-card">
+                        <div class="kpi-label">Output Tokens</div>
+                        <div class="kpi-value" id="finops-kpi-output">0</div>
+                    </div>
+                    <div class="kpi-card">
+                        <div class="kpi-label">Cache Read / Write</div>
+                        <div class="kpi-value" id="finops-kpi-cache" style="font-size:0.95rem;">0 / 0</div>
+                    </div>
+                    <div class="kpi-card">
+                        <div class="kpi-label">Estimated Cost (USD)</div>
+                        <div class="kpi-value" id="finops-kpi-cost">$0.0000</div>
+                    </div>
+                </div>
+                <div id="finops-subtitle" style="font-size:0.78rem; color:var(--text-dim);">
+                    Zero-proxy token accounting captured directly from provider JSON/NDJSON stdout.
+                </div>
+                <div id="finops-table-container">
+                    <div class="empty-placeholder">Loading FinOps telemetry...</div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Overlay modal for Help & Documentation -->
+    <div id="docs-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="docs-modal-title" style="z-index: 1065;">
+        <div class="modal-card docs-modal-card">
+            <div class="modal-header">
+                <div style="display:flex; align-items:center; gap:0.55rem;">
+                    <svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M9.5 9.5a2.5 2.5 0 0 1 4.9.8c0 1.7-2.4 2.1-2.4 3.4"/><circle cx="12" cy="17.2" r="0.6" fill="currentColor"/></svg>
+                    <h2 id="docs-modal-title" style="margin:0; font-size:1.1rem;">Dusky Help &amp; User Guide</h2>
+                </div>
+                <div style="display:flex; align-items:center; gap:0.5rem;">
+                    <a href="/docs" target="_blank" rel="noopener noreferrer" class="btn-card-action btn-secondary" style="text-decoration:none; display:inline-flex; align-items:center; gap:0.3rem;">Open in New Tab ↗</a>
+                    <button type="button" class="btn-close" onclick="closeDocsModal()" title="Close">&times;</button>
+                </div>
+            </div>
+            <div class="docs-iframe-wrap">
+                <iframe id="docs-modal-frame" class="docs-iframe" title="Dusky User Guide" src="about:blank"></iframe>
+            </div>
+        </div>
+    </div>
+
+    <!-- Modal dialogue for stage gate verdict override (Pass / Fail) -->
+    <div id="verdict-modal" class="modal-backdrop" style="z-index: 1050;">
+        <div class="modal-card" style="max-width: 480px; border-radius: 12px; padding: 1.5rem; box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.55);">
+            <div class="modal-header">
+                <div style="display:flex; align-items:center; gap:0.6rem;">
+                    <span id="verdict-modal-badge" class="priority-badge" style="font-size:0.75rem; padding:0.2rem 0.6rem; border-radius:999px;">PASS</span>
+                    <h2 id="verdict-modal-title" style="font-size:1.05rem; margin:0;">Record Gate Verdict</h2>
+                </div>
+                <button class="btn-close" onclick="closeVerdictModal()">&times;</button>
+            </div>
+            <form id="verdict-form" onsubmit="handleConfirmVerdict(event)">
+                <input type="hidden" id="verdict-task-code" />
+                <input type="hidden" id="verdict-phase" />
+                <input type="hidden" id="verdict-value" />
+                <div style="background:var(--bg-elevated); border:1px solid var(--border); border-radius:8px; padding:0.65rem 0.85rem; margin-bottom:0.9rem; font-size:0.8rem; color:var(--text-dim); display:flex; justify-content:space-between; align-items:center;">
+                    <span>Task: <strong id="verdict-display-task" style="color:var(--text-main);"></strong></span>
+                    <span>Stage: <strong id="verdict-display-phase" style="color:var(--accent); text-transform:uppercase;"></strong></span>
+                </div>
+                <div class="form-group">
+                    <label for="verdict-action">Pipeline Transition</label>
+                    <select id="verdict-action" onchange="updateVerdictActionHint()"></select>
+                    <div id="verdict-action-hint" style="font-size:0.76rem; color:var(--text-dim); line-height:1.4; margin-top:0.2rem; padding:0.5rem 0.65rem; background:var(--bg-elevated); border-radius:6px; border:1px solid var(--border);"></div>
+                </div>
+                <label id="verdict-autostart-wrap" style="display:none; align-items:center; gap:0.5rem; font-size:0.82rem; color:var(--text-main); margin-bottom:0.85rem; cursor:pointer;">
+                    <input type="checkbox" id="verdict-auto-start" />
+                    <span>Automatically start rework execution immediately</span>
+                </label>
+                <div class="form-group">
+                    <label id="verdict-reason-label" for="verdict-reason">Justification / Steering Guidance</label>
+                    <textarea id="verdict-reason" rows="3" placeholder="Provide review notes or instructions for the agent...">Operator review override</textarea>
+                </div>
+                <div class="modal-actions" style="margin-top:0.75rem;">
+                    <button type="button" class="action-btn" onclick="closeVerdictModal()">Cancel</button>
+                    <button type="submit" id="verdict-submit-btn" class="action-btn btn-primary">Confirm Verdict</button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <!-- Modal dialogue for selective stage rollback / rerun -->
+    <div id="rerun-modal" class="modal-backdrop" style="z-index: 1060;">
+        <div class="modal-card" style="max-width: 460px; border-radius: 12px; padding: 1.5rem; box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.55);">
+            <div class="modal-header">
+                <div style="display:flex; align-items:center; gap:0.6rem;">
+                    <span class="priority-badge" style="background:rgba(245, 158, 11, 0.2); color:#f59e0b; border:1px solid rgba(245, 158, 11, 0.45); font-size:0.75rem; padding:0.2rem 0.6rem; border-radius:999px;">↺ ROLLBACK</span>
+                    <h2 style="font-size:1.05rem; margin:0;">Rollback &amp; Rerun Stage</h2>
+                </div>
+                <button class="btn-close" onclick="closeRerunModal()">&times;</button>
+            </div>
+            <form id="rerun-form" onsubmit="handleConfirmRerun(event)">
+                <input type="hidden" id="rerun-task-code" />
+                <input type="hidden" id="rerun-phase" />
+                <div style="background:var(--bg-elevated); border:1px solid var(--border); border-radius:8px; padding:0.65rem 0.85rem; margin-bottom:0.85rem; font-size:0.8rem; color:var(--text-dim); display:flex; justify-content:space-between; align-items:center;">
+                    <span>Task: <strong id="rerun-display-task" style="color:var(--text-main);"></strong></span>
+                    <span>Target Stage: <strong id="rerun-display-phase" style="color:#f59e0b; text-transform:uppercase;"></strong></span>
+                </div>
+                <div style="font-size:0.8rem; color:var(--text-dim); line-height:1.45; margin-bottom:0.85rem;">
+                    This stage and all subsequent stages will revert to <code>pending</code> in <code>status.log</code>. Prior execution logs are preserved.
+                </div>
+                <div class="form-group">
+                    <label for="rerun-reason">Reason / Instructions for Rerun</label>
+                    <textarea id="rerun-reason" rows="3" placeholder="Provide steering guidance for the rerun...">Iterative refinement</textarea>
+                </div>
+                <label style="display:flex; align-items:center; gap:0.5rem; font-size:0.82rem; color:var(--text-main); margin-bottom:0.85rem; cursor:pointer;">
+                    <input type="checkbox" id="rerun-auto-start" checked />
+                    <span>Start execution immediately after rollback</span>
+                </label>
+                <div class="modal-actions" style="margin-top:0.75rem;">
+                    <button type="button" class="action-btn" onclick="closeRerunModal()">Cancel</button>
+                    <button type="submit" class="action-btn" style="background:#f59e0b; color:#0f172a; border-color:#f59e0b; font-weight:600;">Confirm Rollback</button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <!-- Modal dialogue for answering agent clarification questions -->
+    <div id="answer-modal" class="modal-backdrop" style="z-index: 1070;">
+        <div class="modal-card" style="max-width: 480px; border-radius: 12px; padding: 1.5rem; box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.55);">
+            <div class="modal-header">
+                <div style="display:flex; align-items:center; gap:0.6rem;">
+                    <span class="priority-badge" style="background:rgba(245, 158, 11, 0.25); color:#f59e0b; border:1px solid #f59e0b; font-size:0.75rem; padding:0.2rem 0.6rem; border-radius:999px;">💬 CLARIFICATION</span>
+                    <h2 style="font-size:1.05rem; margin:0;">Agent Question for <span id="answer-display-task"></span></h2>
+                </div>
+                <button class="btn-close" onclick="closeAnswerModal()">&times;</button>
+            </div>
+            <form id="answer-form" onsubmit="handleConfirmAnswer(event)">
+                <input type="hidden" id="answer-task-code" />
+                <input type="hidden" id="answer-question-id" />
+                <div id="answer-question-text" style="background:var(--bg-elevated); border:1px solid var(--border); border-radius:8px; padding:0.75rem 0.9rem; margin-bottom:0.9rem; font-size:0.84rem; color:var(--text-main); line-height:1.45; white-space:pre-wrap;"></div>
+                <div class="form-group">
+                    <label for="answer-input-text">Your Answer / Decision</label>
+                    <textarea id="answer-input-text" rows="3" required placeholder="Provide your decision or guidance to resume the pipeline..."></textarea>
+                </div>
+                <label class="wwsd-promote-option" style="display:flex; align-items:flex-start; gap:0.55rem; margin-top:0.75rem; padding:0.6rem 0.75rem; background:rgba(16,185,129,0.08); border:1px solid rgba(16,185,129,0.35); border-radius:8px; cursor:pointer; font-size:0.82rem; color:var(--text-main);">
+                    <input type="checkbox" id="answer-promote-wwsd" style="margin-top:0.15rem;" />
+                    <span>
+                        <strong>Promote to WWSD (What Would Self Do?)</strong><br/>
+                        <span style="font-size:0.75rem; color:var(--text-dim);">After you submit, review a synthesised reusable principle before it is saved to WWSD (global or repo scope).</span>
+                    </span>
+                </label>
+                <div class="modal-actions" style="margin-top:0.75rem;">
+                    <button type="button" class="action-btn" onclick="closeAnswerModal()">Cancel</button>
+                    <button type="submit" class="action-btn btn-primary">Submit Answer &amp; Resume</button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <!-- Modal: synthesised WWSD principle preview before persist -->
+    <div id="wwsd-preview-modal" class="modal-backdrop" style="z-index: 1080;">
+        <div class="modal-card" style="max-width: 560px;">
+            <div class="modal-header">
+                <h2 style="font-size:1.05rem; margin:0;">Promote to WWSD — review principle</h2>
+                <button class="btn-close" type="button" onclick="closeWwsdPreviewModal()">&times;</button>
+            </div>
+            <input type="hidden" id="wwsd-preview-task-code" />
+            <input type="hidden" id="wwsd-preview-entry-key" />
+            <div id="wwsd-preview-caution" hidden style="margin-bottom:0.65rem; padding:0.55rem 0.7rem; border-radius:8px; border:1px solid rgba(245,158,11,0.45); background:rgba(245,158,11,0.12); font-size:0.78rem; color:var(--text-main);"></div>
+            <div class="form-group">
+                <label for="wwsd-preview-question">Source question (reference)</label>
+                <textarea id="wwsd-preview-question" rows="2" readonly style="opacity:0.85;"></textarea>
+            </div>
+            <div class="form-group">
+                <label for="wwsd-preview-principle">Reusable principle (edit before saving)</label>
+                <textarea id="wwsd-preview-principle" rows="4" required></textarea>
+            </div>
+            <fieldset class="form-group" style="border:none; padding:0; margin:0 0 0.75rem;">
+                <legend style="font-size:0.82rem; font-weight:600; margin-bottom:0.35rem;">Scope</legend>
+                <label style="display:flex; align-items:center; gap:0.45rem; margin-bottom:0.25rem; font-weight:normal; font-size:0.82rem;">
+                    <input type="radio" name="wwsd-preview-scope" id="wwsd-preview-scope-global" value="global" checked />
+                    Global <code>~/.dusky/wwsd</code>
+                </label>
+                <label style="display:flex; align-items:center; gap:0.45rem; font-weight:normal; font-size:0.82rem;">
+                    <input type="radio" name="wwsd-preview-scope" id="wwsd-preview-scope-repo" value="repo" />
+                    Repo queue <code>agent-work/log/wwsd</code>
+                </label>
+            </fieldset>
+            <div class="modal-actions">
+                <button type="button" class="action-btn" onclick="closeWwsdPreviewModal()">Cancel</button>
+                <button type="button" class="action-btn btn-primary" id="wwsd-preview-confirm-btn" onclick="confirmWwsdPreview()">Save to WWSD</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Modal dialogue for confirming task deletion -->
+    <div id="delete-task-modal" class="modal-backdrop" style="z-index: 1100;">
+        <div class="modal-card" style="max-width: 440px; border-radius: 12px; padding: 1.5rem; box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.55);">
+            <div class="modal-header">
+                <div style="display:flex; align-items:center; gap:0.6rem;">
+                    <span class="priority-badge" style="background:#ef4444; color:#fff; font-size:0.75rem; padding:0.2rem 0.6rem; border-radius:999px;">DELETE</span>
+                    <h2 style="font-size:1.1rem; margin:0;">Delete Task <span id="delete-task-code"></span></h2>
+                </div>
+                <button class="btn-close" onclick="closeDeleteTaskModal()">&times;</button>
+            </div>
+            <div style="display:flex; flex-direction:column; gap:0.85rem; margin-top:0.5rem;">
+                <p style="font-size:0.9rem; line-height:1.4;">
+                    Are you sure you want to delete <strong id="delete-task-title"></strong>?
+                </p>
+                <div style="background: rgba(239, 68, 68, 0.12); border: 1px solid rgba(239, 68, 68, 0.4); border-radius: 8px; padding: 0.85rem; font-size: 0.82rem; color: #f87171; line-height: 1.45;">
+                    ⚠️ <strong>Warning:</strong> Deleting will remove this task from the active pipeline and place it in the recycle bin. Items in the bin will be permanently purged after 7 days.
+                </div>
+            </div>
+            <div class="modal-actions" style="margin-top:1.25rem; display:flex; justify-content:flex-end; gap:0.75rem;">
+                <button type="button" class="action-btn" onclick="closeDeleteTaskModal()">Cancel</button>
+                <button type="button" id="confirm-delete-btn" class="action-btn" style="background:#dc2626; color:#ffffff; border-color:#dc2626; font-weight:600;" onclick="confirmDeleteTask()">Move to Bin</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Modal dialogue for Recycle Bin -->
+    <div id="bin-modal" class="modal-backdrop" style="z-index: 1080;">
+        <div class="modal-card" style="max-width: 650px; max-height: 80vh; border-radius: 12px; padding: 1.5rem;">
+            <div class="modal-header">
+                <div style="display:flex; align-items:center; gap:0.6rem;">
+                    <span style="font-size:1.25rem;"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18M9 6V4h6v2M5 6l1 14h12l1-14M10 10v6M14 10v6"/></svg></span>
+                    <h2 style="font-size:1.15rem; margin:0;">Recycle Bin</h2>
+                </div>
+                <button class="btn-close" onclick="closeBinModal()">&times;</button>
+            </div>
+            <div style="font-size:0.85rem; color:var(--text-dim); margin-top:0.25rem;">
+                Deleted tasks rest here for 7 days before permanent removal.
+            </div>
+            <div id="bin-items-container" style="display:flex; flex-direction:column; gap:0.75rem; max-height:calc(80vh - 180px); overflow-y:auto; margin-top:1rem; padding-right:0.25rem;">
+                <div class="empty-placeholder">Recycle bin is empty</div>
+            </div>
+            <div class="modal-footer" style="margin-top:1rem; display:flex; justify-content:space-between; align-items:center;">
+                <button type="button" id="empty-bin-btn" class="action-btn" style="color:#ef4444; border-color:rgba(239,68,68,0.4);" onclick="emptyBinNow()">Empty Bin</button>
+                <button type="button" class="action-btn" onclick="closeBinModal()">Close</button>
+            </div>
+        </div>
+    </div>
+
+    <div id="toast"></div>
+
+    <footer>
+        <div>dusky Autonomous Agent Orchestrator &bull; Web Mode Engine</div>
+        <div>Endpoint: <code>GET /health</code> | <code>GET /api/tasks</code> | <code>GET /api/runs</code> &bull; <a href="/assets/THIRD-PARTY-NOTICES.txt">Renderer licences</a></div>
+    </footer>
+
+    <script src="/assets/marked.js"></script>
+    <script src="/assets/purify.js"></script>
+    <script src="/assets/mermaid.js"></script>
+    <script>
+// __DUSKY_SCRIPT__
+    </script>
+</body>
+</html>
