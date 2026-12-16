@@ -1,0 +1,27 @@
+[package]
+name = "dusky-cli"
+description = "CLI and local web server binary for Dusky, a multi-provider coding agent orchestrator"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme = "../../README.md"
+keywords.workspace = true
+categories.workspace = true
+
+[[bin]]
+name = "dusky"
+path = "src/main.rs"
+
+[dependencies]
+dusky-core = { path = "../dusky-core" }
+thiserror.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+clap.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+

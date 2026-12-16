@@ -1,0 +1,112 @@
+{
+  "version": "1.1.0",
+  "generated_at": "2026-11-13T01:34:24.043992Z",
+  "sanitisation_status": "approved",
+  "skills": [
+    {
+      "id": "code-review",
+      "rel_path": "skills/code-review/SKILL.md",
+      "sha256": "d83e7ea59b209393b9c8d90c2f9d80b3330b6b9efdcc6a49c85b6a97a7116bb1",
+      "category": "pipeline",
+      "provenance": "dusky feature pipeline"
+    },
+    {
+      "id": "design-doc",
+      "rel_path": "skills/design-doc/SKILL.md",
+      "sha256": "b66a69f9cfb9ef9a9724286ac83451aa315f2f28ae7100b21f6402ea5b387c3e",
+      "category": "pipeline",
+      "provenance": "dusky feature pipeline"
+    },
+    {
+      "id": "flow",
+      "rel_path": "skills/flow/SKILL.md",
+      "sha256": "a826f730d72c18bc6dcb5c0ae021df773620a33326d54c2b05ce7412aa424ccf",
+      "category": "control-plane",
+      "provenance": "dusky control plane"
+    },
+    {
+      "id": "git-commit",
+      "rel_path": "skills/git-commit/SKILL.md",
+      "sha256": "43f6578d28148d2054c004e1706b6d67c186ffbdeb3605d18c2c28a8c08ec30c",
+      "category": "pipeline",
+      "provenance": "dusky feature pipeline"
+    },
+    {
+      "id": "hotfix",
+      "rel_path": "skills/hotfix/SKILL.md",
+      "sha256": "d60a538b5a37dfbd52d6140cafdfa9866df1975832d2b4fa1b429217cfd38614",
+      "category": "pipeline",
+      "provenance": "dusky feature pipeline"
+    },
+    {
+      "id": "implement",
+      "rel_path": "skills/implement/SKILL.md",
+      "sha256": "fabbd552dd3e8bd22e1b369c9c195e5ad260c9632dd0518d876b4a69ac2d8c0c",
+      "category": "pipeline",
+      "provenance": "dusky feature pipeline"
+    },
+    {
+      "id": "lang-rust",
+      "rel_path": "skills/lang-rust/SKILL.md",
+      "sha256": "19cff3c3cb7c32ab57870138e0da99f76d36141da3ac076c4074d27a346a7459",
+      "category": "standard",
+      "provenance": "dusky standards"
+    },
+    {
+      "id": "module-review",
+      "rel_path": "skills/module-review/SKILL.md",
+      "sha256": "e1086ba2e31069c70192dcc1d56bf4dc245a6d54812442c25ea8d5893f6aca6f",
+      "category": "standard",
+      "provenance": "dusky standards"
+    },
+    {
+      "id": "module-review/references/ReviewJava",
+      "rel_path": "skills/module-review/references/ReviewJava.md",
+      "sha256": "4fe75627fbc8df10cad062e15bd9ece36a8a9becfbc7d7e65219818c8426f47b",
+      "category": "reference",
+      "provenance": "dusky standards"
+    },
+    {
+      "id": "module-review/references/ReviewRust",
+      "rel_path": "skills/module-review/references/ReviewRust.md",
+      "sha256": "aa4c94afcad907bb9baf44a68d73edc44289988e1b31eca4990880828e4267ff",
+      "category": "reference",
+      "provenance": "dusky standards"
+    },
+    {
+      "id": "module-review/references/ReviewTs",
+      "rel_path": "skills/module-review/references/ReviewTs.md",
+      "sha256": "3e722f002273bb2e4ff53d5f39d00d93920a4dafd63da6f2126e83d20cb583d1",
+      "category": "reference",
+      "provenance": "dusky standards"
+    },
+    {
+      "id": "requirement",
+      "rel_path": "skills/requirement/SKILL.md",
+      "sha256": "40e3c2f5fe14cc533069101d1798a9896bab5ee4197910d20a36a97acb767033",
+      "category": "pipeline",
+      "provenance": "dusky feature pipeline"
+    },
+    {
+      "id": "task",
+      "rel_path": "skills/task/SKILL.md",
+      "sha256": "c18256e338abcf861f7188017d4744995f6a1e3609a70a40c841ebac59c5c5d0",
+      "category": "pipeline",
+      "provenance": "dusky feature pipeline"
+    },
+    {
+      "id": "verify",
+      "rel_path": "skills/verify/SKILL.md",
+      "sha256": "57eef56f8b03d94cd2d6d0ee096114a629fc939d38393322cb09d8c5c651608d",
+      "category": "pipeline",
+      "provenance": "dusky feature pipeline"
+    },
+    {
+      "id": "flow/references/task-state",
+      "rel_path": "skills/flow/references/task-state.md",
+      "sha256": "107a870b335c27648620d67c5855c558c0fd67459c0f7b3aba614b3da984377d",
+      "category": "control-plane",
+      "provenance": "shared task workflow contract"
+    }
+  ]
+}
