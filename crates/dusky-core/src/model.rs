@@ -45,7 +45,6 @@ impl TaskCode {
         &self.0
     }
 
-    /// Extracts numeric task identifier (e.g. "T42" -> Some(42)).
     pub fn number(&self) -> Option<u32> {
         let s = self.as_str();
         if let Some(rest) = s.strip_prefix('T').or_else(|| s.strip_prefix('t')) {
@@ -182,7 +181,6 @@ impl TaskStatus {
         )
     }
 
-    /// Broad lifecycle used by scheduling and dependency checks.
     pub fn lifecycle(self) -> Self {
         match self.stage() {
             TaskStage::Pending if self == Self::TaskCreated => Self::TaskCreated,
@@ -467,8 +465,6 @@ pub struct TaskEntry {
     pub merged_at: Option<String>,
 }
 
-// Derive the persisted stage from status so every writer publishes a coherent pair,
-// including legacy callers that still assign broad lifecycle statuses.
 impl Serialize for TaskEntry {
     fn serialize<S: serde::Serializer>(
         &self,
@@ -557,17 +553,12 @@ pub enum StageKind {
     Commit,
 }
 
-/// Controls the post-review `observation` stage in `--flow`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ObservationMode {
-    /// Skip the observation stage (default).
     #[default]
     Off,
-    /// Run observation after review and write `observation.md` only (do not create new tasks).
     WriteOnly,
-    /// Run observation after review, write `observation.md`, and create follow-up tasks in `index.json`
-    /// when verify, review, or ADR observations surface actionable follow-up work.
     CreateTasks,
 }
 
@@ -596,16 +587,12 @@ impl ObservationMode {
     }
 }
 
-/// Controls whether a task may be automatically decomposed based on effort.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum TaskScope {
-    /// Triage effort automatically when `auto_decompose` is enabled (default).
     #[default]
     Auto,
-    /// Force single-task execution without decomposition.
     Single,
-    /// Treat explicitly as a big-ticket initiative and decompose immediately.
     Epic,
 }
 
@@ -630,10 +617,8 @@ impl TaskScope {
     }
 }
 
-/// Maximum number of sibling child tasks allowed in a single decomposition plan.
 pub const MAX_DECOMPOSITION_CHILDREN: usize = 12;
 
-/// A single sibling work unit inside a [`DecompositionPlan`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlannedChildTask {
     pub id: String,
@@ -655,7 +640,6 @@ pub struct PlannedChildTask {
     pub exit_criteria: Vec<String>,
 }
 
-/// Structured output produced by the decomposition planning stage (`epic-plan.json`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DecompositionPlan {
     #[serde(default)]
@@ -665,14 +649,78 @@ pub struct DecompositionPlan {
     pub tasks: Vec<PlannedChildTask>,
 }
 
-/// Validate a [`DecompositionPlan`] as a bounded, strictly acyclic DAG containing at least one
-/// terminal integration-verification task that transitively covers every non-verify child.
-///
-/// Returns the topological execution order of planned task `id`s on success.
+fn topological_sort_planned_tasks(
+    tasks: &[PlannedChildTask],
+    dependents: &[Vec<usize>],
+    indegree: &mut [usize],
+) -> std::result::Result<Vec<String>, String> {
+    use std::collections::VecDeque;
+
+    let mut queue: VecDeque<usize> = indegree
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, &deg)| (deg == 0).then_some(idx))
+        .collect();
+    let mut topo_order: Vec<String> = Vec::with_capacity(tasks.len());
+    while let Some(u) = queue.pop_front() {
+        topo_order.push(tasks[u].id.trim().to_string());
+        for &v in &dependents[u] {
+            indegree[v] -= 1;
+            if indegree[v] == 0 {
+                queue.push_back(v);
+            }
+        }
+    }
+    if topo_order.len() != tasks.len() {
+        return Err("decomposition plan contains a dependency cycle".into());
+    }
+    Ok(topo_order)
+}
+
+fn verify_all_tasks_covered_by_verify_stage(
+    tasks: &[PlannedChildTask],
+    dep_indices: &[Vec<usize>],
+) -> std::result::Result<(), String> {
+    let verify_indices: Vec<usize> = tasks
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, c)| c.is_verify_task.then_some(idx))
+        .collect();
+    if verify_indices.is_empty() {
+        return Err(
+            "decomposition plan must include at least one integration verify task (is_verify_task: true)"
+                .into(),
+        );
+    }
+
+    let mut covered = vec![false; tasks.len()];
+    let mut stack = verify_indices;
+    while let Some(cur) = stack.pop() {
+        if covered[cur] {
+            continue;
+        }
+        covered[cur] = true;
+        for &dep in &dep_indices[cur] {
+            if !covered[dep] {
+                stack.push(dep);
+            }
+        }
+    }
+    for (idx, child) in tasks.iter().enumerate() {
+        if !child.is_verify_task && !covered[idx] {
+            return Err(format!(
+                "planned child task '{}' is not covered by any integration verify task",
+                child.id.trim()
+            ));
+        }
+    }
+    Ok(())
+}
+
 pub fn validate_decomposition_plan(
     plan: &DecompositionPlan,
 ) -> std::result::Result<Vec<String>, String> {
-    use std::collections::{HashMap, HashSet, VecDeque};
+    use std::collections::{HashMap, HashSet};
 
     if plan.tasks.len() < 2 {
         return Err(
@@ -752,64 +800,8 @@ pub fn validate_decomposition_plan(
         }
     }
 
-    // Kahn's topological sort for strict acyclicity.
-    let mut queue: VecDeque<usize> = VecDeque::new();
-    for (idx, &deg) in indegree.iter().enumerate() {
-        if deg == 0 {
-            queue.push_back(idx);
-        }
-    }
-    let mut topo_order: Vec<String> = Vec::with_capacity(n);
-    while let Some(u) = queue.pop_front() {
-        topo_order.push(plan.tasks[u].id.trim().to_string());
-        for &v in &dependents[u] {
-            indegree[v] -= 1;
-            if indegree[v] == 0 {
-                queue.push_back(v);
-            }
-        }
-    }
-    if topo_order.len() != n {
-        return Err("decomposition plan contains a dependency cycle".into());
-    }
-
-    // Verify there is at least one integration-verify task and that all non-verify tasks
-    // are covered (directly or transitively) by a verify task.
-    let verify_indices: Vec<usize> = plan
-        .tasks
-        .iter()
-        .enumerate()
-        .filter_map(|(idx, c)| c.is_verify_task.then_some(idx))
-        .collect();
-    if verify_indices.is_empty() {
-        return Err(
-            "decomposition plan must include at least one integration verify task (is_verify_task: true)"
-                .into(),
-        );
-    }
-
-    // Traverse backwards from all verify tasks across `dep_indices`.
-    let mut covered = vec![false; n];
-    let mut stack: Vec<usize> = verify_indices;
-    while let Some(cur) = stack.pop() {
-        if covered[cur] {
-            continue;
-        }
-        covered[cur] = true;
-        for &dep in &dep_indices[cur] {
-            if !covered[dep] {
-                stack.push(dep);
-            }
-        }
-    }
-    for (idx, child) in plan.tasks.iter().enumerate() {
-        if !child.is_verify_task && !covered[idx] {
-            return Err(format!(
-                "planned child task '{}' is not covered by any integration verify task",
-                child.id.trim()
-            ));
-        }
-    }
+    let topo_order = topological_sort_planned_tasks(&plan.tasks, &dependents, &mut indegree)?;
+    verify_all_tasks_covered_by_verify_stage(&plan.tasks, &dep_indices)?;
 
     Ok(topo_order)
 }
@@ -915,7 +907,6 @@ mod tests {
             ("TIMED_OUT", TaskStage::TimedOut),
         ];
         for (status, expected_stage) in cases {
-            // Accept mixed case from existing workflow tools and repair a stale stage.
             let input = serde_json::json!({"code":"T1", "slug":"sample", "status":status.to_lowercase(), "stage":"PENDING"});
             let task: TaskEntry = serde_json::from_value(input).unwrap();
             assert_eq!(task.status.stage(), expected_stage, "{status}");
@@ -988,7 +979,6 @@ mod tests {
 
     #[test]
     fn test_task_entry_priority_defaults_to_high_when_unpopulated() {
-        // 1. Missing priority field
         let json_missing = r#"{
             "code": "T1",
             "slug": "test-task",
@@ -1000,7 +990,6 @@ mod tests {
         let entry: TaskEntry = serde_json::from_str(json_missing).unwrap();
         assert_eq!(entry.priority, "HIGH");
 
-        // 2. Null priority field
         let json_null = r#"{
             "code": "T2",
             "slug": "test-task-2",
@@ -1013,7 +1002,6 @@ mod tests {
         let entry_null: TaskEntry = serde_json::from_str(json_null).unwrap();
         assert_eq!(entry_null.priority, "HIGH");
 
-        // 3. Empty or whitespace priority field
         let json_empty = r#"{
             "code": "T3",
             "slug": "test-task-3",
@@ -1026,7 +1014,6 @@ mod tests {
         let entry_empty: TaskEntry = serde_json::from_str(json_empty).unwrap();
         assert_eq!(entry_empty.priority, "HIGH");
 
-        // 4. Populated priority preserved
         let json_explicit = r#"{
             "code": "T4",
             "slug": "test-task-4",
@@ -1042,7 +1029,6 @@ mod tests {
 
     #[test]
     fn test_task_entry_blocked_by_mode_paused_and_missing_title() {
-        // 1. Missing title defaults to slug; blocked_by: [], paused: true, mode: "pm"
         let json_no_title = r#"{
             "code": "T10",
             "slug": "resilient-index-parsing",
@@ -1058,7 +1044,6 @@ mod tests {
         assert_eq!(entry.mode.as_deref(), Some("pm"));
         assert_eq!(entry.priority, "HIGH");
 
-        // 2. Null or whitespace title defaults to slug; populated blocked_by and interactive mode
         let json_null_title = r#"{
             "code": "T11",
             "slug": "dependent-task",
@@ -1074,7 +1059,6 @@ mod tests {
         assert!(!entry2.paused);
         assert_eq!(entry2.mode.as_deref(), Some("interactive"));
 
-        // 3. Round-trip serialization preserves non-empty blocked_by and mode, omits empty ones
         let serialized_1 = serde_json::to_string(&entry).unwrap();
         assert!(!serialized_1.contains("blocked_by"));
         assert!(serialized_1.contains(r#""mode":"pm""#));
@@ -1135,7 +1119,6 @@ mod tests {
             exit_criteria: Vec::new(),
         };
 
-        // Valid diamond DAG ending in integration verify task.
         let valid = DecompositionPlan {
             effort: "L".into(),
             rationale: "Multi-module change".into(),
@@ -1150,7 +1133,6 @@ mod tests {
         assert_eq!(order.first().map(String::as_str), Some("c1"));
         assert_eq!(order.last().map(String::as_str), Some("c4"));
 
-        // Reject cycle.
         let cyclic = DecompositionPlan {
             effort: "L".into(),
             rationale: String::new(),
@@ -1163,7 +1145,6 @@ mod tests {
             .unwrap_err()
             .contains("cycle"));
 
-        // Reject missing verify task.
         let no_verify = DecompositionPlan {
             effort: "L".into(),
             rationale: String::new(),
@@ -1176,7 +1157,6 @@ mod tests {
             .unwrap_err()
             .contains("verify task"));
 
-        // Reject uncovered implementation task.
         let uncovered = DecompositionPlan {
             effort: "L".into(),
             rationale: String::new(),
@@ -1190,7 +1170,6 @@ mod tests {
             .unwrap_err()
             .contains("not covered"));
 
-        // Reject oversized plan.
         let mut too_many = Vec::new();
         for i in 0..=MAX_DECOMPOSITION_CHILDREN {
             too_many.push(child(
@@ -1209,7 +1188,6 @@ mod tests {
             .unwrap_err()
             .contains("exceeds maximum"));
 
-        // Reject path-traversal / unsafe slugs.
         let traversal = DecompositionPlan {
             effort: "L".into(),
             rationale: String::new(),

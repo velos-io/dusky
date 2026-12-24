@@ -259,7 +259,6 @@ git-commit:\n\
             completed.stage().as_str(), completed.as_str(),
         )
     }
-    /// Prepends explicit working directory and repository folder boundaries at the top of a flow stage prompt.
     pub fn append_repository_scope(
         prompt: &mut String,
         primary_repo: &Path,
@@ -301,7 +300,6 @@ git-commit:\n\
         prompt.insert_str(0, &header);
     }
 
-    /// Appends mode-specific instructions for the post-review `observation` stage.
     pub fn append_observation_mode_instructions(
         prompt: &mut String,
         mode: crate::model::ObservationMode,
@@ -328,7 +326,6 @@ After writing `observation.md`, if verification (`verify-results.md`), code revi
         }
     }
 
-    /// One-shot answer profile: knowledge response only (no git commit).
     pub fn build_answer_profile_prompt(req_file: &Path, task_dir: &Path, base: &str) -> String {
         let rf = req_file.display();
         let td = task_dir.display();
@@ -342,7 +339,6 @@ You are executing the **answer** profile (one-shot knowledge response).\n\
         )
     }
 
-    /// Research profile terminal stage (`research-report.md`).
     pub fn build_research_profile_prompt(req_file: &Path, task_dir: &Path, base: &str) -> String {
         let rf = req_file.display();
         let td = task_dir.display();
@@ -356,8 +352,6 @@ You are executing the **research** profile.\n\
         )
     }
 
-    /// Builds an ultra-lightweight, stateless Stage 0 effort-triage prompt (~300-500 input tokens).
-    /// Instructs the model not to inspect files or call tools and to reply with a compact JSON object.
     pub fn build_triage_prompt(spec_excerpt: &str) -> String {
         let trimmed = spec_excerpt.trim();
         let capped: String = if trimmed.chars().count() > 1500 {
@@ -378,7 +372,6 @@ Task:\n{capped}"
         )
     }
 
-    /// Builds the prompt for decomposing a big-ticket task into a validated DAG of sibling tasks.
     pub fn build_decomposition_prompt(
         req_file: &Path,
         task_dir: &Path,
@@ -443,11 +436,6 @@ Strict Plan Rules:\n\
         )
     }
 
-    /// Appends verified workspace tree fingerprint context for `review` and `git-commit` stages.
-    ///
-    /// When `matches_verified_tree` is `true`, instructs `git-commit` to skip redundant build/lint/test
-    /// re-runs because the workspace tree is byte-identical to the passing `verify` snapshot.
-    /// When `false`, warns that repository files changed after `verify` PASS and full checks are required.
     pub fn append_verified_tree_context(
         prompt: &mut String,
         stage: StageKind,
@@ -508,8 +496,6 @@ Repository files changed after Stage 4 (verify) passed (verified: `{verified_has
         );
     }
 
-    /// Prepend the user/operator's comment as the highest-priority instruction at the top of the prompt,
-    /// and reinforce it at the bottom.
     pub fn apply_user_commentary(
         prompt: &mut String,
         commentary: &[crate::db::PhaseCommentaryRecord],
@@ -534,10 +520,7 @@ Repository files changed after Stage 4 (verify) passed (verified: `{verified_has
             "You MUST prioritize and satisfy this directive above all standard defaults:\n\n",
         );
         for entry in commentary {
-            let phase_info = if entry.target_phase.eq_ignore_ascii_case("any")
-                || entry.target_phase.eq_ignore_ascii_case("all")
-                || entry.target_phase.is_empty()
-            {
+            let phase_info = if is_unrestricted_phase(&entry.target_phase) {
                 String::new()
             } else {
                 format!(" (target phase: {})", entry.target_phase)
@@ -561,8 +544,6 @@ Repository files changed after Stage 4 (verify) passed (verified: `{verified_has
         Self::append_steering_commentary(prompt, commentary);
     }
 
-    /// Prepend standing "What Would Self Do?" (`~/.dusky/wwsd`) guidance to a stage prompt.
-    /// Call before `apply_user_commentary` so task-specific operator commentary retains top priority.
     pub fn apply_wwsd_guidance(prompt: &mut String, guidance: &str) {
         let trimmed = guidance.trim();
         if trimmed.is_empty() {
@@ -578,7 +559,6 @@ Repository files changed after Stage 4 (verify) passed (verified: `{verified_has
         *prompt = format!("{section}{prompt}");
     }
 
-    /// Parse markdown commentary content (such as task commentary.md) into PhaseCommentaryRecord items.
     pub fn parse_commentary_file(
         task_code: &str,
         phase: &str,
@@ -593,78 +573,37 @@ Repository files changed after Stage 4 (verify) passed (verified: `{verified_has
         if trimmed.contains("### [") {
             let mut current_header: Option<(String, String, String)> = None;
             let mut current_body = String::new();
-            let mut id = 1i64;
+            let mut next_id = 1i64;
 
             for line in trimmed.lines() {
                 if let Some(rest) = line.strip_prefix("### [") {
-                    if let Some((created_at, target_phase, author)) = current_header.take() {
-                        let text = current_body.trim().to_string();
-                        if !text.is_empty() {
-                            let matches_phase = target_phase.eq_ignore_ascii_case("any")
-                                || target_phase.eq_ignore_ascii_case("all")
-                                || target_phase.is_empty()
-                                || target_phase.eq_ignore_ascii_case(phase);
-                            if matches_phase {
-                                records.push(crate::db::PhaseCommentaryRecord {
-                                    id,
-                                    task_code: task_code.to_string(),
-                                    target_phase,
-                                    commentary: text,
-                                    author,
-                                    created_at,
-                                    consumed: false,
-                                });
-                                id += 1;
-                            }
-                        }
+                    if let Some(header) = current_header.take() {
+                        push_matching_commentary_record(
+                            &mut records,
+                            &mut next_id,
+                            task_code,
+                            phase,
+                            header,
+                            &current_body,
+                        );
                         current_body.clear();
                     }
-
-                    if let Some(close_bracket) = rest.find(']') {
-                        let ts = rest[..close_bracket].trim().to_string();
-                        let meta = &rest[close_bracket + 1..];
-                        let mut target = "any".to_string();
-                        let mut author = "operator".to_string();
-
-                        if let Some(t_idx) = meta.find("Target:") {
-                            let after_t = &meta[t_idx + 7..];
-                            if let Some(by_idx) = after_t.find("(by ") {
-                                target = after_t[..by_idx].trim().to_string();
-                                let after_by = &after_t[by_idx + 4..];
-                                if let Some(end_paren) = after_by.find(')') {
-                                    author = after_by[..end_paren].trim().to_string();
-                                }
-                            } else {
-                                target = after_t.trim().to_string();
-                            }
-                        }
-                        current_header = Some((ts, target, author));
-                    }
+                    current_header = parse_commentary_header(rest);
                 } else if current_header.is_some() {
                     current_body.push_str(line);
                     current_body.push('\n');
                 }
             }
 
-            if let Some((created_at, target_phase, author)) = current_header {
-                let text = current_body.trim().to_string();
-                if !text.is_empty() {
-                    let matches_phase = target_phase.eq_ignore_ascii_case("any")
-                        || target_phase.eq_ignore_ascii_case("all")
-                        || target_phase.is_empty()
-                        || target_phase.eq_ignore_ascii_case(phase);
-                    if matches_phase {
-                        records.push(crate::db::PhaseCommentaryRecord {
-                            id,
-                            task_code: task_code.to_string(),
-                            target_phase,
-                            commentary: text,
-                            author,
-                            created_at,
-                            consumed: false,
-                        });
-                    }
-                }
+            if let Some(header) = current_header {
+                push_matching_commentary_record(
+                    &mut records,
+                    &mut next_id,
+                    task_code,
+                    phase,
+                    header,
+                    &current_body,
+                );
             }
         }
 
@@ -683,7 +622,6 @@ Repository files changed after Stage 4 (verify) passed (verified: `{verified_has
         records
     }
 
-    /// Load active commentary for a task and phase, consulting SQLite first and falling back to commentary.md.
     pub fn load_active_commentary(
         task_code: &str,
         stage: StageKind,
@@ -708,6 +646,62 @@ Repository files changed after Stage 4 (verify) passed (verified: `{verified_has
         }
 
         records
+    }
+}
+
+fn is_unrestricted_phase(target_phase: &str) -> bool {
+    target_phase.eq_ignore_ascii_case("any")
+        || target_phase.eq_ignore_ascii_case("all")
+        || target_phase.is_empty()
+}
+
+fn parse_commentary_header(header_rest: &str) -> Option<(String, String, String)> {
+    let close_bracket = header_rest.find(']')?;
+    let created_at = header_rest[..close_bracket].trim().to_string();
+    let metadata = &header_rest[close_bracket + 1..];
+    let mut target_phase = "any".to_string();
+    let mut author = "operator".to_string();
+
+    if let Some(target_idx) = metadata.find("Target:") {
+        let after_target = &metadata[target_idx + 7..];
+        if let Some(by_idx) = after_target.find("(by ") {
+            target_phase = after_target[..by_idx].trim().to_string();
+            let after_by = &after_target[by_idx + 4..];
+            if let Some(end_paren) = after_by.find(')') {
+                author = after_by[..end_paren].trim().to_string();
+            }
+        } else {
+            target_phase = after_target.trim().to_string();
+        }
+    }
+
+    Some((created_at, target_phase, author))
+}
+
+fn push_matching_commentary_record(
+    records: &mut Vec<crate::db::PhaseCommentaryRecord>,
+    next_id: &mut i64,
+    task_code: &str,
+    phase: &str,
+    header: (String, String, String),
+    body: &str,
+) {
+    let (created_at, target_phase, author) = header;
+    let text = body.trim();
+    if text.is_empty() {
+        return;
+    }
+    if is_unrestricted_phase(&target_phase) || target_phase.eq_ignore_ascii_case(phase) {
+        records.push(crate::db::PhaseCommentaryRecord {
+            id: *next_id,
+            task_code: task_code.to_string(),
+            target_phase,
+            commentary: text.to_string(),
+            author,
+            created_at,
+            consumed: false,
+        });
+        *next_id += 1;
     }
 }
 
@@ -812,7 +806,6 @@ mod tests {
 
         PromptBuilder::apply_user_commentary(&mut prompt, &commentary);
 
-        // Verify top-priority banner appears at the very beginning
         assert!(prompt.starts_with(
             "================================================================================"
         ));
@@ -823,7 +816,6 @@ mod tests {
             "- [reviewer] (target phase: implement): Strictly use mock runner for testing."
         ));
 
-        // Verify both the banner at top and steering guidance at bottom exist
         assert!(prompt.contains("### Operator Steering Guidance"));
         assert!(prompt.contains("Read AGENTS.md first."));
     }
@@ -841,7 +833,6 @@ Use tokio async runtime rather than std thread::spawn.
 Verify exit code 0 when database is empty.
 "#;
 
-        // When phase is "implement", should receive "any" and "implement"
         let imp_records = PromptBuilder::parse_commentary_file("T1", "implement", content);
         assert_eq!(imp_records.len(), 2);
         assert_eq!(
@@ -855,7 +846,6 @@ Verify exit code 0 when database is empty.
         );
         assert_eq!(imp_records[1].target_phase, "implement");
 
-        // When phase is "verify", should receive "any" and "verify"
         let ver_records = PromptBuilder::parse_commentary_file("T1", "verify", content);
         assert_eq!(ver_records.len(), 2);
         assert_eq!(
@@ -867,7 +857,6 @@ Verify exit code 0 when database is empty.
             "Verify exit code 0 when database is empty."
         );
 
-        // Plain text fallback without headers
         let plain = "Simple unstructured user instruction.";
         let plain_records = PromptBuilder::parse_commentary_file("T2", "design", plain);
         assert_eq!(plain_records.len(), 1);

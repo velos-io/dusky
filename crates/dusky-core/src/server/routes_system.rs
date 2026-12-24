@@ -1,5 +1,3 @@
-//! System, repository, schedule, settings, FinOps, WWSD, and recycle-bin HTTP routes.
-
 use super::engine::HttpServer;
 use super::http::*;
 use super::ui::render_agentic_dev_ui;
@@ -9,6 +7,19 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 impl HttpServer {
+    fn remove_bin_workspace_for_task(bin_dir: &Path, code: &str) {
+        let Ok(entries) = std::fs::read_dir(bin_dir) else {
+            return;
+        };
+        let prefix = format!("{}-", code.to_ascii_uppercase());
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name.eq_ignore_ascii_case(code) || name.to_ascii_uppercase().starts_with(&prefix) {
+                let _ = std::fs::remove_dir_all(entry.path());
+            }
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(super) fn handle_system_routes(
         req: &HttpRequest,
@@ -1166,22 +1177,8 @@ impl HttpServer {
                                 let _ = std::fs::remove_dir_all(&bin_dir);
                                 let _ = std::fs::create_dir_all(&bin_dir);
                             } else {
-                                // Only remove workspaces for tasks actually purged; preserve skipped records.
                                 for (code, _) in &report.purged {
-                                    if let Ok(entries) = std::fs::read_dir(&bin_dir) {
-                                        for entry in entries.flatten() {
-                                            let name =
-                                                entry.file_name().to_string_lossy().to_string();
-                                            if name.eq_ignore_ascii_case(code)
-                                                || name.to_ascii_uppercase().starts_with(&format!(
-                                                    "{}-",
-                                                    code.to_ascii_uppercase()
-                                                ))
-                                            {
-                                                let _ = std::fs::remove_dir_all(entry.path());
-                                            }
-                                        }
-                                    }
+                                    Self::remove_bin_workspace_for_task(&bin_dir, code);
                                 }
                             }
                         }

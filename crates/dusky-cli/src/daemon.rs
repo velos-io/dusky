@@ -27,7 +27,6 @@ const POLL_INTERVAL: Duration = Duration::from_millis(10);
 
 static SEQ: AtomicU64 = AtomicU64::new(1);
 
-/// Versioned workspace-scoped server ownership record stored at `<base_dir>/dusky-serve.instance.json`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct ServerInstanceRecord {
     pub(crate) version: u32,
@@ -52,15 +51,12 @@ enum ControlResponse {
     Rejected { reason: String },
 }
 
-/// Outcome of a workspace-scoped `dusky stop` request.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum StopOutcome {
     Stopped { pid: u32 },
     NotRunning { reason: String },
 }
 
-/// Typed readiness payload published atomically by the daemon child into its invocation-private
-/// readiness directory.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub(crate) enum DaemonReadiness {
@@ -84,14 +80,12 @@ struct ConfirmedReady {
     control_socket: Option<PathBuf>,
 }
 
-/// Successful outcome of a background `dusky serve` launch attempt.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum LaunchOutcome {
     AlreadyRunning { pid: u32 },
     Started { pid: u32, addr: SocketAddr },
 }
 
-/// Actionable errors returned when a background `dusky serve` launch cannot confirm startup.
 #[derive(Debug, Error)]
 pub(crate) enum DaemonStartupError {
     #[error("timed out waiting for workspace server launch lock at {path} after {timeout:?}")]
@@ -141,8 +135,6 @@ pub(crate) enum DaemonStartupError {
     },
 }
 
-/// Format an IP address for display in an HTTP URL, translating wildcard addresses into their
-/// address-family loopback equivalent and bracketing IPv6 literals.
 pub(crate) fn format_listen_host(ip: IpAddr) -> String {
     match ip {
         IpAddr::V4(v4) if v4.is_unspecified() => "127.0.0.1".to_string(),
@@ -152,7 +144,6 @@ pub(crate) fn format_listen_host(ip: IpAddr) -> String {
     }
 }
 
-/// Canonicalize a workspace directory path for consistent cross-invocation comparison.
 pub(crate) fn canonicalize_workspace_dir(active_dir: &Path) -> PathBuf {
     fs::canonicalize(active_dir).unwrap_or_else(|_| active_dir.to_path_buf())
 }
@@ -182,19 +173,13 @@ fn generate_instance_token() -> String {
     format!("{nanos:032x}-{}-{seq:x}", std::process::id())
 }
 
-fn write_json_file_atomic<T: Serialize>(path: &Path, value: &T) -> std::io::Result<()> {
-    let bytes = serde_json::to_vec(value)
-        .map_err(|e| std::io::Error::new(ErrorKind::InvalidData, e.to_string()))?;
+fn write_bytes_atomic(path: &Path, tmp_prefix: &str, bytes: &[u8]) -> std::io::Result<()> {
     let parent = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
-    let file_name = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("record.json");
     let seq = SEQ.fetch_add(1, Ordering::Relaxed);
-    let tmp_path = parent.join(format!(".{file_name}.tmp.{}.{seq}", std::process::id()));
+    let tmp_path = parent.join(format!("{tmp_prefix}.{}.{seq}", std::process::id()));
 
     let write_res = (|| -> std::io::Result<()> {
         let mut opts = OpenOptions::new();
@@ -205,7 +190,7 @@ fn write_json_file_atomic<T: Serialize>(path: &Path, value: &T) -> std::io::Resu
             opts.mode(0o600);
         }
         let mut f = opts.open(&tmp_path)?;
-        f.write_all(&bytes)?;
+        f.write_all(bytes)?;
         f.flush()?;
         drop(f);
         fs::rename(&tmp_path, path)?;
@@ -216,6 +201,16 @@ fn write_json_file_atomic<T: Serialize>(path: &Path, value: &T) -> std::io::Resu
         let _ = fs::remove_file(&tmp_path);
     }
     write_res
+}
+
+fn write_json_file_atomic<T: Serialize>(path: &Path, value: &T) -> std::io::Result<()> {
+    let bytes = serde_json::to_vec(value)
+        .map_err(|e| std::io::Error::new(ErrorKind::InvalidData, e.to_string()))?;
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("record.json");
+    write_bytes_atomic(path, &format!(".{file_name}.tmp"), &bytes)
 }
 
 fn read_instance_record(path: &Path) -> Result<Option<ServerInstanceRecord>, String> {
@@ -248,7 +243,6 @@ fn read_instance_record(path: &Path) -> Result<Option<ServerInstanceRecord>, Str
     Ok(Some(rec))
 }
 
-/// Publish foreground server PID and workspace ownership record atomically under the launch lock.
 pub(crate) fn publish_foreground_instance_record(
     base_dir: &Path,
     pid_file: &Path,
@@ -259,8 +253,14 @@ pub(crate) fn publish_foreground_instance_record(
     write_json_file_atomic(&instance_record_path(base_dir), record)
 }
 
-/// Remove `dusky-serve.instance.json` and `dusky-serve.pid` only when the on-disk instance record
-/// still matches `expected_token`, preventing an older generation from clobbering a newer server.
+fn remove_pid_file_if_matching(pid_file: &Path, expected_pid: u32) {
+    if let Ok(raw) = fs::read_to_string(pid_file) {
+        if raw.trim().parse::<u32>().ok() == Some(expected_pid) {
+            let _ = fs::remove_file(pid_file);
+        }
+    }
+}
+
 pub(crate) fn cleanup_instance_record_if_matching(
     base_dir: &Path,
     pid_file: &Path,
@@ -272,25 +272,91 @@ pub(crate) fn cleanup_instance_record_if_matching(
     match read_instance_record(&rec_path) {
         Ok(Some(rec)) if rec.token == expected_token => {
             let _ = fs::remove_file(&rec_path);
-            if let Ok(raw) = fs::read_to_string(pid_file) {
-                if raw.trim().parse::<u32>().ok() == Some(expected_pid) {
-                    let _ = fs::remove_file(pid_file);
-                }
-            }
+            remove_pid_file_if_matching(pid_file, expected_pid);
         }
-        Ok(None) => {
-            if let Ok(raw) = fs::read_to_string(pid_file) {
-                if raw.trim().parse::<u32>().ok() == Some(expected_pid) {
-                    let _ = fs::remove_file(pid_file);
-                }
-            }
-        }
+        Ok(None) => remove_pid_file_if_matching(pid_file, expected_pid),
         _ => {}
     }
 }
 
-/// Private per-launch Unix control socket listener allowing verified workspace-scoped shutdown
-/// without sending blind signals to potentially reused PIDs.
+#[cfg(unix)]
+fn create_short_control_socket_dir(pid: u32, short_token: &str) -> std::io::Result<PathBuf> {
+    use std::os::unix::fs::DirBuilderExt;
+
+    let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+    let root_candidates = [PathBuf::from("/tmp"), std::env::temp_dir()];
+    let mut last_err = None;
+    for root in root_candidates {
+        let candidate = root.join(format!("dsky-{pid}-{seq}-{short_token}"));
+        let mut builder = fs::DirBuilder::new();
+        builder.mode(0o700);
+        match builder.create(&candidate) {
+            Ok(()) => return Ok(candidate),
+            Err(e) => last_err = Some(e),
+        }
+    }
+    Err(last_err
+        .unwrap_or_else(|| std::io::Error::other("could not create control socket directory")))
+}
+
+#[cfg(unix)]
+fn write_control_response(stream: &mut std::os::unix::net::UnixStream, resp: &ControlResponse) {
+    if let Ok(bytes) = serde_json::to_vec(resp) {
+        let _ = stream.write_all(&bytes);
+        let _ = stream.flush();
+    }
+}
+
+#[cfg(unix)]
+fn handle_control_connection(
+    stream: &mut std::os::unix::net::UnixStream,
+    expected_token: &str,
+    expected_pid: u32,
+    expected_active: &Path,
+    stop_signal: &AtomicBool,
+) -> bool {
+    let _ = stream.set_nonblocking(false);
+    let _ = stream.set_read_timeout(Some(CONTROL_IO_TIMEOUT));
+    let _ = stream.set_write_timeout(Some(CONTROL_IO_TIMEOUT));
+
+    let mut buf = Vec::with_capacity(256);
+    let read_ok = (&*stream)
+        .take((MAX_CONTROL_BYTES + 1) as u64)
+        .read_to_end(&mut buf)
+        .is_ok();
+    if !read_ok || buf.len() > MAX_CONTROL_BYTES {
+        write_control_response(
+            stream,
+            &ControlResponse::Rejected {
+                reason: "oversized or unreadable control request".to_string(),
+            },
+        );
+        return false;
+    }
+
+    match serde_json::from_slice::<ControlRequest>(&buf) {
+        Ok(req)
+            if req.action == "stop"
+                && req.token == expected_token
+                && req.pid == expected_pid
+                && req.active_dir == expected_active =>
+        {
+            stop_signal.store(true, Ordering::SeqCst);
+            write_control_response(stream, &ControlResponse::Stopping { pid: expected_pid });
+            true
+        }
+        _ => {
+            write_control_response(
+                stream,
+                &ControlResponse::Rejected {
+                    reason: "workspace, PID, or token mismatch".to_string(),
+                },
+            );
+            false
+        }
+    }
+}
+
 pub(crate) struct ControlServerGuard {
     token: String,
     socket_path: PathBuf,
@@ -302,40 +368,15 @@ pub(crate) struct ControlServerGuard {
 impl ControlServerGuard {
     #[cfg(unix)]
     pub(crate) fn start(active_dir: &Path, stop_signal: Arc<AtomicBool>) -> std::io::Result<Self> {
-        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+        use std::os::unix::fs::PermissionsExt;
         use std::os::unix::net::UnixListener;
 
         let canonical_active = canonicalize_workspace_dir(active_dir);
         let token = generate_instance_token();
         let pid = std::process::id();
-        let seq = SEQ.fetch_add(1, Ordering::Relaxed);
         let short_tok = &token[..token.len().min(8)];
 
-        // Keep Unix domain socket path well below macOS's 104-byte SUN_LEN limit.
-        let root_candidates = [PathBuf::from("/tmp"), std::env::temp_dir()];
-        let mut last_err = None;
-        let mut created_dir = None;
-        for root in root_candidates {
-            let candidate = root.join(format!("dsky-{pid}-{seq}-{short_tok}"));
-            let mut builder = fs::DirBuilder::new();
-            builder.mode(0o700);
-            match builder.create(&candidate) {
-                Ok(()) => {
-                    created_dir = Some(candidate);
-                    break;
-                }
-                Err(e) => last_err = Some(e),
-            }
-        }
-        let dir = match created_dir {
-            Some(d) => d,
-            None => {
-                return Err(last_err.unwrap_or_else(|| {
-                    std::io::Error::other("could not create control socket directory")
-                }));
-            }
-        };
-
+        let dir = create_short_control_socket_dir(pid, short_tok)?;
         let socket_path = dir.join(CONTROL_SOCKET_NAME);
         let listener = match UnixListener::bind(&socket_path) {
             Ok(l) => l,
@@ -360,50 +401,14 @@ impl ControlServerGuard {
                 {
                     match listener.accept() {
                         Ok((mut stream, _)) => {
-                            let _ = stream.set_nonblocking(false);
-                            let _ = stream.set_read_timeout(Some(CONTROL_IO_TIMEOUT));
-                            let _ = stream.set_write_timeout(Some(CONTROL_IO_TIMEOUT));
-
-                            let mut buf = Vec::with_capacity(256);
-                            let read_ok = (&stream)
-                                .take((MAX_CONTROL_BYTES + 1) as u64)
-                                .read_to_end(&mut buf)
-                                .is_ok();
-                            if !read_ok || buf.len() > MAX_CONTROL_BYTES {
-                                let resp = ControlResponse::Rejected {
-                                    reason: "oversized or unreadable control request".to_string(),
-                                };
-                                if let Ok(bytes) = serde_json::to_vec(&resp) {
-                                    let _ = stream.write_all(&bytes);
-                                    let _ = stream.flush();
-                                }
-                                continue;
-                            }
-
-                            match serde_json::from_slice::<ControlRequest>(&buf) {
-                                Ok(req)
-                                    if req.action == "stop"
-                                        && req.token == expected_token
-                                        && req.pid == pid
-                                        && req.active_dir == expected_active =>
-                                {
-                                    stop_signal.store(true, Ordering::SeqCst);
-                                    let resp = ControlResponse::Stopping { pid };
-                                    if let Ok(bytes) = serde_json::to_vec(&resp) {
-                                        let _ = stream.write_all(&bytes);
-                                        let _ = stream.flush();
-                                    }
-                                    break;
-                                }
-                                _ => {
-                                    let resp = ControlResponse::Rejected {
-                                        reason: "workspace, PID, or token mismatch".to_string(),
-                                    };
-                                    if let Ok(bytes) = serde_json::to_vec(&resp) {
-                                        let _ = stream.write_all(&bytes);
-                                        let _ = stream.flush();
-                                    }
-                                }
+                            if handle_control_connection(
+                                &mut stream,
+                                &expected_token,
+                                pid,
+                                &expected_active,
+                                &stop_signal,
+                            ) {
+                                break;
                             }
                         }
                         Err(ref e) if e.kind() == ErrorKind::WouldBlock => {
@@ -516,10 +521,37 @@ fn send_verified_stop_request(
     Err("workspace-scoped control sockets are unsupported on this platform".to_string())
 }
 
-/// Stop ONLY the verified Dusky web server owned by `active_dir`.
-///
-/// Never runs a global process-name sweep and never sends blind signals to unverified, stale,
-/// malformed, legacy numeric-only, or workspace-mismatched records.
+fn wait_for_verified_shutdown_or_escalate<P>(
+    base_dir: &Path,
+    pid_file: &Path,
+    rec_path: &Path,
+    expected_token: &str,
+    stopped_pid: u32,
+    timeout: Duration,
+    is_alive: P,
+) -> StopOutcome
+where
+    P: Fn(u32) -> bool,
+{
+    let deadline = Instant::now() + timeout;
+    while Instant::now() < deadline {
+        if !is_alive(stopped_pid) {
+            cleanup_instance_record_if_matching(base_dir, pid_file, expected_token, stopped_pid);
+            return StopOutcome::Stopped { pid: stopped_pid };
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    if let Ok(Some(current)) = read_instance_record(rec_path) {
+        if current.token == expected_token && current.pid == stopped_pid {
+            let _ = crate::stop_process_by_pid(stopped_pid);
+        }
+    }
+    if !is_alive(stopped_pid) {
+        cleanup_instance_record_if_matching(base_dir, pid_file, expected_token, stopped_pid);
+    }
+    StopOutcome::Stopped { pid: stopped_pid }
+}
+
 pub(crate) fn stop_workspace_server<P>(
     base_dir: &Path,
     active_dir: &Path,
@@ -580,37 +612,16 @@ where
     }
 
     match send_verified_stop_request(&record, &selected_active) {
-        Ok(stopped_pid) => {
-            let deadline = Instant::now() + timeout;
-            while Instant::now() < deadline {
-                if !is_alive(stopped_pid) {
-                    cleanup_instance_record_if_matching(
-                        base_dir,
-                        pid_file,
-                        &record.token,
-                        stopped_pid,
-                    );
-                    return StopOutcome::Stopped { pid: stopped_pid };
-                }
-                std::thread::sleep(Duration::from_millis(20));
-            }
-            // The server verified our workspace token and acknowledged shutdown; if it is still
-            // lingering past the graceful window, re-verify the record token still matches before
-            // escalating to SIGTERM.
-            if let Ok(Some(current)) = read_instance_record(&rec_path) {
-                if current.token == record.token && current.pid == stopped_pid {
-                    let _ = crate::stop_process_by_pid(stopped_pid);
-                }
-            }
-            if !is_alive(stopped_pid) {
-                cleanup_instance_record_if_matching(base_dir, pid_file, &record.token, stopped_pid);
-            }
-            StopOutcome::Stopped { pid: stopped_pid }
-        }
+        Ok(stopped_pid) => wait_for_verified_shutdown_or_escalate(
+            base_dir,
+            pid_file,
+            &rec_path,
+            &record.token,
+            stopped_pid,
+            timeout,
+            is_alive,
+        ),
         Err(err) => {
-            // Do NOT send any signal to record.pid: the process may have exited and its PID may
-            // have been reused by an unrelated program. Clean up the stale record only if the PID
-            // is demonstrably dead and still matches this exact token.
             if !is_alive(record.pid) {
                 cleanup_instance_record_if_matching(base_dir, pid_file, &record.token, record.pid);
             }
@@ -624,40 +635,14 @@ where
     }
 }
 
-/// Atomically write `pid` into `pid_file` using a sibling temp file + rename.
-/// Preserves any existing file at `pid_file` if staging or replacement fails.
 pub(crate) fn write_pid_file_atomic(pid_file: &Path, pid: u32) -> std::io::Result<()> {
-    let parent = pid_file
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    let seq = SEQ.fetch_add(1, Ordering::Relaxed);
-    let tmp_path = parent.join(format!(".dusky-serve.pid.tmp.{}.{seq}", std::process::id()));
-
-    let write_res = (|| -> std::io::Result<()> {
-        let mut opts = OpenOptions::new();
-        opts.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            opts.mode(0o600);
-        }
-        let mut f = opts.open(&tmp_path)?;
-        writeln!(f, "{pid}")?;
-        f.flush()?;
-        drop(f);
-        fs::rename(&tmp_path, pid_file)?;
-        Ok(())
-    })();
-
-    if write_res.is_err() {
-        let _ = fs::remove_file(&tmp_path);
-    }
-    write_res
+    write_bytes_atomic(
+        pid_file,
+        ".dusky-serve.pid.tmp",
+        format!("{pid}\n").as_bytes(),
+    )
 }
 
-/// Child-side helper: atomically publish a [`DaemonReadiness`] payload into the directory specified
-/// by [`READINESS_DIR_ENV`], if present.
 pub(crate) fn publish_readiness_from_env(payload: &DaemonReadiness) {
     let Some(dir) = std::env::var_os(READINESS_DIR_ENV) else {
         return;
@@ -669,33 +654,9 @@ pub(crate) fn publish_readiness_from_env(payload: &DaemonReadiness) {
 fn publish_readiness_in_dir(dir: &Path, payload: &DaemonReadiness) -> std::io::Result<()> {
     let bytes = serde_json::to_vec(payload)
         .map_err(|e| std::io::Error::new(ErrorKind::InvalidData, e.to_string()))?;
-    let seq = SEQ.fetch_add(1, Ordering::Relaxed);
-    let tmp_path = dir.join(format!(".readiness.tmp.{}.{seq}", std::process::id()));
-    let final_path = dir.join(READINESS_FILE_NAME);
-
-    let write_res = (|| -> std::io::Result<()> {
-        let mut opts = OpenOptions::new();
-        opts.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            opts.mode(0o600);
-        }
-        let mut file = opts.open(&tmp_path)?;
-        file.write_all(&bytes)?;
-        file.flush()?;
-        drop(file);
-        fs::rename(&tmp_path, &final_path)?;
-        Ok(())
-    })();
-
-    if write_res.is_err() {
-        let _ = fs::remove_file(&tmp_path);
-    }
-    write_res
+    write_bytes_atomic(&dir.join(READINESS_FILE_NAME), ".readiness.tmp", &bytes)
 }
 
-/// Invocation-private owner-only temporary directory that removes itself automatically on drop.
 struct ReadinessDir {
     path: PathBuf,
 }
@@ -740,8 +701,6 @@ impl Drop for ReadinessDir {
     }
 }
 
-/// Stable per-workspace advisory launch lock (`flock(2)` on Unix) that is never unlinked and is
-/// automatically released by the OS kernel if the launcher exits abruptly.
 struct ServeLaunchLock {
     #[allow(dead_code)]
     file: File,
@@ -840,7 +799,6 @@ impl Drop for ServeLaunchLock {
     }
 }
 
-/// Kill (if still running) and reap only the child process owned by this invocation.
 fn cleanup_failed_child(child: &mut Child) {
     match child.try_wait() {
         Ok(Some(_)) => {}
@@ -878,6 +836,42 @@ fn read_bounded_readiness(path: &Path) -> ReadinessPoll {
     match serde_json::from_slice::<DaemonReadiness>(&buf) {
         Ok(payload) => ReadinessPoll::Parsed(payload),
         Err(e) => ReadinessPoll::Invalid(format!("malformed readiness JSON: {e}")),
+    }
+}
+
+fn format_exit_status(status: std::process::ExitStatus) -> String {
+    status
+        .code()
+        .map(|c| format!("exit code {c}"))
+        .unwrap_or_else(|| "terminated by signal".to_string())
+}
+
+fn confirm_child_still_running(
+    child: &mut Child,
+    child_pid: u32,
+    log_file: &Path,
+    addr: SocketAddr,
+    token: Option<String>,
+    control_socket: Option<PathBuf>,
+) -> Result<ConfirmedReady, DaemonStartupError> {
+    match child.try_wait() {
+        Ok(Some(status)) => Err(DaemonStartupError::ChildExitedBeforeReady {
+            pid: child_pid,
+            exit_desc: format_exit_status(status),
+            log_file: log_file.to_path_buf(),
+        }),
+        Ok(None) => Ok(ConfirmedReady {
+            addr,
+            token,
+            control_socket,
+        }),
+        Err(e) => {
+            cleanup_failed_child(child);
+            Err(DaemonStartupError::Io {
+                context: format!("checking status of background server PID {child_pid}"),
+                source: e,
+            })
+        }
     }
 }
 
@@ -936,43 +930,75 @@ fn validate_readiness(
                     log_file: log_file.to_path_buf(),
                 }));
             }
-            // Confirm the child did not exit immediately after writing readiness.
-            match child.try_wait() {
-                Ok(Some(status)) => {
-                    let exit_desc = status
-                        .code()
-                        .map(|c| format!("exit code {c}"))
-                        .unwrap_or_else(|| "terminated by signal".to_string());
-                    Some(Err(DaemonStartupError::ChildExitedBeforeReady {
-                        pid: child_pid,
-                        exit_desc,
-                        log_file: log_file.to_path_buf(),
-                    }))
-                }
-                Ok(None) => Some(Ok(ConfirmedReady {
-                    addr,
-                    token,
-                    control_socket,
-                })),
-                Err(e) => {
-                    cleanup_failed_child(child);
-                    Some(Err(DaemonStartupError::Io {
-                        context: format!("checking status of background server PID {child_pid}"),
-                        source: e,
-                    }))
-                }
-            }
+            Some(confirm_child_still_running(
+                child,
+                child_pid,
+                log_file,
+                addr,
+                token,
+                control_socket,
+            ))
         }
     }
 }
 
-/// Coordinates per-workspace background daemon launch under an advisory lock:
-/// 1. Migrates legacy PID files and detects any already-running instance.
-/// 2. Spawns the daemon child with an invocation-private readiness directory.
-/// 3. Polls readiness and child exit within a single monotonic deadline.
-/// 4. Atomically publishes the confirmed PID and instance ownership record before releasing the lock.
-/// 5. On any failure, kills and reaps only its own child, removes temporary artefacts,
-///    and preserves any unrelated existing PID file.
+fn wait_for_daemon_readiness(
+    child: &mut Child,
+    child_pid: u32,
+    readiness_file: &Path,
+    log_file: &Path,
+    start: Instant,
+    timeout: Duration,
+) -> Result<ConfirmedReady, DaemonStartupError> {
+    loop {
+        if let Some(result) = validate_readiness(
+            read_bounded_readiness(readiness_file),
+            child,
+            child_pid,
+            log_file,
+        ) {
+            return result;
+        }
+
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                if let Some(result) = validate_readiness(
+                    read_bounded_readiness(readiness_file),
+                    child,
+                    child_pid,
+                    log_file,
+                ) {
+                    return result;
+                }
+                return Err(DaemonStartupError::ChildExitedBeforeReady {
+                    pid: child_pid,
+                    exit_desc: format_exit_status(status),
+                    log_file: log_file.to_path_buf(),
+                });
+            }
+            Ok(None) => {}
+            Err(e) => {
+                cleanup_failed_child(child);
+                return Err(DaemonStartupError::Io {
+                    context: format!("polling background server PID {child_pid}"),
+                    source: e,
+                });
+            }
+        }
+
+        if start.elapsed() >= timeout {
+            cleanup_failed_child(child);
+            return Err(DaemonStartupError::StartupTimeout {
+                pid: child_pid,
+                timeout,
+                log_file: log_file.to_path_buf(),
+            });
+        }
+
+        std::thread::sleep(POLL_INTERVAL);
+    }
+}
+
 #[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn launch_background_daemon<P, F>(
     base_dir: &Path,
@@ -1052,58 +1078,14 @@ where
     })?;
     let child_pid = child.id();
 
-    let confirmed = loop {
-        if let Some(result) = validate_readiness(
-            read_bounded_readiness(&readiness_file),
-            &mut child,
-            child_pid,
-            log_file,
-        ) {
-            break result?;
-        }
-
-        match child.try_wait() {
-            Ok(Some(status)) => {
-                // Re-check readiness once in case the child wrote a Failed payload right before exiting.
-                if let Some(result) = validate_readiness(
-                    read_bounded_readiness(&readiness_file),
-                    &mut child,
-                    child_pid,
-                    log_file,
-                ) {
-                    break result?;
-                }
-                let exit_desc = status
-                    .code()
-                    .map(|c| format!("exit code {c}"))
-                    .unwrap_or_else(|| "terminated by signal".to_string());
-                return Err(DaemonStartupError::ChildExitedBeforeReady {
-                    pid: child_pid,
-                    exit_desc,
-                    log_file: log_file.to_path_buf(),
-                });
-            }
-            Ok(None) => {}
-            Err(e) => {
-                cleanup_failed_child(&mut child);
-                return Err(DaemonStartupError::Io {
-                    context: format!("polling background server PID {child_pid}"),
-                    source: e,
-                });
-            }
-        }
-
-        if start.elapsed() >= timeout {
-            cleanup_failed_child(&mut child);
-            return Err(DaemonStartupError::StartupTimeout {
-                pid: child_pid,
-                timeout,
-                log_file: log_file.to_path_buf(),
-            });
-        }
-
-        std::thread::sleep(POLL_INTERVAL);
-    };
+    let confirmed = wait_for_daemon_readiness(
+        &mut child,
+        child_pid,
+        &readiness_file,
+        log_file,
+        start,
+        timeout,
+    )?;
 
     if let Err(source) = write_pid_file_atomic(&pid_file, child_pid) {
         cleanup_failed_child(&mut child);
@@ -1140,7 +1122,6 @@ where
     })
 }
 
-/// Parameters describing the background `dusky serve` child invocation.
 pub(crate) struct DaemonLaunchSpec<'a> {
     pub(crate) exe: &'a Path,
     pub(crate) repo_root: &'a Path,
@@ -1170,7 +1151,6 @@ fn serve_daemon_child_command(spec: &DaemonLaunchSpec<'_>) -> Command {
     command
 }
 
-/// Spawn the background `dusky serve` daemon with the selected paths.
 pub(crate) fn spawn_serve_daemon_child(
     spec: &DaemonLaunchSpec<'_>,
     readiness_dir: &Path,
@@ -1303,7 +1283,6 @@ mod tests {
             "temporary readiness dir must be removed after confirmation"
         );
 
-        // Clean up background test sleep child
         let _ = crate::stop_process_by_pid(pid);
     }
 
@@ -1476,7 +1455,6 @@ mod tests {
         let base_dir = tmp.path();
         let log_file = base_dir.join("dusky-serve.log");
 
-        // Block dusky-serve.pid with a directory so atomic rename fails.
         let pid_dir = base_dir.join("dusky-serve.pid");
         fs::create_dir(&pid_dir).unwrap();
 
@@ -1552,12 +1530,10 @@ mod tests {
         let ctrl = ControlServerGuard::start(&ws1, Arc::clone(&stop_signal)).unwrap();
         let rec = ctrl.instance_record(&ws1);
 
-        // Wrong workspace must be rejected and leave stop_signal false
         let err = send_verified_stop_request(&rec, &canonicalize_workspace_dir(&ws2)).unwrap_err();
         assert!(err.contains("rejected"), "got: {err}");
         assert!(!stop_signal.load(Ordering::SeqCst));
 
-        // Wrong token must be rejected
         let mut wrong_tok = rec.clone();
         wrong_tok.token = "wrong-token".to_string();
         let err_tok =
@@ -1565,7 +1541,6 @@ mod tests {
         assert!(err_tok.contains("rejected"), "got: {err_tok}");
         assert!(!stop_signal.load(Ordering::SeqCst));
 
-        // Exact matching workspace + token + pid flips stop_signal
         let stopped_pid =
             send_verified_stop_request(&rec, &canonicalize_workspace_dir(&ws1)).unwrap();
         assert_eq!(stopped_pid, std::process::id());
@@ -1595,12 +1570,10 @@ mod tests {
         write_pid_file_atomic(&pid_file, 55555).unwrap();
         write_json_file_atomic(&instance_record_path(base_dir), &newer).unwrap();
 
-        // Older generation attempts cleanup -> must preserve gen-2 record and PID
         cleanup_instance_record_if_matching(base_dir, &pid_file, "gen-1-token", 44444);
         assert!(instance_record_path(base_dir).is_file());
         assert_eq!(fs::read_to_string(&pid_file).unwrap().trim(), "55555");
 
-        // Matching generation cleanup removes both files cleanly
         cleanup_instance_record_if_matching(base_dir, &pid_file, "gen-2-token", 55555);
         assert!(!instance_record_path(base_dir).exists());
         assert!(!pid_file.exists());
@@ -1616,7 +1589,6 @@ mod tests {
         fs::create_dir_all(&queue_b).unwrap();
         let pid_file = base_dir.join("dusky-serve.pid");
 
-        // 1. Missing record
         assert!(matches!(
             stop_workspace_server(
                 base_dir,
@@ -1628,7 +1600,6 @@ mod tests {
             StopOutcome::NotRunning { .. }
         ));
 
-        // 2. Legacy numeric-only PID file (no instance record) -> must not signal or delete
         fs::write(&pid_file, "99999\n").unwrap();
         let outcome_legacy = stop_workspace_server(
             base_dir,
@@ -1645,7 +1616,6 @@ mod tests {
         }
         assert!(pid_file.is_file(), "legacy PID file must remain untouched");
 
-        // 3. Malformed instance record
         fs::write(instance_record_path(base_dir), "{broken").unwrap();
         let outcome_bad = stop_workspace_server(
             base_dir,
@@ -1661,7 +1631,6 @@ mod tests {
             other => panic!("expected NotRunning, got {other:?}"),
         }
 
-        // 4. Sibling queue mismatch (record belongs to queue-a, stop targets queue-b)
         let rec_a = ServerInstanceRecord {
             version: INSTANCE_RECORD_VERSION,
             pid: 42424,

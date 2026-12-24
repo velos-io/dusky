@@ -1,18 +1,3 @@
-//! Per-task execution ownership (T21).
-//!
-//! A task is claimed by exclusively creating `<task-dir>/.execution.lock`
-//! (`O_CREAT | O_EXCL`). The claim records the owner's pid, host and start time. It is
-//! released by [`TaskClaim`]'s `Drop`, which only removes the file when the on-disk token
-//! still matches its own.
-//!
-//! A claim is recovered automatically only when it names this host and a pid that is
-//! demonstrably not running. Live, foreign-host, unreadable or partially written claims are
-//! never stolen: the caller receives [`ClaimOutcome::Busy`]. Acquisition never waits, and it
-//! never touches the index lock, so the lock order is always claim first, index second.
-//!
-//! A reused pid makes a dead owner look alive. That fails safe (a false busy, never a double
-//! run). Network filesystems with weak `O_EXCL` semantics are unsupported.
-
 use crate::error::{OrchestratorError, Result};
 use crate::traits::Clock;
 use serde::{Deserialize, Serialize};
@@ -53,12 +38,10 @@ pub enum Liveness {
     Unknown,
 }
 
-/// Decides whether a process id is running; injectable so tests need not spawn processes.
 pub trait LivenessProbe {
     fn probe(&self, pid: u32) -> Liveness;
 }
 
-/// Unix `kill -0` probe. Any ambiguous outcome is reported as `Unknown` (treated as alive).
 pub struct KillProbe;
 
 impl LivenessProbe for KillProbe {
@@ -101,7 +84,6 @@ pub struct BusyInfo {
 }
 
 impl BusyInfo {
-    /// One-line description of the owner for logs and errors.
     pub fn describe_owner(&self) -> String {
         match (&self.owner, self.reason) {
             (Some(o), _) => format!(
@@ -155,7 +137,6 @@ impl BusyInfo {
     }
 }
 
-/// Owner of `<dir>/.execution.lock`; removes it on drop if the token still matches.
 #[derive(Debug)]
 pub struct TaskClaim {
     path: PathBuf,
@@ -172,12 +153,10 @@ impl TaskClaim {
         &self.record
     }
 
-    /// The dead owner's record when this claim was obtained by stale recovery.
     pub fn recovered_from(&self) -> Option<&ClaimRecord> {
         self.recovered.as_ref()
     }
 
-    /// Releases the claim now, reporting a removal failure.
     pub fn release(self) -> Result<()> {
         let res = self.remove_if_owned();
         std::mem::forget(self);
@@ -254,7 +233,6 @@ fn io_err(context: String, source: std::io::Error) -> OrchestratorError {
     OrchestratorError::Io { context, source }
 }
 
-/// Exclusively creates a file (mode 0600 on Unix).
 fn create_exclusive(path: &Path) -> std::io::Result<fs::File> {
     let mut opts = OpenOptions::new();
     opts.write(true).create_new(true);
@@ -266,9 +244,7 @@ fn create_exclusive(path: &Path) -> std::io::Result<fs::File> {
     opts.open(path)
 }
 
-fn write_claim(path: &Path, record: &ClaimRecord) -> Result<()> {
-    let mut file = create_exclusive(path)
-        .map_err(|e| io_err(format!("creating task claim {}", path.display()), e))?;
+fn write_record_to_file(path: &Path, mut file: fs::File, record: &ClaimRecord) -> Result<()> {
     let body = serde_json::to_string(record).map_err(|e| OrchestratorError::JsonParse {
         context: format!("serialising task claim {}", path.display()),
         source: e,
@@ -283,7 +259,12 @@ fn write_claim(path: &Path, record: &ClaimRecord) -> Result<()> {
     res
 }
 
-/// Removes the recovery mutex when dropped.
+fn write_claim(path: &Path, record: &ClaimRecord) -> Result<()> {
+    let file = create_exclusive(path)
+        .map_err(|e| io_err(format!("creating task claim {}", path.display()), e))?;
+    write_record_to_file(path, file, record)
+}
+
 struct RecoveryMutex(PathBuf);
 
 impl Drop for RecoveryMutex {
@@ -292,13 +273,10 @@ impl Drop for RecoveryMutex {
     }
 }
 
-/// Attempts to claim the task whose work directory is `dir`, using the real liveness probe.
 pub fn acquire(dir: &Path, entry_point: EntryPoint, clock: &dyn Clock) -> Result<ClaimOutcome> {
     acquire_with_probe(dir, entry_point, clock, &KillProbe)
 }
 
-/// Single, non-waiting claim attempt. `Err` is reserved for I/O faults; contention is
-/// `Ok(ClaimOutcome::Busy)`. The directory must already exist; it is never created here.
 pub fn acquire_with_probe(
     dir: &Path,
     entry_point: EntryPoint,
@@ -322,16 +300,8 @@ pub fn acquire_with_probe(
     };
 
     match create_exclusive(&path) {
-        Ok(mut file) => {
-            let body =
-                serde_json::to_string(&record).map_err(|e| OrchestratorError::JsonParse {
-                    context: format!("serialising task claim {}", path.display()),
-                    source: e,
-                })?;
-            if let Err(e) = file.write_all(body.as_bytes()).and_then(|_| file.flush()) {
-                let _ = fs::remove_file(&path);
-                return Err(io_err(format!("writing task claim {}", path.display()), e));
-            }
+        Ok(file) => {
+            write_record_to_file(&path, file, &record)?;
             return Ok(ClaimOutcome::Acquired(TaskClaim {
                 path,
                 record,
@@ -342,12 +312,21 @@ pub fn acquire_with_probe(
         Err(e) => return Err(io_err(format!("creating task claim {}", path.display()), e)),
     }
 
+    evaluate_existing_claim(dir, path, &host, record, probe)
+}
+
+fn evaluate_existing_claim(
+    dir: &Path,
+    path: PathBuf,
+    host: &str,
+    record: ClaimRecord,
+    probe: &dyn LivenessProbe,
+) -> Result<ClaimOutcome> {
     let existing = match read_record(&path) {
         ReadResult::Record(r) => r,
         ReadResult::Unreadable => {
             return Ok(busy(path, None, BusyReason::Unreadable));
         }
-        // Released between our create attempt and the read: report busy rather than loop.
         ReadResult::Missing => return Ok(busy(path, None, BusyReason::Live)),
     };
 
@@ -369,8 +348,6 @@ fn busy(path: PathBuf, owner: Option<ClaimRecord>, reason: BusyReason) -> ClaimO
     })
 }
 
-/// Replaces a dead owner's claim. A second exclusive file serialises recoverers, and the
-/// claim is re-validated under it so a successor's live claim is never removed.
 fn recover(
     dir: &Path,
     path: PathBuf,
@@ -504,7 +481,6 @@ mod tests {
             ClaimOutcome::Acquired(c) => c,
             _ => panic!("expected claim"),
         };
-        // Simulate external removal followed by a successor's claim.
         fs::remove_file(claim.path()).unwrap();
         write_foreign(tmp.path(), 77, "elsewhere");
         drop(claim);
@@ -646,7 +622,6 @@ mod tests {
         let (tx, rx) = std::sync::mpsc::channel();
         let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
         let index_clone = index.clone();
-        // Hold the index lock inside a mutation while claim contention occurs.
         let holder = std::thread::spawn(move || {
             TaskQueue::update_index(&index_clone, |_| {
                 tx.send(()).unwrap();

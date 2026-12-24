@@ -1,5 +1,3 @@
-//! Git worktree management and per-worktree `task.json` queue artefacts.
-
 use crate::dusky_home::{
     log_dir_for_named_worktree, log_dir_for_named_worktree_with, project_home_dir_for_repo_with,
     sanitize_path_component, DEFAULT_WORKTREE,
@@ -14,7 +12,6 @@ use std::path::{Path, PathBuf};
 pub const MANAGED_WORKTREES_DIR: &str = ".worktrees";
 const DUSKY_BRANCH_PREFIX: &str = "dusky/";
 
-/// How a new task selects its Git worktree.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WorktreeMode {
     Main,
@@ -451,7 +448,6 @@ fn scaffold_task_workspace(scaffold: &TaskWorkspaceScaffold<'_>) -> Result<()> {
     Ok(())
 }
 
-/// Inputs for [`create_worktree_task`].
 pub struct CreateWorktreeTaskRequest<'a> {
     pub repo_root: &'a Path,
     pub worktree_name: &'a str,
@@ -464,19 +460,7 @@ pub struct CreateWorktreeTaskRequest<'a> {
     pub dusky_home: Option<&'a Path>,
 }
 
-/// Mint a task code, scaffold workspace artefacts, and persist `task.json` (no `index.json` row).
-pub fn create_worktree_task(req: CreateWorktreeTaskRequest<'_>) -> Result<TaskEntry> {
-    let CreateWorktreeTaskRequest {
-        repo_root,
-        worktree_name,
-        worktree_path,
-        branch,
-        rebase_on_complete,
-        merge_on_complete,
-        params,
-        target_repos,
-        dusky_home,
-    } = req;
+fn ensure_main_index_initialized(repo_root: &Path, dusky_home: Option<&Path>) -> Result<PathBuf> {
     let main_log = log_dir_for_named_worktree_with(repo_root, DEFAULT_WORKTREE, dusky_home);
     fs::create_dir_all(&main_log).map_err(|source| OrchestratorError::Io {
         context: format!("creating {}", main_log.display()),
@@ -489,11 +473,11 @@ pub fn create_worktree_task(req: CreateWorktreeTaskRequest<'_>) -> Result<TaskEn
             source,
         })?;
     }
+    Ok(main_index)
+}
 
-    let project_home = project_home_dir_for_repo_with(repo_root, dusky_home);
-    let code = TaskQueue::reserve_next_task_code(&main_index, &project_home)?;
-
-    let slug = params.slug.trim();
+fn validate_task_slug<'a>(raw_slug: &'a str, repo_root: &Path) -> Result<&'a str> {
+    let slug = raw_slug.trim();
     if slug.is_empty()
         || slug.contains('/')
         || slug.contains('\\')
@@ -505,8 +489,11 @@ pub fn create_worktree_task(req: CreateWorktreeTaskRequest<'_>) -> Result<TaskEn
             reason: "invalid task slug".to_string(),
         });
     }
+    Ok(slug)
+}
 
-    let title = match params.title {
+fn derive_task_title(explicit_title: Option<&str>, slug: &str) -> String {
+    match explicit_title {
         Some(t) if !t.trim().is_empty() => t.trim().to_string(),
         _ => slug
             .split('-')
@@ -520,7 +507,27 @@ pub fn create_worktree_task(req: CreateWorktreeTaskRequest<'_>) -> Result<TaskEn
             })
             .collect::<Vec<_>>()
             .join(" "),
-    };
+    }
+}
+
+pub fn create_worktree_task(req: CreateWorktreeTaskRequest<'_>) -> Result<TaskEntry> {
+    let CreateWorktreeTaskRequest {
+        repo_root,
+        worktree_name,
+        worktree_path,
+        branch,
+        rebase_on_complete,
+        merge_on_complete,
+        params,
+        target_repos,
+        dusky_home,
+    } = req;
+    let main_index = ensure_main_index_initialized(repo_root, dusky_home)?;
+    let project_home = project_home_dir_for_repo_with(repo_root, dusky_home);
+    let code = TaskQueue::reserve_next_task_code(&main_index, &project_home)?;
+
+    let slug = validate_task_slug(params.slug, repo_root)?;
+    let title = derive_task_title(params.title, slug);
     let description = params.description.map(str::trim).filter(|d| !d.is_empty());
     let priority = params.priority.unwrap_or("HIGH").trim().to_string();
     let initial_status = params.initial_status.unwrap_or(TaskStatus::TaskCreated);
@@ -587,7 +594,6 @@ pub fn create_worktree_task(req: CreateWorktreeTaskRequest<'_>) -> Result<TaskEn
     Ok(entry)
 }
 
-/// Load all per-worktree `task.json` documents under a project home directory.
 pub fn scan_worktree_task_documents(project_home: &Path) -> Vec<WorktreeTaskDocument> {
     let Ok(entries) = fs::read_dir(project_home) else {
         return Vec::new();

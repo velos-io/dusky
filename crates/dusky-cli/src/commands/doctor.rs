@@ -1,5 +1,3 @@
-//! `doctor` subcommand and `--doctor` flag (T346).
-
 use crate::runner::{CommandSpec, ProcessRunner};
 use dusky_core::doctor::{
     check_binary_executable, check_local_llm, check_mcp_config, check_task_queue,

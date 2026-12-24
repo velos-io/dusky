@@ -1,5 +1,3 @@
-//! HTTP stream parsing, connection serving, and SSE phase-log streaming.
-
 use super::engine::HttpServer;
 use super::http::*;
 use super::policy::{loopback_provenance_peer, MutationPolicy};
@@ -13,21 +11,20 @@ use std::sync::Arc;
 use std::time::Duration;
 
 impl HttpServer {
-    pub const MAX_HTTP_HEADER_SIZE: usize = 64 * 1024; // 64 KiB
+    pub const MAX_HTTP_HEADER_SIZE: usize = 64 * 1024;
     pub const MAX_HTTP_BODY_SIZE: usize = super::http::MAX_HTTP_BODY_SIZE;
 
-    /// Read and accumulate a complete HTTP request from a stream across fragmented reads.
-    pub fn read_http_request<S: Read>(stream: &mut S) -> Result<Option<HttpRequest>> {
-        let mut buffer = Vec::with_capacity(8192);
-        let mut chunk = [0u8; 8192];
-
-        // 1. Accumulate until the header delimiter b"\r\n\r\n" is present
-        let (header_end, content_length) = loop {
-            let n = stream.read(&mut chunk).map_err(|e| {
+    fn read_http_headers<S: Read>(
+        stream: &mut S,
+        buffer: &mut Vec<u8>,
+        chunk: &mut [u8],
+    ) -> Result<Option<(usize, usize)>> {
+        loop {
+            let bytes_read = stream.read(chunk).map_err(|e| {
                 OrchestratorError::Server(format!("Failed to read from TCP stream: {e}"))
             })?;
 
-            if n == 0 {
+            if bytes_read == 0 {
                 if buffer.is_empty() {
                     return Ok(None);
                 }
@@ -36,7 +33,7 @@ impl HttpServer {
                 ));
             }
 
-            buffer.extend_from_slice(&chunk[..n]);
+            buffer.extend_from_slice(&chunk[..bytes_read]);
 
             if let Some(pos) = buffer.windows(4).position(|w| w == b"\r\n\r\n") {
                 if pos > Self::MAX_HTTP_HEADER_SIZE {
@@ -50,7 +47,7 @@ impl HttpServer {
                 })?;
                 let request_line = header_str.split("\r\n").next().unwrap_or("");
                 parse_http_request_line(request_line)?;
-                break (pos, request_body_length_from_headers(header_str)?);
+                return Ok(Some((pos, request_body_length_from_headers(header_str)?)));
             }
 
             if buffer.len() > Self::MAX_HTTP_HEADER_SIZE {
@@ -58,6 +55,39 @@ impl HttpServer {
                     "HTTP headers exceed maximum allowable size (64 KiB)".to_string(),
                 ));
             }
+        }
+    }
+
+    fn read_remaining_http_body<S: Read>(
+        stream: &mut S,
+        buffer: &mut Vec<u8>,
+        chunk: &mut [u8],
+        total_needed: usize,
+    ) -> Result<()> {
+        while buffer.len() < total_needed {
+            let bytes_read = stream.read(chunk).map_err(|e| {
+                OrchestratorError::Server(format!("Failed to read from TCP stream: {e}"))
+            })?;
+
+            if bytes_read == 0 {
+                return Err(OrchestratorError::Server(
+                    "Unexpected EOF while reading HTTP request body".to_string(),
+                ));
+            }
+
+            buffer.extend_from_slice(&chunk[..bytes_read]);
+        }
+        Ok(())
+    }
+
+    pub fn read_http_request<S: Read>(stream: &mut S) -> Result<Option<HttpRequest>> {
+        let mut buffer = Vec::with_capacity(8192);
+        let mut chunk = [0u8; 8192];
+
+        let Some((header_end, content_length)) =
+            Self::read_http_headers(stream, &mut buffer, &mut chunk)?
+        else {
+            return Ok(None);
         };
 
         let body_start = header_end
@@ -71,22 +101,8 @@ impl HttpServer {
             buffer.reserve(total_needed - buffer.len());
         }
 
-        // 2. Accumulate until the full declared body is received
-        while buffer.len() < total_needed {
-            let n = stream.read(&mut chunk).map_err(|e| {
-                OrchestratorError::Server(format!("Failed to read from TCP stream: {e}"))
-            })?;
+        Self::read_remaining_http_body(stream, &mut buffer, &mut chunk, total_needed)?;
 
-            if n == 0 {
-                return Err(OrchestratorError::Server(
-                    "Unexpected EOF while reading HTTP request body".to_string(),
-                ));
-            }
-
-            buffer.extend_from_slice(&chunk[..n]);
-        }
-
-        // 3. Parse the accumulated request bytes
         match HttpRequest::parse(&buffer[..total_needed]) {
             Ok(Some((req, _))) => Ok(Some(req)),
             Ok(None) => Err(OrchestratorError::Server(
@@ -96,7 +112,6 @@ impl HttpServer {
         }
     }
 
-    /// Process a single incoming stream with full context.
     pub fn serve_stream_with_context<S: Read + Write>(
         stream: &mut S,
         db: Option<&crate::db::SqliteStore>,
@@ -115,7 +130,6 @@ impl HttpServer {
         )
     }
 
-    /// Process a single incoming stream with execution context (including repo_root).
     pub fn serve_stream_with_execution_context<S: Read + Write>(
         stream: &mut S,
         db: Option<&crate::db::SqliteStore>,
@@ -241,48 +255,49 @@ impl HttpServer {
         Ok(())
     }
 
-    /// Query the authoritative lifecycle status snapshot for a task.
+    fn load_index_task_control_state(
+        active_dir: &Path,
+        task_code: &str,
+    ) -> (Option<bool>, Option<String>) {
+        let direct = active_dir.join("index.json");
+        let index_path = if direct.is_file() {
+            Some(direct)
+        } else {
+            let log_index = active_dir.join("log").join("index.json");
+            if log_index.is_file() {
+                Some(log_index)
+            } else {
+                None
+            }
+        };
+        if let Some(path) = index_path {
+            if let Ok(tasks) = crate::queue::TaskQueue::load_index(&path) {
+                if let Some(task) = tasks.into_iter().find(|t| t.code.as_str() == task_code) {
+                    return (Some(task.paused), Some(task.status.as_str().to_string()));
+                }
+            }
+        }
+        (None, None)
+    }
+
     pub fn query_task_lifecycle_status(
         task_code: &str,
         db: Option<&crate::db::SqliteStore>,
         active_dir: Option<&Path>,
         fallback: Option<&TaskLifecycleStatus>,
     ) -> TaskLifecycleStatus {
-        let mut paused = None;
-        let mut task_status = None;
+        let (mut paused, mut task_status) = active_dir
+            .map(|dir| Self::load_index_task_control_state(dir, task_code))
+            .unwrap_or((None, None));
 
-        // 1. Check active_dir index.json first for authoritative file state
-        if let Some(dir) = active_dir {
-            let direct = dir.join("index.json");
-            let index_path = if direct.is_file() {
-                Some(direct)
-            } else {
-                let log_index = dir.join("log").join("index.json");
-                if log_index.is_file() {
-                    Some(log_index)
-                } else {
-                    None
-                }
-            };
-            if let Some(path) = index_path {
-                if let Ok(tasks) = crate::queue::TaskQueue::load_index(&path) {
-                    if let Some(t) = tasks.into_iter().find(|t| t.code.as_str() == task_code) {
-                        paused = Some(t.paused);
-                        task_status = Some(t.status.as_str().to_string());
-                    }
-                }
-            }
-        }
-
-        // 2. Query SQLite for run outcome and fallback control state
         let mut run_id = None;
         let mut run_outcome = None;
 
         if let Some(store) = db {
             match store.query_latest_run_and_status(task_code) {
-                Ok(Some((rid, st))) => {
-                    run_id = Some(rid);
-                    run_outcome = Some(st);
+                Ok(Some((latest_run_id, status))) => {
+                    run_id = Some(latest_run_id);
+                    run_outcome = Some(status);
                 }
                 Ok(None) => {}
                 Err(_) => {
@@ -293,10 +308,11 @@ impl HttpServer {
             }
 
             if paused.is_none() {
-                if let Ok(Some((db_paused, db_st))) = store.query_task_control_state(task_code) {
+                if let Ok(Some((db_paused, db_status))) = store.query_task_control_state(task_code)
+                {
                     paused = Some(db_paused);
                     if task_status.is_none() {
-                        task_status = Some(db_st);
+                        task_status = Some(db_status);
                     }
                 }
             }
@@ -304,8 +320,8 @@ impl HttpServer {
 
         let effective_status = if let Some(outcome) = run_outcome {
             outcome
-        } else if let Some(ts) = task_status {
-            ts
+        } else if let Some(status) = task_status {
+            status
         } else {
             "idle".to_string()
         };
@@ -318,14 +334,7 @@ impl HttpServer {
         }
     }
 
-    /// Stream Server-Sent Events for a task to a connected client.
-    pub fn handle_sse_stream<S: Write>(
-        stream: &mut S,
-        task_code: &str,
-        db: Option<&crate::db::SqliteStore>,
-        active_dir: Option<&Path>,
-        max_iterations: Option<usize>,
-    ) -> Result<()> {
+    fn write_sse_handshake<S: Write>(stream: &mut S) -> Result<()> {
         let headers = concat!(
             "HTTP/1.1 200 OK\r\n",
             "Content-Type: text/event-stream; charset=utf-8\r\n",
@@ -336,11 +345,12 @@ impl HttpServer {
         stream.write_all(headers.as_bytes()).map_err(|e| {
             OrchestratorError::Server(format!("Failed to write SSE handshake: {e}"))
         })?;
-        stream.flush().map_err(|e| {
-            OrchestratorError::Server(format!("Failed to flush SSE handshake: {e}"))
-        })?;
+        stream
+            .flush()
+            .map_err(|e| OrchestratorError::Server(format!("Failed to flush SSE handshake: {e}")))
+    }
 
-        // 1. Initial event: connected
+    fn write_sse_connected<S: Write>(stream: &mut S, task_code: &str) -> Result<()> {
         let connected_payload = format!(
             "{{\"task_code\":\"{}\",\"status\":\"connected\"}}",
             task_code
@@ -349,156 +359,227 @@ impl HttpServer {
         stream.write_all(&event_connected.to_bytes()).map_err(|e| {
             OrchestratorError::Server(format!("Failed to write connected event: {e}"))
         })?;
-        stream.flush().map_err(|e| {
-            OrchestratorError::Server(format!("Failed to flush connected event: {e}"))
-        })?;
+        stream
+            .flush()
+            .map_err(|e| OrchestratorError::Server(format!("Failed to flush connected event: {e}")))
+    }
 
-        // 2. Initial state replay: if db available, stream recent phase logs for latest run
-        const SSE_PHASE_BATCH_LIMIT: usize = 50;
-        const SSE_PHASE_POLL_BUDGET_BATCHES: usize = 10;
-
+    fn replay_initial_phase_logs<S: Write>(
+        stream: &mut S,
+        task_code: &str,
+        store: &crate::db::SqliteStore,
+        batch_limit: usize,
+    ) -> Option<(Option<String>, i64)> {
         let mut last_seen_id = 0i64;
-        let mut active_run_id: Option<String> = None;
-        if let Some(store) = db {
-            active_run_id = store.query_latest_run_id(task_code).ok().flatten();
-            if let Some(ref rid) = active_run_id {
-                let ev_init = SseEvent::new(
-                    "run_active",
-                    format!("{{\"task_code\":\"{}\",\"run_id\":\"{}\"}}", task_code, rid),
-                );
-                let _ = stream.write_all(&ev_init.to_bytes());
-                let _ = stream.flush();
+        let active_run_id = store.query_latest_run_id(task_code).ok().flatten();
+        if let Some(ref run_id) = active_run_id {
+            let run_active_event = SseEvent::new(
+                "run_active",
+                format!(
+                    "{{\"task_code\":\"{}\",\"run_id\":\"{}\"}}",
+                    task_code, run_id
+                ),
+            );
+            let _ = stream.write_all(&run_active_event.to_bytes());
+            let _ = stream.flush();
 
-                if let Ok(logs) =
-                    store.query_initial_phase_replay(task_code, rid, SSE_PHASE_BATCH_LIMIT)
-                {
-                    for log in logs {
-                        if let Ok(json) = serde_json::to_string(&log) {
-                            let ev = SseEvent::new("phase_log", json);
-                            if stream.write_all(&ev.to_bytes()).is_err() {
-                                return Ok(());
-                            }
+            if let Ok(logs) = store.query_initial_phase_replay(task_code, run_id, batch_limit) {
+                for log in logs {
+                    if let Ok(json) = serde_json::to_string(&log) {
+                        let event = SseEvent::new("phase_log", json);
+                        if stream.write_all(&event.to_bytes()).is_err() {
+                            return None;
                         }
-                        if stream.flush().is_err() {
-                            return Ok(());
-                        }
-                        if log.id > last_seen_id {
-                            last_seen_id = log.id;
-                        }
+                    }
+                    if stream.flush().is_err() {
+                        return None;
+                    }
+                    if log.id > last_seen_id {
+                        last_seen_id = log.id;
                     }
                 }
             }
         }
+        Some((active_run_id, last_seen_id))
+    }
 
-        // Emit initial authoritative status snapshot
+    fn sync_sse_run_transition<S: Write>(
+        stream: &mut S,
+        store: &crate::db::SqliteStore,
+        task_code: &str,
+        active_run_id: &mut Option<String>,
+        last_seen_id: &mut i64,
+    ) -> bool {
+        let current_run_id = store.query_latest_run_id(task_code).ok().flatten();
+        if current_run_id == *active_run_id {
+            return true;
+        }
+        *active_run_id = current_run_id;
+        *last_seen_id = 0;
+        let run_id_str = active_run_id.as_deref().unwrap_or("");
+        let event = SseEvent::new(
+            "run_transition",
+            format!(
+                "{{\"task_code\":\"{}\",\"run_id\":\"{}\"}}",
+                task_code, run_id_str
+            ),
+        );
+        stream.write_all(&event.to_bytes()).is_ok() && stream.flush().is_ok()
+    }
+
+    fn emit_sse_status_if_changed<S: Write>(
+        stream: &mut S,
+        task_code: &str,
+        db: Option<&crate::db::SqliteStore>,
+        active_dir: Option<&Path>,
+        last_emitted_status: &mut Option<TaskLifecycleStatus>,
+    ) -> bool {
+        let current_snapshot = Self::query_task_lifecycle_status(
+            task_code,
+            db,
+            active_dir,
+            last_emitted_status.as_ref(),
+        );
+        if last_emitted_status.as_ref() != Some(&current_snapshot) {
+            if let Ok(json) = serde_json::to_string(&current_snapshot) {
+                let event = SseEvent::new("status", json);
+                if stream.write_all(&event.to_bytes()).is_err() {
+                    return false;
+                }
+                let _ = stream.flush();
+            }
+            *last_emitted_status = Some(current_snapshot);
+        }
+        true
+    }
+
+    fn stream_new_phase_logs<S: Write>(
+        stream: &mut S,
+        store: &crate::db::SqliteStore,
+        task_code: &str,
+        run_id: &str,
+        last_seen_id: &mut i64,
+        batch_limit: usize,
+        max_batches: usize,
+    ) -> bool {
+        let mut batches_in_poll = 0;
+        while batches_in_poll < max_batches {
+            batches_in_poll += 1;
+            match store.query_phase_logs_after(task_code, run_id, *last_seen_id, batch_limit) {
+                Ok(logs) => {
+                    if logs.is_empty() {
+                        break;
+                    }
+                    let count_in_batch = logs.len();
+                    for log in logs {
+                        if let Ok(json) = serde_json::to_string(&log) {
+                            let event = SseEvent::new("phase_log", json);
+                            if stream.write_all(&event.to_bytes()).is_err() {
+                                return false;
+                            }
+                        }
+                        if stream.flush().is_err() {
+                            return false;
+                        }
+                        if log.id > *last_seen_id {
+                            *last_seen_id = log.id;
+                        }
+                    }
+                    if count_in_batch < batch_limit {
+                        break;
+                    }
+                }
+                Err(_) => break,
+            }
+        }
+        true
+    }
+
+    pub fn handle_sse_stream<S: Write>(
+        stream: &mut S,
+        task_code: &str,
+        db: Option<&crate::db::SqliteStore>,
+        active_dir: Option<&Path>,
+        max_iterations: Option<usize>,
+    ) -> Result<()> {
+        const SSE_PHASE_BATCH_LIMIT: usize = 50;
+        const SSE_PHASE_POLL_BUDGET_BATCHES: usize = 10;
+
+        Self::write_sse_handshake(stream)?;
+        Self::write_sse_connected(stream, task_code)?;
+
+        let (mut active_run_id, mut last_seen_id) = match db {
+            Some(store) => match Self::replay_initial_phase_logs(
+                stream,
+                task_code,
+                store,
+                SSE_PHASE_BATCH_LIMIT,
+            ) {
+                Some(state) => state,
+                None => return Ok(()),
+            },
+            None => (None, 0i64),
+        };
+
         let initial_snapshot = Self::query_task_lifecycle_status(task_code, db, active_dir, None);
         if let Ok(json) = serde_json::to_string(&initial_snapshot) {
-            let ev_status = SseEvent::new("status", json);
-            let _ = stream.write_all(&ev_status.to_bytes());
+            let status_event = SseEvent::new("status", json);
+            let _ = stream.write_all(&status_event.to_bytes());
             let _ = stream.flush();
         }
         let mut last_emitted_status = Some(initial_snapshot);
 
-        // 3. Keep-alive comment and tailing loop
-        let mut count = 0usize;
+        let mut iteration_count = 0usize;
         loop {
             if let Some(max) = max_iterations {
-                if count >= max {
+                if iteration_count >= max {
                     break;
                 }
             }
-            count += 1;
+            iteration_count += 1;
 
-            if stream.write_all(b": keep-alive\n\n").is_err() {
-                break;
-            }
-            if stream.flush().is_err() {
+            if stream.write_all(b": keep-alive\n\n").is_err() || stream.flush().is_err() {
                 break;
             }
 
             if let Some(store) = db {
-                let current_run_id = store.query_latest_run_id(task_code).ok().flatten();
-                if current_run_id != active_run_id {
-                    active_run_id = current_run_id.clone();
-                    last_seen_id = 0;
-                    let rid_str = active_run_id.as_deref().unwrap_or("");
-                    let ev = SseEvent::new(
-                        "run_transition",
-                        format!(
-                            "{{\"task_code\":\"{}\",\"run_id\":\"{}\"}}",
-                            task_code, rid_str
-                        ),
-                    );
-                    if stream.write_all(&ev.to_bytes()).is_err() {
-                        break;
-                    }
-                    if stream.flush().is_err() {
-                        break;
-                    }
+                if !Self::sync_sse_run_transition(
+                    stream,
+                    store,
+                    task_code,
+                    &mut active_run_id,
+                    &mut last_seen_id,
+                ) {
+                    break;
                 }
             }
 
-            let current_snapshot = Self::query_task_lifecycle_status(
+            if !Self::emit_sse_status_if_changed(
+                stream,
                 task_code,
                 db,
                 active_dir,
-                last_emitted_status.as_ref(),
-            );
-            if last_emitted_status.as_ref() != Some(&current_snapshot) {
-                if let Ok(json) = serde_json::to_string(&current_snapshot) {
-                    let ev = SseEvent::new("status", json);
-                    if stream.write_all(&ev.to_bytes()).is_err() {
-                        break;
-                    }
-                    let _ = stream.flush();
-                }
-                last_emitted_status = Some(current_snapshot);
+                &mut last_emitted_status,
+            ) {
+                break;
             }
 
-            if let Some(store) = db {
-                if let Some(ref rid) = active_run_id {
-                    let mut batches_in_poll = 0;
-                    while batches_in_poll < SSE_PHASE_POLL_BUDGET_BATCHES {
-                        batches_in_poll += 1;
-                        match store.query_phase_logs_after(
-                            task_code,
-                            rid,
-                            last_seen_id,
-                            SSE_PHASE_BATCH_LIMIT,
-                        ) {
-                            Ok(logs) => {
-                                if logs.is_empty() {
-                                    break;
-                                }
-                                let count_in_batch = logs.len();
-                                for log in logs {
-                                    if let Ok(json) = serde_json::to_string(&log) {
-                                        let ev = SseEvent::new("phase_log", json);
-                                        if stream.write_all(&ev.to_bytes()).is_err() {
-                                            return Ok(());
-                                        }
-                                    }
-                                    if stream.flush().is_err() {
-                                        return Ok(());
-                                    }
-                                    if log.id > last_seen_id {
-                                        last_seen_id = log.id;
-                                    }
-                                }
-                                if count_in_batch < SSE_PHASE_BATCH_LIMIT {
-                                    break;
-                                }
-                            }
-                            Err(_) => {
-                                break;
-                            }
-                        }
-                    }
+            if let (Some(store), Some(run_id)) = (db, active_run_id.as_deref()) {
+                if !Self::stream_new_phase_logs(
+                    stream,
+                    store,
+                    task_code,
+                    run_id,
+                    &mut last_seen_id,
+                    SSE_PHASE_BATCH_LIMIT,
+                    SSE_PHASE_POLL_BUDGET_BATCHES,
+                ) {
+                    return Ok(());
                 }
             }
 
             if let Some(max) = max_iterations {
-                if count >= max {
+                if iteration_count >= max {
                     break;
                 }
             } else {
@@ -509,7 +590,6 @@ impl HttpServer {
         Ok(())
     }
 
-    /// Process a single incoming stream with optional DB context.
     pub fn serve_stream_with_db<S: Read + Write>(
         stream: &mut S,
         db: Option<&crate::db::SqliteStore>,
@@ -517,7 +597,6 @@ impl HttpServer {
         Self::serve_stream_with_context(stream, db, None)
     }
 
-    /// Process a single incoming stream (reads request, computes response, writes back).
     pub fn serve_stream<S: Read + Write>(stream: &mut S) -> Result<()> {
         Self::serve_stream_with_context(stream, None, None)
     }

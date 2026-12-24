@@ -583,7 +583,6 @@
         </div>
 
         <div class="swimlane-container" id="task-board" role="region" aria-label="Task board" tabindex="-1">
-            <!-- TO DO -->
             <div class="swimlane">
                 <div class="lane-header" style="border-left: 4px solid var(--swimlane-todo);">
                     <span>To Do</span>
@@ -594,7 +593,6 @@
                 </div>
             </div>
 
-            <!-- IN PROGRESS -->
             <div class="swimlane">
                 <div class="lane-header" style="border-left: 4px solid var(--swimlane-progress);">
                     <span>In Progress</span>
@@ -605,7 +603,6 @@
                 </div>
             </div>
 
-            <!-- REVIEW -->
             <div class="swimlane">
                 <div class="lane-header" style="border-left: 4px solid var(--swimlane-review);">
                     <span>Review</span>
@@ -616,7 +613,6 @@
                 </div>
             </div>
 
-            <!-- COMPLETED -->
             <div class="swimlane">
                 <div class="lane-header" style="border-left: 4px solid var(--swimlane-completed);">
                     <span>Completed</span>
@@ -640,7 +636,6 @@
         <button type="button" id="attention-tab" class="attention-tab" hidden aria-controls="attention-drawer" aria-expanded="false" onclick="toggleAttentionDrawer()">Attention (<span id="attention-tab-count">0</span>)</button>
     </main>
 
-    <!-- Modal dialogue for creating new task -->
     <div id="new-task-modal" class="modal-backdrop">
         <div class="modal-card">
             <div class="modal-header">
@@ -781,7 +776,6 @@
         </div>
     </div>
 
-    <!-- Modal dialogue for managing recurring scheduled tasks -->
     <div id="schedules-modal" class="modal-backdrop">
         <div class="modal-card" style="max-width:720px; width:92vw;">
             <div class="modal-header">
@@ -803,7 +797,6 @@
         </div>
     </div>
 
-    <!-- Modal dialogue for adding phase commentary -->
     <div id="commentary-modal" class="modal-backdrop">
         <div class="modal-card">
             <div class="modal-header">
@@ -839,7 +832,6 @@
         </div>
     </div>
 
-    <!-- Modal dialogue for inspecting phase logs & analytics -->
     <div id="log-inspector-modal" class="modal-backdrop">
         <div class="modal-card log-modal" id="log-inspector-card">
             <div class="modal-header">
@@ -926,7 +918,6 @@
         </div>
     </div>
 
-    <!-- Modal dialogue for settings -->
     <div id="settings-modal" class="modal-backdrop">
         <div class="modal-card settings-modal-card">
             <div class="modal-header">
@@ -938,7 +929,6 @@
             </div>
             <form id="settings-form" onsubmit="handleSaveSettings(event)" style="display:flex; flex-direction:column; gap:0.75rem; overflow:hidden;">
                 <div class="settings-grid">
-                    <!-- Column 1: Core Engine & Task Archiving -->
                     <div style="display:flex; flex-direction:column; gap:0.85rem;">
                         <div class="settings-section">
                             <div class="settings-section-title">⚡ Core Engine</div>
@@ -1090,7 +1080,6 @@
                         </div>
                     </div>
 
-                    <!-- Column 2: Provider Settings Files & Slots Status -->
                     <div style="display:flex; flex-direction:column; gap:0.85rem;">
                         <div class="settings-section">
                             <div class="settings-section-title">📁 CLI Settings Files</div>
@@ -1139,7 +1128,6 @@
         </div>
     </div>
 
-    <!-- Confirmation modal for queueing unstarted dependencies -->
     <div id="dep-queue-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="dep-queue-modal-title" style="z-index: 1055;">
         <div class="modal-card" style="max-width: 520px;">
             <div class="modal-header">
@@ -1161,7 +1149,6 @@
         </div>
     </div>
 
-    <!-- Overlay modal for FinOps token & cost telemetry -->
     <div id="repos-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="repos-modal-title" style="z-index: 1065;">
         <div class="modal-card repos-modal-card">
             <div class="modal-header">
@@ -1237,7 +1224,6 @@
         </div>
     </div>
 
-    <!-- Overlay modal for Help & Documentation -->
     <div id="docs-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="docs-modal-title" style="z-index: 1065;">
         <div class="modal-card docs-modal-card">
             <div class="modal-header">
@@ -1256,7 +1242,6 @@
         </div>
     </div>
 
-    <!-- Modal dialogue for stage gate verdict override (Pass / Fail) -->
     <div id="verdict-modal" class="modal-backdrop" style="z-index: 1050;">
         <div class="modal-card" style="max-width: 480px; border-radius: 12px; padding: 1.5rem; box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.55);">
             <div class="modal-header">
@@ -1295,7 +1280,6 @@
         </div>
     </div>
 
-    <!-- Modal dialogue for selective stage rollback / rerun -->
     <div id="rerun-modal" class="modal-backdrop" style="z-index: 1060;">
         <div class="modal-card" style="max-width: 460px; border-radius: 12px; padding: 1.5rem; box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.55);">
             <div class="modal-header">
@@ -1331,7 +1315,6 @@
         </div>
     </div>
 
-    <!-- Modal dialogue for answering agent clarification questions -->
     <div id="answer-modal" class="modal-backdrop" style="z-index: 1070;">
         <div class="modal-card" style="max-width: 480px; border-radius: 12px; padding: 1.5rem; box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.55);">
             <div class="modal-header">
@@ -1364,7 +1347,6 @@
         </div>
     </div>
 
-    <!-- Modal: synthesised WWSD principle preview before persist -->
     <div id="wwsd-preview-modal" class="modal-backdrop" style="z-index: 1080;">
         <div class="modal-card" style="max-width: 560px;">
             <div class="modal-header">
@@ -1400,7 +1382,6 @@
         </div>
     </div>
 
-    <!-- Modal dialogue for confirming task deletion -->
     <div id="delete-task-modal" class="modal-backdrop" style="z-index: 1100;">
         <div class="modal-card" style="max-width: 440px; border-radius: 12px; padding: 1.5rem; box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.55);">
             <div class="modal-header">
@@ -1425,7 +1406,6 @@
         </div>
     </div>
 
-    <!-- Modal dialogue for Recycle Bin -->
     <div id="bin-modal" class="modal-backdrop" style="z-index: 1080;">
         <div class="modal-card" style="max-width: 650px; max-height: 80vh; border-radius: 12px; padding: 1.5rem;">
             <div class="modal-header">

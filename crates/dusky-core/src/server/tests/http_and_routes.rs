@@ -40,7 +40,6 @@ fn test_worker_command_keeps_explicit_database_without_open_store() {
 use std::io::Cursor;
 use std::net::TcpStream;
 
-// Admission uses a process-wide counter shared by dispatcher tests.
 static SSE_ADMISSION_TEST_LOCK: Mutex<()> = Mutex::new(());
 
 fn browser_headers() -> Vec<(String, String)> {
@@ -319,8 +318,6 @@ fn test_t277_parse_rejects_whitespace_before_header_colon_and_malformed_names() 
         );
     }
 
-    // Valid controls: case-insensitive field names, OWS around values, equivalent duplicates,
-    // and RFC 9110 tchar punctuation with colons inside the value.
     for valid in [
         "Content-Length: 2",
         "cOnTeNt-LeNgTh:   2  ",
@@ -375,7 +372,6 @@ fn test_t276_parse_validates_request_line_grammar_and_http11_version() {
         );
     }
 
-    // Valid HTTP/1.1 controls: query, body, and syntactically valid unknown method token.
     let get_raw = b"GET /api/tasks?status=pending&limit=5 HTTP/1.1\r\nHost: localhost\r\n\r\n";
     let (get_req, consumed) = HttpRequest::parse(get_raw).unwrap().unwrap();
     assert_eq!(get_req.method, HttpMethod::Get);
@@ -472,7 +468,6 @@ fn test_serve_stream_mock() {
 
 #[test]
 fn test_http_server_bind_and_oneshot() {
-    // Ephemeral port on 127.0.0.1
     let config = ServerConfig::new(IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1)), 0);
     let server = HttpServer::bind(config).expect("bind succeeded");
     let local_addr = server.local_addr().expect("local addr");
@@ -485,7 +480,6 @@ fn test_http_server_bind_and_oneshot() {
         server.serve_loop(stop_clone, true).expect("serve_loop");
     });
 
-    // Send a GET /health request via TcpStream
     let mut client = TcpStream::connect(local_addr).expect("connect to server");
     client
         .write_all(b"GET /health HTTP/1.1\r\nHost: localhost\r\n\r\n")
@@ -529,7 +523,6 @@ fn test_server_api_runs_and_phases_with_db() {
     })
     .expect("record phase log");
 
-    // 1. Query /api/runs?task=T70
     let req_runs = HttpRequest {
         method: HttpMethod::Get,
         path: "/api/runs".to_string(),
@@ -544,7 +537,6 @@ fn test_server_api_runs_and_phases_with_db() {
     assert_eq!(runs.len(), 1);
     assert_eq!(runs[0].task_code, "T70");
 
-    // 2. Query /api/runs/run-api-test-01/phases
     let req_phases = HttpRequest {
         method: HttpMethod::Get,
         path: format!("/api/runs/{run_id}/phases"),
@@ -560,7 +552,6 @@ fn test_server_api_runs_and_phases_with_db() {
     assert_eq!(phases[0].phase, "requirement");
     assert_eq!(phases[0].verdict.as_deref(), Some("pass"));
 
-    // 3. Query /api/tasks/T70/logs
     let req_logs = HttpRequest {
         method: HttpMethod::Get,
         path: "/api/tasks/T70/logs".to_string(),
@@ -571,7 +562,6 @@ fn test_server_api_runs_and_phases_with_db() {
     let resp_logs = HttpServer::handle_request_with_db(&req_logs, Some(&db));
     assert_eq!(resp_logs.status, HttpStatus::Ok);
 
-    // 4. Query /api/runs without db returns ServiceUnavailable
     let resp_no_db = HttpServer::handle_request_with_db(&req_runs, None);
     assert_eq!(resp_no_db.status, HttpStatus::ServiceUnavailable);
 }
@@ -583,7 +573,6 @@ fn test_server_api_tasks_and_create() {
     let index_path = active_dir.join("index.json");
     std::fs::write(&index_path, "[]").expect("write empty index");
 
-    // 1. GET /api/tasks
     let req_list = HttpRequest {
         method: HttpMethod::Get,
         path: "/api/tasks".to_string(),
@@ -597,7 +586,6 @@ fn test_server_api_tasks_and_create() {
         serde_json::from_slice(&resp_list.body).expect("parse empty list");
     assert!(tasks.is_empty());
 
-    // 2. POST /api/tasks (create task)
     let create_body = serde_json::to_vec(&CreateTaskRequest {
         slug: Some("test-new-feature".to_string()),
         title: Some("Test New Feature".to_string()),
@@ -628,7 +616,6 @@ fn test_server_api_tasks_and_create() {
     assert_eq!(created_task.status, crate::model::TaskStatus::TaskCreated);
     assert!(created_task.paused);
 
-    // 3. POST /api/tasks/T1/start
     let req_start = HttpRequest {
         method: HttpMethod::Post,
         path: "/api/tasks/T1/start".to_string(),
@@ -666,7 +653,6 @@ fn test_server_api_pause_resume_and_commentary() {
         )
         .unwrap();
 
-    // 1. POST /api/tasks/T1/pause (graceful default)
     let req_pause_graceful = HttpRequest {
         method: HttpMethod::Post,
         path: "/api/tasks/T1/pause".to_string(),
@@ -683,7 +669,6 @@ fn test_server_api_pause_resume_and_commentary() {
     assert_eq!(pause_res.mode, "graceful");
     assert_eq!(pause_res.task_code, "T1");
 
-    // 2. POST /api/tasks/T1/pause (immediate)
     let req_pause_imm = HttpRequest {
         method: HttpMethod::Post,
         path: "/api/tasks/T1/pause".to_string(),
@@ -702,7 +687,6 @@ fn test_server_api_pause_resume_and_commentary() {
     assert_eq!(pause_res_imm.status, "paused");
     assert_eq!(pause_res_imm.mode, "immediate");
 
-    // 3. POST /api/tasks/T1/resume
     let req_resume = HttpRequest {
         method: HttpMethod::Post,
         path: "/api/tasks/T1/resume".to_string(),
@@ -722,7 +706,6 @@ fn test_server_api_pause_resume_and_commentary() {
     assert_eq!(resume_res.status, "running");
     assert_eq!(resume_res.task_code, "T1");
 
-    // 4. POST /api/tasks/T1/commentary
     let comm_body = serde_json::to_vec(&CreateCommentaryRequest {
         target_phase: Some("implement".to_string()),
         commentary: "Refactor async loop to tokio select".to_string(),
@@ -745,7 +728,6 @@ fn test_server_api_pause_resume_and_commentary() {
     assert_eq!(comm_rec.commentary, "Refactor async loop to tokio select");
     assert_eq!(comm_rec.author, "architect");
 
-    // 5. GET /api/tasks/T1/commentary
     let req_get_comm = HttpRequest {
         method: HttpMethod::Get,
         path: "/api/tasks/T1/commentary".to_string(),
@@ -765,7 +747,6 @@ fn test_server_api_pause_resume_and_commentary() {
         "Refactor async loop to tokio select"
     );
 
-    // 6. Validation: Empty commentary returns BadRequest
     let empty_comm_body = serde_json::to_vec(&CreateCommentaryRequest {
         target_phase: None,
         commentary: "   ".to_string(),
@@ -783,7 +764,6 @@ fn test_server_api_pause_resume_and_commentary() {
         HttpServer::handle_request_with_context(&req_empty_comm, Some(&db), Some(active_dir));
     assert_eq!(resp_empty_comm.status, HttpStatus::BadRequest);
 
-    // 7. GET /api/tasks/T1/analytics
     db.record_run_start(crate::db::NewRunParams {
         run_id: "run-T1-test-01",
         task_code: "T1",
@@ -809,7 +789,6 @@ fn test_server_api_pause_resume_and_commentary() {
     assert_eq!(analytics.task_code, "T1");
     assert_eq!(analytics.total_runs, 1);
 
-    // 8. GET /api/tasks/T1/logs with run_id query param
     let req_logs_run = HttpRequest {
         method: HttpMethod::Get,
         path: "/api/tasks/T1/logs".to_string(),
@@ -933,14 +912,12 @@ fn test_sse_stream_emits_status_on_terminal_transition_without_phase_rows() {
     assert!(s.contains("event: connected\n"));
     assert!(s.contains("event: run_active\n"));
 
-    // Count status events
     let status_count = s.matches("event: status\n").count();
     assert_eq!(
         status_count, 2,
         "Expected initial running and changed failed status events"
     );
 
-    // Verify initial and terminal payloads
     assert!(s.contains("{\"task_code\":\"T1\",\"run_id\":\"run-1\",\"status\":\"running\"}"));
     assert!(s.contains("{\"task_code\":\"T1\",\"run_id\":\"run-1\",\"status\":\"failed\"}"));
 }
@@ -961,7 +938,6 @@ fn test_t114_sse_preserves_phase_backlog_across_polling_bursts() {
     })
     .expect("record run start");
 
-    // Insert unrelated task and older run records to verify strict isolation
     db.record_phase_log(crate::db::NewPhaseLogParams {
         run_id: "run-unrelated",
         task_code: "T2",
@@ -998,7 +974,6 @@ fn test_t114_sse_preserves_phase_backlog_across_polling_bursts() {
         fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
             self.output.extend_from_slice(buf);
             let current_str = String::from_utf8_lossy(&self.output);
-            // On first keepalive, insert a backlog of 65 records (> 50 batch size)
             if !self.inserted && current_str.contains(": keep-alive\n\n") {
                 self.inserted = true;
                 for i in 1..=65 {
@@ -1029,8 +1004,6 @@ fn test_t114_sse_preserves_phase_backlog_across_polling_bursts() {
         inserted: false,
     };
 
-    // 2 iterations: iteration 1 writes keep-alive and triggers insertion;
-    // iteration 2 drains batches and outputs all 65 records.
     HttpServer::handle_sse_stream(&mut sink, "T1", Some(&db), None, Some(2))
         .expect("sse stream succeeds");
 
@@ -1038,7 +1011,6 @@ fn test_t114_sse_preserves_phase_backlog_across_polling_bursts() {
     assert!(s.contains("event: connected\n"));
     assert!(s.contains("event: run_active\n"));
 
-    // Extract and deserialize all phase_log events
     let mut emitted_ids = Vec::new();
     let mut emitted_chunks = Vec::new();
     for block in s.split("\n\n") {
@@ -1057,7 +1029,6 @@ fn test_t114_sse_preserves_phase_backlog_across_polling_bursts() {
         }
     }
 
-    // All 65 records must be observed without omission or duplication
     assert_eq!(
         emitted_ids.len(),
         65,
@@ -1072,7 +1043,6 @@ fn test_t114_sse_preserves_phase_backlog_across_polling_bursts() {
         Some("Log chunk #65")
     );
 
-    // Verify IDs are strictly monotonically increasing
     for window in emitted_ids.windows(2) {
         assert!(
             window[0] < window[1],
@@ -1107,7 +1077,6 @@ fn test_sse_stream_pause_and_duplicate_suppression() {
     })
     .expect("record run start");
 
-    // Run 3 iterations with no state change: verify status event emitted exactly once
     let mut output = Vec::new();
     HttpServer::handle_sse_stream(&mut output, "T1", Some(&db), Some(active_dir), Some(3))
         .expect("sse stream succeeds");
@@ -1122,7 +1091,6 @@ fn test_sse_stream_pause_and_duplicate_suppression() {
         "{\"task_code\":\"T1\",\"run_id\":\"run-pause-1\",\"status\":\"running\",\"paused\":false}"
     ));
 
-    // Now update index to paused: true and stream again
     std::fs::write(
             &index_path,
             r#"[{"code":"T1","slug":"test","title":"Test","status":"IN_PROGRESS","stage":"IN_PROGRESS","priority":"MEDIUM","created":"2026-11-20T00:00:00Z","last_updated":"2026-11-20T00:00:00Z","paused":true,"archived":false}]"#,
@@ -1187,7 +1155,6 @@ fn test_server_api_gate_verdict_override() {
     let db = crate::db::SqliteStore::open(&db_path).expect("open db");
     let _ = std::fs::create_dir_all(active_dir.join("T1-sample-task"));
 
-    // 1. POST /api/tasks/T1/verdict (pass)
     let override_body = serde_json::to_vec(&GateOverrideRequest {
         phase: "verify".to_string(),
         verdict: "pass".to_string(),
@@ -1213,7 +1180,6 @@ fn test_server_api_gate_verdict_override() {
     assert_eq!(override_res.verdict, "pass");
     assert_eq!(override_res.status, "applied");
 
-    // 2. GET /api/tasks/T1/overrides
     let req_get_overrides = HttpRequest {
         method: HttpMethod::Get,
         path: "/api/tasks/T1/overrides".to_string(),
@@ -1232,7 +1198,6 @@ fn test_server_api_gate_verdict_override() {
     assert_eq!(overrides[0].verdict, "pass");
     assert_eq!(overrides[0].reviewer, "lead-reviewer");
 
-    // 3. Validation: Invalid phase returns BadRequest
     let invalid_phase_body = serde_json::to_vec(&GateOverrideRequest {
         phase: "non-existent-phase".to_string(),
         verdict: "pass".to_string(),
@@ -1251,7 +1216,6 @@ fn test_server_api_gate_verdict_override() {
         HttpServer::handle_request_with_context(&req_invalid_phase, Some(&db), Some(active_dir));
     assert_eq!(resp_invalid_phase.status, HttpStatus::BadRequest);
 
-    // 4. Validation: Invalid verdict returns BadRequest
     let invalid_verdict_body = serde_json::to_vec(&GateOverrideRequest {
         phase: "verify".to_string(),
         verdict: "maybe".to_string(),
@@ -1278,7 +1242,6 @@ fn test_server_api_rerun_stage_rollback() {
     let db_path = active_dir.join("dusky_test_rerun.db");
     let db = crate::db::SqliteStore::open(&db_path).expect("open db");
 
-    // Set up task folder with completed stages in status.log
     let task_dir = active_dir.join("T1-sample-task");
     std::fs::create_dir_all(&task_dir).unwrap();
     let status_log_path = task_dir.join("status.log");
@@ -1304,7 +1267,6 @@ git-commit:
 "#;
     std::fs::write(&status_log_path, initial_status).unwrap();
 
-    // 1. POST /api/tasks/T1/rerun with phase: implement
     let rerun_body = serde_json::to_vec(&RerunStageRequest {
         phase: "implement".to_string(),
         operator: Some("test-operator".to_string()),
@@ -1333,7 +1295,6 @@ git-commit:
         vec!["implement", "verify", "review", "git-commit"]
     );
 
-    // 2. Verify status.log was rolled back properly
     let updated_log =
         crate::status_log::StatusLog::load_from_file(&status_log_path).expect("load status log");
     assert_eq!(
@@ -1361,14 +1322,12 @@ git-commit:
         "pending"
     );
 
-    // Verify commentary was persisted in SQLite
     let commentary = db.query_commentary("T1").expect("query commentary");
     assert_eq!(commentary.len(), 1);
     assert!(commentary[0]
         .commentary
         .contains("Stage rollback to implement"));
 
-    // 3. Validation: Invalid phase returns BadRequest
     let invalid_phase_body = serde_json::to_vec(&RerunStageRequest {
         phase: "invalid-stage".to_string(),
         operator: None,
@@ -1566,10 +1525,8 @@ fn test_t266_board_tasks_project_sole_live_slot_acquired_timestamp() {
     let t2_ts = "2026-12-10T10:05:30Z";
     write_slot(0, "T1", live_pid, t1_ts);
     write_slot(1, "T2", live_pid, t2_ts);
-    // Ambiguous duplicate live slots for T5
     write_slot(2, "T5", live_pid, t1_ts);
     write_slot(3, "T5", live_pid, t2_ts);
-    // Malformed timestamp for T6
     write_slot(4, "T6", live_pid, "not-a-valid-utc-timestamp");
 
     db.enqueue_task("T3").expect("enqueue T3");
@@ -1615,14 +1572,12 @@ fn test_t266_board_tasks_project_sole_live_slot_acquired_timestamp() {
         .get("slot_acquired_at_unix_secs")
         .is_none());
 
-    // Release T1 slot -> age clears
     std::fs::remove_file(slots_dir.join("slot-0.lock")).unwrap();
     let after_release = fetch_cards();
     assert!(card_for(&after_release, "T1")
         .get("slot_acquired_at_unix_secs")
         .is_none());
 
-    // Reacquire T1 slot with the same PID and a newer timestamp -> fresh measurement
     let t1_reacquired_ts = "2026-12-10T11:00:00Z";
     write_slot(0, "T1", live_pid, t1_reacquired_ts);
     let after_reacquire = fetch_cards();
@@ -1838,7 +1793,6 @@ fn test_server_api_task_input_status_and_answer() {
     let status_log_path = task_dir.join("status.log");
     std::fs::write(&status_log_path, "task:\n  code: \"T1\"\n").unwrap();
 
-    // 1. GET /api/tasks/T1/input when no question is pending
     let req_status_none = HttpRequest {
         method: HttpMethod::Get,
         path: "/api/tasks/T1/input".to_string(),
@@ -1856,7 +1810,6 @@ fn test_server_api_task_input_status_and_answer() {
     assert_eq!(status_none.question, None);
     assert_eq!(status_none.question_id, None);
 
-    // AC 1: POST when no question is pending returns Conflict (409) and creates no .answer
     let unsolicited_body = serde_json::to_vec(&TaskInputAnswerRequest {
         answer: "Unsolicited answer".to_string(),
         question_id: None,
@@ -1876,7 +1829,6 @@ fn test_server_api_task_input_status_and_answer() {
     assert_eq!(resp_unsolicited.status, HttpStatus::Conflict);
     assert!(!task_dir.join(".answer").exists());
 
-    // 2. Deposit .waiting-answer file
     std::fs::write(
         task_dir.join(".waiting-answer"),
         "Which database engine should be used?",
@@ -1897,7 +1849,6 @@ fn test_server_api_task_input_status_and_answer() {
     assert!(status_waiting.question_id.is_some());
     let current_qid = status_waiting.question_id.unwrap();
 
-    // 3. Validation: POST with empty answer returns BadRequest
     let empty_body = serde_json::to_vec(&TaskInputAnswerRequest {
         answer: "   ".to_string(),
         question_id: Some(current_qid.clone()),
@@ -1916,7 +1867,6 @@ fn test_server_api_task_input_status_and_answer() {
         HttpServer::handle_request_with_context(&req_empty, Some(&db), Some(active_dir));
     assert_eq!(resp_empty.status, HttpStatus::BadRequest);
 
-    // AC 2: POST with stale/superseded question_id returns Conflict (409)
     let stale_body = serde_json::to_vec(&TaskInputAnswerRequest {
         answer: "Answer to yesterday's question".to_string(),
         question_id: Some("qid-stale-superseded-123".to_string()),
@@ -1936,7 +1886,6 @@ fn test_server_api_task_input_status_and_answer() {
     assert_eq!(resp_stale.status, HttpStatus::Conflict);
     assert!(!task_dir.join(".answer").exists());
 
-    // 4. POST /api/tasks/T1/input with valid answer and matching question_id
     let answer_body = serde_json::to_vec(&TaskInputAnswerRequest {
         answer: "Use SQLite with WAL mode".to_string(),
         question_id: Some(current_qid.clone()),
@@ -1959,11 +1908,9 @@ fn test_server_api_task_input_status_and_answer() {
     assert_eq!(answer_res.task_code, "T1");
     assert_eq!(answer_res.status, "delivered");
 
-    // 5. Verify .answer was created
     let written_answer = std::fs::read_to_string(task_dir.join(".answer")).expect("read .answer");
     assert_eq!(written_answer, "Use SQLite with WAL mode");
 
-    // AC 3: Idempotent duplicate submission with identical answer returns Ok
     let req_idempotent = HttpRequest {
         method: HttpMethod::Post,
         path: "/api/tasks/T1/input".to_string(),
@@ -1981,7 +1928,6 @@ fn test_server_api_task_input_status_and_answer() {
         HttpServer::handle_request_with_context(&req_idempotent, Some(&db), Some(active_dir));
     assert_eq!(resp_idempotent.status, HttpStatus::Ok);
 
-    // AC 3: Conflicting submission with different answer returns Conflict (409)
     let req_conflict = HttpRequest {
         method: HttpMethod::Post,
         path: "/api/tasks/T1/input".to_string(),
@@ -1998,18 +1944,15 @@ fn test_server_api_task_input_status_and_answer() {
     let resp_conflict =
         HttpServer::handle_request_with_context(&req_conflict, Some(&db), Some(active_dir));
     assert_eq!(resp_conflict.status, HttpStatus::Conflict);
-    // Original answer was NOT overwritten
     let preserved_answer = std::fs::read_to_string(task_dir.join(".answer")).expect("read .answer");
     assert_eq!(preserved_answer, "Use SQLite with WAL mode");
 
-    // 6. Verify status.log contains exactly one audit entry (idempotent retry produced no extra audit)
     let updated_status_log = std::fs::read_to_string(&status_log_path).unwrap();
     let audit_count = updated_status_log
         .matches("# operator clarification answered by lead-dev")
         .count();
     assert_eq!(audit_count, 1);
 
-    // 7. Verify SQLite commentary
     let comms = db.query_commentary("T1").expect("query commentary");
     assert_eq!(comms.len(), 1);
     assert!(comms[0]
@@ -2024,7 +1967,6 @@ fn test_server_api_settings_and_providers() {
     let db_path = active_dir.join("dusky_test_settings.db");
     let db = crate::db::SqliteStore::open(&db_path).expect("open db");
 
-    // 1. GET /api/settings initial defaults
     let req_get = HttpRequest {
         method: HttpMethod::Get,
         path: "/api/settings".to_string(),
@@ -2042,7 +1984,6 @@ fn test_server_api_settings_and_providers() {
     assert_eq!(settings.worktree_cleanup_days, 3);
     assert!(!settings.available_providers.is_empty());
 
-    // 2. POST /api/settings update valid provider and theme
     let accessible_p = settings
         .available_providers
         .iter()
@@ -2094,7 +2035,6 @@ fn test_server_api_settings_and_providers() {
         Some("./settings/claude.json")
     );
 
-    // 3. POST /api/settings with an inaccessible/fake provider returns BadRequest
     let fake_body = serde_json::to_vec(&UpdateSettingsRequest {
         provider: Some("nonexistent_agent_cli_12345".to_string()),
         ..Default::default()
@@ -2120,7 +2060,6 @@ fn test_task_provider_override_endpoint_and_enrichment() {
     let index_path = active_dir.join("index.json");
     std::fs::write(&index_path, "[]").unwrap();
 
-    // 1. Create a task T1
     let clock = crate::traits::SystemClock::new();
     use crate::traits::Clock;
     let now_iso = clock.now_iso8601();
@@ -2141,7 +2080,6 @@ fn test_task_provider_override_endpoint_and_enrichment() {
     )
     .expect("create task");
 
-    // 2. GET /api/tasks before override -> cli_override is None
     let req_list = HttpRequest {
         method: HttpMethod::Get,
         path: "/api/tasks".to_string(),
@@ -2154,14 +2092,12 @@ fn test_task_provider_override_endpoint_and_enrichment() {
     let tasks: Vec<crate::model::TaskEntry> = serde_json::from_slice(&resp_list.body).unwrap();
     assert_eq!(tasks[0].cli_override, None);
 
-    // Find an accessible provider for testing
     let accessible_p = crate::provider::detect_accessible_providers()
         .into_iter()
         .find(|p| p.accessible)
         .map(|p| p.id)
         .unwrap_or_else(|| "gemini".to_string());
 
-    // 3. POST /api/tasks/T1/provider with accessible provider
     let body_prov = serde_json::to_vec(&SetTaskProviderRequest {
         provider: Some(accessible_p.clone()),
     })
@@ -2179,13 +2115,11 @@ fn test_task_provider_override_endpoint_and_enrichment() {
     assert_eq!(prov_data.provider_override, Some(accessible_p.clone()));
     assert_eq!(prov_data.effective_provider, accessible_p);
 
-    // 4. GET /api/tasks verifies T1 now has cli_override set
     let resp_list2 =
         HttpServer::handle_request_with_context(&req_list, Some(&db), Some(active_dir));
     let tasks2: Vec<crate::model::TaskEntry> = serde_json::from_slice(&resp_list2.body).unwrap();
     assert_eq!(tasks2[0].cli_override, Some(accessible_p.clone()));
 
-    // 5. POST with invalid provider returns BadRequest
     let body_bad = serde_json::to_vec(&SetTaskProviderRequest {
         provider: Some("invalid_cli_xyz".to_string()),
     })
@@ -2200,7 +2134,6 @@ fn test_task_provider_override_endpoint_and_enrichment() {
     let resp_bad = HttpServer::handle_request_with_context(&req_bad, Some(&db), Some(active_dir));
     assert_eq!(resp_bad.status, HttpStatus::BadRequest);
 
-    // 6. POST with null / default clears the override
     let body_clear = serde_json::to_vec(&SetTaskProviderRequest { provider: None }).unwrap();
     let req_clear = HttpRequest {
         method: HttpMethod::Post,
@@ -2234,7 +2167,6 @@ fn test_task_blocked_by_dependency_check_on_start() {
     use crate::traits::Clock;
     let now_iso = clock.now_iso8601();
 
-    // Create T1 (pending prerequisite)
     crate::queue::TaskQueue::create_task(
         &index_path,
         active_dir,
@@ -2252,7 +2184,6 @@ fn test_task_blocked_by_dependency_check_on_start() {
     )
     .expect("create T1");
 
-    // Create T2 (blocked by T1)
     crate::queue::TaskQueue::create_task(
         &index_path,
         active_dir,
@@ -2270,7 +2201,6 @@ fn test_task_blocked_by_dependency_check_on_start() {
     )
     .expect("create T2");
 
-    // 1. POST /api/tasks/T2/start -> must fail because T1 is still Pending
     let req_start_blocked = HttpRequest {
         method: HttpMethod::Post,
         path: "/api/tasks/T2/start".to_string(),
@@ -2289,7 +2219,6 @@ fn test_task_blocked_by_dependency_check_on_start() {
     assert!(err_body.contains("depends on incomplete task(s): T1"));
     assert!(err_body.contains("Each prerequisite must reach REVIEW_DONE or COMPLETED first"));
 
-    // 2. Mark T1 as REVIEW_DONE
     crate::queue::TaskQueue::update_task_execution_state(
         &index_path,
         &crate::model::TaskCode::new("T1").unwrap(),
@@ -2299,14 +2228,12 @@ fn test_task_blocked_by_dependency_check_on_start() {
     )
     .expect("update T1 to ReviewDone");
 
-    // Publish the review evidence consumed by admission.
     std::fs::write(
         active_dir.join("T1-prereq-task/status.log"),
         "review:\n  status: complete\n  verdict: pass\n",
     )
     .unwrap();
 
-    // 3. POST /api/tasks/T2/start succeeds after a passing review.
     let resp_start_ok = HttpServer::handle_request_with_execution_context(
         &req_start_blocked,
         Some(&db),
@@ -2352,7 +2279,6 @@ fn test_api_tasks_reconciles_status_log_and_persists_index() {
     let task_dir = active_dir.join("T1-reconcile-task");
     let status_log_path = task_dir.join("status.log");
 
-    // Failed verification must not leave a stopped task in the active lane.
     std::fs::write(
         &status_log_path,
         "verify:\n  status: failed\n  verdict: fail\n",
@@ -2373,7 +2299,6 @@ fn test_api_tasks_reconciles_status_log_and_persists_index() {
     assert!(failed_tasks[0].paused);
     std::fs::write(&status_log_path, "").unwrap();
 
-    // 1. Simulate review stage completing in status.log while index.json is still Pending
     let mut status_log = crate::status_log::StatusLog::load_from_file(&status_log_path).unwrap();
     status_log.set_stage_status(
         crate::model::StageKind::Review,
@@ -2396,11 +2321,9 @@ fn test_api_tasks_reconciles_status_log_and_persists_index() {
     let tasks: Vec<crate::model::TaskEntry> = serde_json::from_slice(&resp_list.body).unwrap();
     assert_eq!(tasks[0].status, crate::model::TaskStatus::ReviewDone);
 
-    // Verify index.json on disk was also updated
     let on_disk = crate::queue::TaskQueue::load_index(&index_path).unwrap();
     assert_eq!(on_disk[0].status, crate::model::TaskStatus::ReviewDone);
 
-    // 2. Simulate commit stage completing in status.log
     status_log.set_stage_status(
         crate::model::StageKind::Commit,
         "complete",
@@ -2466,7 +2389,6 @@ fn test_server_task_delete_bin_and_archive_endpoints() {
     use crate::traits::Clock;
     let now_iso = clock.now_iso8601();
 
-    // 1. Create tasks T1 and T2
     crate::queue::TaskQueue::create_task(
         &index_path,
         active_dir,
@@ -2501,11 +2423,9 @@ fn test_server_task_delete_bin_and_archive_endpoints() {
     )
     .expect("create T2");
 
-    // Verify task folder exists for T2
     let t2_dir = active_dir.join("T2-second-feature");
     assert!(t2_dir.is_dir());
 
-    // 2. Test Archive endpoint for T1
     let req_arch = HttpRequest {
         method: HttpMethod::Post,
         path: "/api/tasks/T1/archive".to_string(),
@@ -2516,7 +2436,6 @@ fn test_server_task_delete_bin_and_archive_endpoints() {
     let resp_arch = HttpServer::handle_request_with_context(&req_arch, Some(&db), Some(active_dir));
     assert_eq!(resp_arch.status, HttpStatus::Ok);
 
-    // Verify T1 is marked archived in SQLite and index.json
     let on_disk_arch = crate::queue::TaskQueue::load_index(&index_path).unwrap();
     assert!(
         on_disk_arch
@@ -2526,7 +2445,6 @@ fn test_server_task_delete_bin_and_archive_endpoints() {
             .archived
     );
 
-    // 3. Test Unarchive endpoint for T1
     let req_unarch = HttpRequest {
         method: HttpMethod::Post,
         path: "/api/tasks/T1/unarchive".to_string(),
@@ -2547,7 +2465,6 @@ fn test_server_task_delete_bin_and_archive_endpoints() {
             .archived
     );
 
-    // 4. Test Soft Delete endpoint for T2 (moves to .bin)
     let req_del = HttpRequest {
         method: HttpMethod::Post,
         path: "/api/tasks/T2/delete".to_string(),
@@ -2558,17 +2475,14 @@ fn test_server_task_delete_bin_and_archive_endpoints() {
     let resp_del = HttpServer::handle_request_with_context(&req_del, Some(&db), Some(active_dir));
     assert_eq!(resp_del.status, HttpStatus::Ok);
 
-    // T2 directory is moved to .bin/
     assert!(!t2_dir.exists());
     let bin_t2_dir = active_dir.join(".bin").join("T2-second-feature");
     assert!(bin_t2_dir.is_dir());
 
-    // Active index.json no longer lists T2
     let on_disk_after_del = crate::queue::TaskQueue::load_index(&index_path).unwrap();
     assert_eq!(on_disk_after_del.len(), 1);
     assert_eq!(on_disk_after_del[0].code.as_str(), "T1");
 
-    // GET /api/bin returns T2
     let req_bin = HttpRequest {
         method: HttpMethod::Get,
         path: "/api/bin".to_string(),
@@ -2582,7 +2496,6 @@ fn test_server_task_delete_bin_and_archive_endpoints() {
     assert_eq!(bin_tasks.len(), 1);
     assert_eq!(bin_tasks[0].code.as_str(), "T2");
 
-    // 5. Test Restore endpoint for T2
     let req_restore = HttpRequest {
         method: HttpMethod::Post,
         path: "/api/tasks/T2/restore".to_string(),
@@ -2594,15 +2507,12 @@ fn test_server_task_delete_bin_and_archive_endpoints() {
         HttpServer::handle_request_with_context(&req_restore, Some(&db), Some(active_dir));
     assert_eq!(resp_restore.status, HttpStatus::Ok);
 
-    // T2 directory is restored to root
     assert!(t2_dir.is_dir());
     assert!(!bin_t2_dir.exists());
 
-    // Active index.json lists both tasks
     let on_disk_restored = crate::queue::TaskQueue::load_index(&index_path).unwrap();
     assert_eq!(on_disk_restored.len(), 2);
 
-    // GET /api/bin is now empty
     let resp_bin_empty =
         HttpServer::handle_request_with_context(&req_bin, Some(&db), Some(active_dir));
     let bin_tasks_empty: Vec<crate::model::TaskEntry> =
@@ -2616,7 +2526,6 @@ fn test_server_verdict_review_promote_and_reject_rollback() {
     let active_dir = dir.path();
     let db = crate::db::SqliteStore::open_in_memory().unwrap();
 
-    // UI must have custom CSS modals for verdict, rerun, and answer, and zero native prompt()/confirm() calls
     let req_ui = HttpRequest {
         method: HttpMethod::Get,
         path: "/".to_string(),
@@ -2690,7 +2599,6 @@ fn test_server_verdict_review_promote_and_reject_rollback() {
     }
     sl.save_to_file(&status_log_path).unwrap();
 
-    // 1. Reject review with rollback to implement
     let req_reject = HttpRequest {
             method: HttpMethod::Post,
             path: "/api/tasks/T1/verdict".to_string(),
@@ -2706,7 +2614,6 @@ fn test_server_verdict_review_promote_and_reject_rollback() {
     );
     assert_eq!(resp_reject.status, HttpStatus::Ok);
 
-    // Task status should now be QualityGateFail and paused
     let tasks_after_reject = crate::queue::TaskQueue::load_index(&index_path).unwrap();
     assert_eq!(
         tasks_after_reject[0].status,
@@ -2714,7 +2621,6 @@ fn test_server_verdict_review_promote_and_reject_rollback() {
     );
     assert!(tasks_after_reject[0].paused);
 
-    // status.log should have implement and verify rolled back to pending, and review marked failed
     let sl_after_reject = crate::status_log::StatusLog::load_from_file(&status_log_path).unwrap();
     assert_eq!(
         sl_after_reject.get_stage_status(crate::model::StageKind::Implement),
@@ -2729,12 +2635,10 @@ fn test_server_verdict_review_promote_and_reject_rollback() {
         "failed"
     );
 
-    // Commentary should be recorded for next agent run
     let comms = db.query_commentary("T1").unwrap();
     assert_eq!(comms.len(), 1);
     assert!(comms[0].commentary.contains("Fix edge case in validation"));
 
-    // 2. Approve review with promote action -> moves to Completed and completes git-commit
     let req_approve = HttpRequest {
             method: HttpMethod::Post,
             path: "/api/tasks/T1/verdict".to_string(),
@@ -2832,7 +2736,6 @@ fn test_read_fragmented_http_request_get() {
     assert_eq!(req.method, HttpMethod::Get);
     assert_eq!(req.path, "/health");
 
-    // Also test through serve_stream
     let mut serve_stream_mock = ChunkedStreamMock::new(vec![
         b"GET /health HTTP/1.1\r\n",
         b"Host: localhost\r\n\r\n",

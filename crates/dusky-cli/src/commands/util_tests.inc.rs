@@ -38,11 +38,9 @@ fn test_resolve_repo_root_precedence_and_validation() {
     let project = tmp.path().join("sub_project");
     fs::create_dir_all(&project).unwrap();
 
-    // 1. Explicit existing path resolves to absolute normalized path
     let explicit_res = resolve_repo_root(Some(project.clone())).unwrap();
     assert_eq!(explicit_res, project.canonicalize().unwrap());
 
-    // 2. Explicit non-existent path returns Err with diagnostic
     let non_existent = tmp.path().join("missing_dir");
     let err_res = resolve_repo_root(Some(non_existent.clone()));
     assert!(err_res.is_err());
@@ -51,7 +49,6 @@ fn test_resolve_repo_root_precedence_and_validation() {
         non_existent.display()
     )));
 
-    // 3. Fallback to current directory when None and env vars unset
     let default_res = resolve_repo_root(None).unwrap();
     assert!(default_res.is_absolute());
 }

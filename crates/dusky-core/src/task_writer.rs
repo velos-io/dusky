@@ -1,5 +1,3 @@
-//! Canonical task creation: indexed tasks, decomposition children, workspace scaffolding, SQLite sync.
-
 use crate::db::SqliteStore;
 use crate::error::{OrchestratorError, Result};
 use crate::model::{DecompositionPlan, TaskCode, TaskEntry, TaskStatus};
@@ -7,7 +5,6 @@ use crate::queue::{NewTaskParams, TaskQueue};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-/// Summary of sibling tasks atomically materialised from a validated [`DecompositionPlan`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MaterializedDecomposition {
     pub parent_code: String,
@@ -15,43 +12,108 @@ pub struct MaterializedDecomposition {
     pub root_codes: Vec<String>,
 }
 
-/// Single entrypoint for minting tasks and keeping filesystem / index / SQLite invariants aligned.
 pub struct TaskWriter;
 
+fn validate_task_slug<'a>(raw_slug: &'a str, active_dir: &Path) -> Result<&'a str> {
+    if raw_slug.chars().any(|c| c.is_control()) {
+        return Err(OrchestratorError::TaskInputInvalid {
+            path: active_dir.to_path_buf(),
+            reason: "invalid slug: must not contain control characters".to_string(),
+        });
+    }
+
+    let slug = raw_slug.trim();
+    if slug.is_empty()
+        || slug.contains('/')
+        || slug.contains('\\')
+        || slug.contains("..")
+        || slug.contains(' ')
+    {
+        return Err(OrchestratorError::TaskInputInvalid {
+            path: active_dir.to_path_buf(),
+            reason: if slug.is_empty() {
+                "Task slug cannot be empty".to_string()
+            } else {
+                format!(
+                    "invalid slug '{}': must not contain whitespace, slashes, or path traversal",
+                    slug
+                )
+            },
+        });
+    }
+    Ok(slug)
+}
+
+fn validate_no_self_dependency(
+    code_str: &str,
+    blocked_by: &[String],
+    active_dir: &Path,
+) -> Result<()> {
+    let norm_code = normalize_task_code(code_str);
+    for dep in blocked_by {
+        let dep_trim = dep.trim();
+        if dep_trim.is_empty() {
+            continue;
+        }
+        let dep_norm = normalize_task_code(dep_trim);
+        if dep_trim.eq_ignore_ascii_case(code_str)
+            || dep_norm.eq_ignore_ascii_case(&norm_code)
+            || dep_norm.eq_ignore_ascii_case(code_str)
+        {
+            return Err(OrchestratorError::TaskInputInvalid {
+                path: active_dir.to_path_buf(),
+                reason: format!(
+                    "Task cannot depend on itself: prerequisite '{}' resolves to allocated task code '{}'",
+                    dep_trim, code_str
+                ),
+            });
+        }
+    }
+    Ok(())
+}
+
+fn parse_task_code_number(code: &str) -> Option<u64> {
+    code.strip_prefix('T').and_then(|s| s.parse::<u64>().ok())
+}
+
+fn max_task_number_in_entries(tasks: &[TaskEntry]) -> u64 {
+    tasks
+        .iter()
+        .filter_map(|t| parse_task_code_number(t.code.as_str()))
+        .max()
+        .unwrap_or(0)
+}
+
+fn max_task_number_in_db(db_store: Option<&SqliteStore>) -> u64 {
+    db_store
+        .and_then(|s| s.query_tasks().ok())
+        .map(|rows| max_task_number_in_entries(&rows))
+        .unwrap_or(0)
+}
+
+fn max_task_number_in_dir(active_dir: &Path) -> u64 {
+    fs::read_dir(active_dir)
+        .ok()
+        .map(|rd| {
+            rd.flatten()
+                .filter_map(|e| {
+                    let name = e.file_name().to_string_lossy().to_string();
+                    name.split('-').next().and_then(parse_task_code_number)
+                })
+                .max()
+                .unwrap_or(0)
+        })
+        .unwrap_or(0)
+}
+
 impl TaskWriter {
-    /// Atomically creates a new task under index lock with workspace scaffolding and optional repo scope.
     pub fn create_indexed(
         index_path: &Path,
         active_dir: &Path,
         params: NewTaskParams<'_>,
         target_repos: Vec<String>,
     ) -> Result<TaskEntry> {
-        if params.slug.chars().any(|c| c.is_control()) {
-            return Err(OrchestratorError::TaskInputInvalid {
-                path: active_dir.to_path_buf(),
-                reason: "invalid slug: must not contain control characters".to_string(),
-            });
-        }
-
-        let slug = params.slug.trim();
-        if slug.is_empty()
-            || slug.contains('/')
-            || slug.contains('\\')
-            || slug.contains("..")
-            || slug.contains(' ')
-        {
-            return Err(OrchestratorError::TaskInputInvalid {
-                path: active_dir.to_path_buf(),
-                reason: if slug.is_empty() {
-                    "Task slug cannot be empty".to_string()
-                } else {
-                    format!(
-                        "invalid slug '{}': must not contain whitespace, slashes, or path traversal",
-                        slug
-                    )
-                },
-            });
-        }
+        let slug = validate_task_slug(params.slug, active_dir)?;
 
         let title = match params.title {
             Some(t) if !t.trim().is_empty() => t.trim().to_string(),
@@ -66,29 +128,9 @@ impl TaskWriter {
         TaskQueue::update_index(index_path, |tasks| {
             let code = TaskQueue::next_task_code_with_dir(tasks, active_dir)?;
             let code_str = code.as_str();
-            let norm_code = normalize_task_code(code_str);
 
             if let Some(ref blocked_by) = params.blocked_by {
-                for dep in blocked_by {
-                    let dep_trim = dep.trim();
-                    if dep_trim.is_empty() {
-                        continue;
-                    }
-                    let dep_norm = normalize_task_code(dep_trim);
-                    if dep_trim.eq_ignore_ascii_case(code_str)
-                        || dep_norm.eq_ignore_ascii_case(&norm_code)
-                        || dep_norm.eq_ignore_ascii_case(code_str)
-                    {
-                        return Err(OrchestratorError::TaskInputInvalid {
-                            path: active_dir.to_path_buf(),
-                            reason: format!(
-                                "Task cannot depend on itself: prerequisite '{}' resolves to allocated task code '{}'",
-                                dep_trim, code_str
-                            ),
-                        });
-                    }
-                }
-
+                validate_no_self_dependency(code_str, blocked_by, active_dir)?;
                 TaskQueue::validate_no_dependency_cycles(
                     code_str,
                     blocked_by,
@@ -161,7 +203,6 @@ impl TaskWriter {
         })
     }
 
-    /// Upserts a newly created indexed task into SQLite (and optional decomposition metadata / enqueue).
     pub fn sync_sqlite_after_create(
         store: &SqliteStore,
         entry: &TaskEntry,
@@ -184,7 +225,6 @@ impl TaskWriter {
         }
     }
 
-    /// Atomically materialise a validated [`DecompositionPlan`] into chained sibling tasks.
     pub fn materialize_decomposition_plan(
         active_dir: &Path,
         parent_code: &str,
@@ -212,35 +252,8 @@ impl TaskWriter {
         let mut child_codes: Vec<String> = Vec::new();
         let mut root_codes: Vec<String> = Vec::new();
         let mut created_dirs: Vec<PathBuf> = Vec::new();
-        let db_max_num: u64 = db_store
-            .and_then(|s| s.query_tasks().ok())
-            .map(|rows| {
-                rows.iter()
-                    .filter_map(|t| {
-                        t.code
-                            .as_str()
-                            .strip_prefix('T')
-                            .and_then(|s| s.parse::<u64>().ok())
-                    })
-                    .max()
-                    .unwrap_or(0)
-            })
-            .unwrap_or(0);
-        let dir_max_num: u64 = fs::read_dir(active_dir)
-            .ok()
-            .map(|rd| {
-                rd.flatten()
-                    .filter_map(|e| {
-                        let name = e.file_name().to_string_lossy().to_string();
-                        name.split('-')
-                            .next()
-                            .and_then(|p| p.strip_prefix('T'))
-                            .and_then(|s| s.parse::<u64>().ok())
-                    })
-                    .max()
-                    .unwrap_or(0)
-            })
-            .unwrap_or(0);
+        let db_max_num = max_task_number_in_db(db_store);
+        let dir_max_num = max_task_number_in_dir(active_dir);
 
         let update_res = TaskQueue::update_index(&index_path, |tasks| {
             for dir in created_dirs.drain(..) {
@@ -250,17 +263,9 @@ impl TaskWriter {
             root_codes.clear();
             updated_parent = None;
 
-            let index_max_num: u64 = tasks
-                .iter()
-                .filter_map(|t| {
-                    t.code
-                        .as_str()
-                        .strip_prefix('T')
-                        .and_then(|s| s.parse::<u64>().ok())
-                })
-                .max()
-                .unwrap_or(0);
-            let mut max_num = index_max_num.max(db_max_num).max(dir_max_num);
+            let mut max_num = max_task_number_in_entries(tasks)
+                .max(db_max_num)
+                .max(dir_max_num);
 
             let mut id_to_code: std::collections::HashMap<String, String> =
                 std::collections::HashMap::new();
@@ -415,7 +420,6 @@ pub(crate) struct WorkspaceScaffoldSpec<'a> {
     pub initial_status: TaskStatus,
 }
 
-/// Creates `{code}-{slug}/` with `requirement-spec.md` and `status.log` when missing.
 pub(crate) fn scaffold_new_task_workspace(
     active_dir: &Path,
     spec: WorkspaceScaffoldSpec<'_>,
@@ -543,7 +547,6 @@ fn synthesize_title(slug: &str) -> String {
         .join(" ")
 }
 
-/// Normalises a task code so `21`, `t21`, and `T21` resolve consistently (mirrors flow lookup rules).
 fn normalize_task_code(code: &str) -> String {
     let code = code.trim();
     if !code.is_empty() && code.chars().all(|c| c.is_ascii_digit()) {

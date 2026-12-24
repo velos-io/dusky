@@ -1,3 +1,41 @@
+fn dispatch_test_task(
+    code: &str,
+    slug: &str,
+    status: crate::model::TaskStatus,
+    priority: &str,
+    timestamp: &str,
+) -> crate::model::TaskEntry {
+    crate::model::TaskEntry {
+        code: crate::model::TaskCode::new(code).unwrap(),
+        slug: slug.to_string(),
+        title: format!("Task {code}"),
+        status,
+        priority: priority.to_string(),
+        created: timestamp.to_string(),
+        last_updated: timestamp.to_string(),
+        description: None,
+        commit: None,
+        user_input: None,
+        paused: false,
+        pid: None,
+        blocked_by: Vec::new(),
+        mode: None,
+        cli_override: None,
+        archived: false,
+        started_at: None,
+        archived_at: None,
+        deleted_at: None,
+        target_repos: Vec::new(),
+        worktree_name: None,
+        worktree_path: None,
+        worktree_key: None,
+        branch: None,
+        rebase_on_complete: None,
+        merge_on_complete: None,
+        merged_at: None,
+    }
+}
+
 #[test]
 fn test_t109_web_start_rejects_prerequisite_with_non_passing_review() {
     let temp_dir = tempfile::tempdir().unwrap();
@@ -7,7 +45,6 @@ fn test_t109_web_start_rejects_prerequisite_with_non_passing_review() {
     let index_path = active_dir.join("index.json");
     std::fs::write(&index_path, "[]").unwrap();
 
-    // 1. Create T1 (prerequisite) and T2 (dependent on T1)
     let req_create_t1 = HttpRequest {
         method: HttpMethod::Post,
         path: "/api/tasks".into(),
@@ -39,7 +76,6 @@ fn test_t109_web_start_rejects_prerequisite_with_non_passing_review() {
         HttpStatus::Created
     );
 
-    // 2. Set T1 status.log to review complete, but verdict fail
     let t1_dir = active_dir.join("T1-prerequisite-task");
     std::fs::write(
         t1_dir.join("status.log"),
@@ -69,7 +105,6 @@ fn test_t109_web_start_rejects_prerequisite_with_non_passing_review() {
         body_str
     );
 
-    // Verify zero slots created, zero execution runs started
     let slots_dir = crate::slot::SlotManager::slots_dir(active_dir);
     let active_slots = crate::slot::SlotManager::list_active_slots(&slots_dir);
     assert!(
@@ -82,14 +117,12 @@ fn test_t109_web_start_rejects_prerequisite_with_non_passing_review() {
         "No execution runs should be recorded"
     );
 
-    // 3. Now update T1 status.log to review complete with verdict pass
     std::fs::write(
         t1_dir.join("status.log"),
         "review:\n  status: complete\n  verdict: pass\ncommit:\n  status: pending\n",
     )
     .unwrap();
 
-    // T2 is now eligible!
     let tasks = crate::queue::TaskQueue::load_index(&active_dir.join("index.json")).unwrap();
     assert!(HttpServer::is_task_eligible("T2", active_dir, Some(&db), &tasks).is_ok());
 }
@@ -128,16 +161,14 @@ fn test_t111_web_creation_allocation_exhaustion() {
         body_str
     );
 
-    // Index remains intact and unmodified
     let final_bytes = std::fs::read(&index_path).unwrap();
     assert_eq!(initial_bytes, final_bytes);
 
-    // No workspace scaffolding created
     let entries: Vec<_> = std::fs::read_dir(active_dir)
         .unwrap()
         .filter_map(|e| e.ok())
         .collect();
-    assert_eq!(entries.len(), 1); // only index.json
+    assert_eq!(entries.len(), 1);
 }
 
 #[test]
@@ -149,7 +180,6 @@ fn test_t113_web_creation_rejects_dependency_cycle() {
     let index_path = active_dir.join("index.json");
     std::fs::write(&index_path, "[]").unwrap();
 
-    // 1. Create T1 with forward reference to T2 -> Created
     let req_t1 = HttpRequest {
         method: HttpMethod::Post,
         path: "/api/tasks".into(),
@@ -165,7 +195,6 @@ fn test_t113_web_creation_rejects_dependency_cycle() {
     assert_eq!(resp_t1.status, HttpStatus::Created);
     let index_snapshot = std::fs::read(&index_path).unwrap();
 
-    // 2. Create T2 with prerequisite T1 -> BadRequest with cycle diagnostic
     let req_t2 = HttpRequest {
         method: HttpMethod::Post,
         path: "/api/tasks".into(),
@@ -186,9 +215,7 @@ fn test_t113_web_creation_rejects_dependency_cycle() {
         body_str
     );
 
-    // Index remains unchanged
     assert_eq!(std::fs::read(&index_path).unwrap(), index_snapshot);
-    // T2 directory must not exist
     assert!(!active_dir.join("T2-second").exists());
 }
 
@@ -201,7 +228,6 @@ fn test_t115_preserve_task_identities_after_web_deletion() {
     let index_path = active_dir.join("index.json");
     std::fs::write(&index_path, "[]").unwrap();
 
-    // 1. Create T1 ("original") via POST /api/tasks
     let req_create1 = HttpRequest {
         method: HttpMethod::Post,
         path: "/api/tasks".into(),
@@ -218,10 +244,8 @@ fn test_t115_preserve_task_identities_after_web_deletion() {
     let created1: crate::model::TaskEntry = serde_json::from_slice(&resp_create1.body).unwrap();
     assert_eq!(created1.code.as_str(), "T1");
 
-    // Verify T1 directory created
     assert!(active_dir.join("T1-original").exists());
 
-    // 2. Delete T1 via POST /api/tasks/T1/delete
     let req_del = HttpRequest {
         method: HttpMethod::Post,
         path: "/api/tasks/T1/delete".into(),
@@ -232,11 +256,9 @@ fn test_t115_preserve_task_identities_after_web_deletion() {
     let resp_del = HttpServer::handle_request_with_context(&req_del, Some(&db), Some(active_dir));
     assert_eq!(resp_del.status, HttpStatus::Ok);
 
-    // Verify T1 moved to .bin/T1-original and removed from active_dir
     assert!(!active_dir.join("T1-original").exists());
     assert!(active_dir.join(".bin").join("T1-original").exists());
 
-    // 3. Create replacement task ("replacement") via POST /api/tasks
     let req_create2 = HttpRequest {
         method: HttpMethod::Post,
         path: "/api/tasks".into(),
@@ -257,11 +279,9 @@ fn test_t115_preserve_task_identities_after_web_deletion() {
         "Replacement must allocate fresh code T2 rather than reusing T1"
     );
 
-    // Verify both .bin/T1-original and T2-replacement exist simultaneously
     assert!(active_dir.join(".bin").join("T1-original").exists());
     assert!(active_dir.join("T2-replacement").exists());
 
-    // 4. GET /api/tasks returns T2 (not empty or hidden)
     let req_get = HttpRequest {
         method: HttpMethod::Get,
         path: "/api/tasks".into(),
@@ -277,13 +297,11 @@ fn test_t115_preserve_task_identities_after_web_deletion() {
     assert_eq!(active_tasks[0].code.as_str(), "T2");
     assert_eq!(active_tasks[0].slug, "replacement");
 
-    // 5. Query bin tasks retains T1 with original slug "original"
     let bin_tasks = db.query_bin_tasks().unwrap();
     assert_eq!(bin_tasks.len(), 1);
     assert_eq!(bin_tasks[0].code.as_str(), "T1");
     assert_eq!(bin_tasks[0].slug, "original");
 
-    // 6. Purge recycle bin and create T3
     let req_purge = HttpRequest {
         method: HttpMethod::Post,
         path: "/api/bin/empty".into(),
@@ -325,7 +343,6 @@ fn test_t116_recycle_bin_move_failure_reporting_and_recovery() {
     let index_path = active_dir.join("index.json");
     std::fs::write(&index_path, "[]").unwrap();
 
-    // 1. Create T1 ("original") via POST /api/tasks
     let req_create = HttpRequest {
         method: HttpMethod::Post,
         path: "/api/tasks".into(),
@@ -344,11 +361,9 @@ fn test_t116_recycle_bin_move_failure_reporting_and_recovery() {
     let spec_file = task_dir.join("requirement-spec.md");
     std::fs::write(&spec_file, "# T1 Original Spec\n").unwrap();
 
-    // 2. Block .bin path with a regular file
     let bin_path = active_dir.join(".bin");
     std::fs::write(&bin_path, "blocking regular file").unwrap();
 
-    // 3. Attempt POST /api/tasks/T1/delete -> must fail with error, NOT 200 OK
     let req_del = HttpRequest {
         method: HttpMethod::Post,
         path: "/api/tasks/T1/delete".into(),
@@ -359,7 +374,6 @@ fn test_t116_recycle_bin_move_failure_reporting_and_recovery() {
     let resp_del = HttpServer::handle_request_with_context(&req_del, Some(&db), Some(active_dir));
     assert_eq!(resp_del.status, HttpStatus::InternalServerError);
 
-    // Verification: task workspace, spec, index.json, and SQLite state must remain active and intact
     assert!(
         task_dir.is_dir(),
         "Workspace must remain in active_dir on failed delete"
@@ -380,7 +394,6 @@ fn test_t116_recycle_bin_move_failure_reporting_and_recovery() {
         "Task must remain active in database on failed delete"
     );
 
-    // 4. Same assertion for DELETE route
     let req_del_http = HttpRequest {
         method: HttpMethod::Delete,
         path: "/api/tasks/T1".into(),
@@ -393,11 +406,9 @@ fn test_t116_recycle_bin_move_failure_reporting_and_recovery() {
     assert_eq!(resp_del_http.status, HttpStatus::InternalServerError);
     assert!(task_dir.is_dir());
 
-    // 5. Unblock .bin: remove regular file and create valid .bin directory
     std::fs::remove_file(&bin_path).unwrap();
     std::fs::create_dir_all(&bin_path).unwrap();
 
-    // 6. Delete T1 -> now succeeds
     let resp_del_ok =
         HttpServer::handle_request_with_context(&req_del, Some(&db), Some(active_dir));
     assert_eq!(resp_del_ok.status, HttpStatus::Ok);
@@ -406,10 +417,8 @@ fn test_t116_recycle_bin_move_failure_reporting_and_recovery() {
     assert!(binned_dir.is_dir(), "Workspace moved into .bin");
     assert!(binned_dir.join("requirement-spec.md").is_file());
 
-    // 7. Create a conflicting destination file in active_dir
     std::fs::write(&task_dir, "conflicting destination file").unwrap();
 
-    // 8. Attempt restore -> must fail with Conflict (409) rather than overwriting
     let req_restore = HttpRequest {
         method: HttpMethod::Post,
         path: "/api/tasks/T1/restore".into(),
@@ -421,7 +430,6 @@ fn test_t116_recycle_bin_move_failure_reporting_and_recovery() {
         HttpServer::handle_request_with_context(&req_restore, Some(&db), Some(active_dir));
     assert_eq!(resp_restore_conflict.status, HttpStatus::Conflict);
 
-    // Verification: conflicting destination untouched, binned workspace preserved, db remains deleted
     assert_eq!(
         std::fs::read_to_string(&task_dir).unwrap(),
         "conflicting destination file"
@@ -434,13 +442,11 @@ fn test_t116_recycle_bin_move_failure_reporting_and_recovery() {
         "Task must remain in recycle bin on failed restore"
     );
 
-    // 9. Remove conflicting destination and retry restore -> succeeds completely
     std::fs::remove_file(&task_dir).unwrap();
     let resp_restore_ok =
         HttpServer::handle_request_with_context(&req_restore, Some(&db), Some(active_dir));
     assert_eq!(resp_restore_ok.status, HttpStatus::Ok);
 
-    // Verification: task workspace restored, index updated, db restored
     assert!(task_dir.is_dir());
     assert!(spec_file.is_file());
     let restored_index: Vec<crate::model::TaskEntry> =
@@ -460,7 +466,6 @@ fn test_t117_bin_empty_purges_transcripts_overrides_and_handles_db_failure() {
 
     let db = crate::db::SqliteStore::open_in_memory().unwrap();
 
-    // Create T1
     let req_create = HttpRequest {
         method: HttpMethod::Post,
         path: "/api/tasks".into(),
@@ -477,7 +482,6 @@ fn test_t117_bin_empty_purges_transcripts_overrides_and_handles_db_failure() {
         HttpServer::handle_request_with_context(&req_create, Some(&db), Some(active_dir));
     assert_eq!(resp_create.status, HttpStatus::Created);
 
-    // Record run, phase log, and CLI override
     db.record_run_start(crate::db::NewRunParams {
         run_id: "run-purge-1",
         task_code: "T1",
@@ -503,7 +507,6 @@ fn test_t117_bin_empty_purges_transcripts_overrides_and_handles_db_failure() {
 
     db.set_task_cli_override("T1", Some("claude")).unwrap();
 
-    // Delete T1 to move to bin
     let req_del = HttpRequest {
         method: HttpMethod::Delete,
         path: "/api/tasks/T1".into(),
@@ -515,7 +518,6 @@ fn test_t117_bin_empty_purges_transcripts_overrides_and_handles_db_failure() {
     assert_eq!(resp_del.status, HttpStatus::Ok);
     assert_eq!(db.query_bin_tasks().unwrap().len(), 1);
 
-    // Install failure trigger on tasks table to simulate DB failure during bin empty
     db.execute_raw_for_test(
             "CREATE TRIGGER abort_delete_on_tasks BEFORE DELETE ON tasks BEGIN SELECT RAISE(ABORT, 'db failure simulation'); END;",
         )
@@ -529,7 +531,6 @@ fn test_t117_bin_empty_purges_transcripts_overrides_and_handles_db_failure() {
         body: Vec::new(),
     };
 
-    // When DB hard delete fails, /api/bin/empty must return 500 and preserve bin contents
     let resp_empty_err =
         HttpServer::handle_request_with_context(&req_empty, Some(&db), Some(active_dir));
     assert_eq!(resp_empty_err.status, HttpStatus::InternalServerError);
@@ -545,7 +546,6 @@ fn test_t117_bin_empty_purges_transcripts_overrides_and_handles_db_failure() {
         "Workspace in .bin must survive failed DB purge"
     );
 
-    // Remove trigger and retry
     db.execute_raw_for_test("DROP TRIGGER abort_delete_on_tasks;")
         .unwrap();
 
@@ -553,7 +553,6 @@ fn test_t117_bin_empty_purges_transcripts_overrides_and_handles_db_failure() {
         HttpServer::handle_request_with_context(&req_empty, Some(&db), Some(active_dir));
     assert_eq!(resp_empty_ok.status, HttpStatus::Ok);
 
-    // Verification: bin is empty, SQLite transcripts and overrides are purged, workspace in .bin removed
     assert_eq!(db.query_bin_tasks().unwrap().len(), 0);
     assert!(db.query_phase_logs("run-purge-1").unwrap().is_empty());
     assert!(db.query_latest_phase_logs("T1").unwrap().is_empty());
@@ -570,37 +569,16 @@ fn test_t118_bin_empty_preserves_workspace_and_reports_invalid_timestamp() {
 
     let db = crate::db::SqliteStore::open_in_memory().unwrap();
 
-    let make_task = |code: &str, slug: &str| crate::model::TaskEntry {
-        code: crate::model::TaskCode::new(code).unwrap(),
-        slug: slug.to_string(),
-        title: format!("Task {code}"),
-        status: crate::model::TaskStatus::Completed,
-        priority: "MEDIUM".to_string(),
-        created: "2026-11-01T00:00:00Z".to_string(),
-        last_updated: "2026-11-01T00:00:00Z".to_string(),
-        description: None,
-        commit: None,
-        user_input: None,
-        paused: false,
-        pid: None,
-        blocked_by: Vec::new(),
-        mode: None,
-        cli_override: None,
-        archived: false,
-        started_at: None,
-        archived_at: None,
-        deleted_at: None,
-        target_repos: Vec::new(),
-        worktree_name: None,
-        worktree_path: None,
-        worktree_key: None,
-        branch: None,
-        rebase_on_complete: None,
-        merge_on_complete: None,
-        merged_at: None,
+    let make_task = |code: &str, slug: &str| {
+        dispatch_test_task(
+            code,
+            slug,
+            crate::model::TaskStatus::Completed,
+            "MEDIUM",
+            "2026-11-01T00:00:00Z",
+        )
     };
 
-    // T1 has valid UTC timestamp; T2 has invalid calendar date
     db.upsert_task(&make_task("T1", "valid-binned")).unwrap();
     db.soft_delete_task("T1", "2026-11-01T00:00:00Z").unwrap();
     let t1_bin = bin_path.join("T1-valid-binned");
@@ -626,7 +604,6 @@ fn test_t118_bin_empty_preserves_workspace_and_reports_invalid_timestamp() {
     assert_eq!(body["skipped_invalid"].as_array().unwrap().len(), 1);
     assert_eq!(body["skipped_invalid"][0]["task_code"], "T2");
 
-    // T1 workspace purged, T2 workspace and DB record preserved
     assert!(!t1_bin.exists());
     assert!(
         t2_bin.is_dir(),
@@ -646,39 +623,13 @@ fn test_t221_board_refresh_fails_atomically_before_lifecycle_and_recovers_on_ret
 
     let make_task =
         |code: &str, slug: &str, title: &str, status: crate::model::TaskStatus, updated: &str| {
-            crate::model::TaskEntry {
-                code: crate::model::TaskCode::new(code).unwrap(),
-                slug: slug.to_string(),
-                title: title.to_string(),
-                status,
-                priority: "MEDIUM".to_string(),
-                created: "2026-10-01T00:00:00Z".to_string(),
-                last_updated: updated.to_string(),
-                description: None,
-                commit: None,
-                user_input: None,
-                paused: false,
-                pid: None,
-                blocked_by: Vec::new(),
-                mode: None,
-                cli_override: None,
-                archived: false,
-                started_at: None,
-                archived_at: None,
-                deleted_at: None,
-                target_repos: Vec::new(),
-                worktree_name: None,
-                worktree_path: None,
-                worktree_key: None,
-                branch: None,
-                rebase_on_complete: None,
-                merge_on_complete: None,
-                merged_at: None,
-            }
+            let mut task =
+                dispatch_test_task(code, slug, status, "MEDIUM", "2026-10-01T00:00:00Z");
+            task.title = title.to_string();
+            task.last_updated = updated.to_string();
+            task
         };
 
-    // Seed existing T1 (archived), recent soft-deleted T4 (COALESCE check),
-    // expired soft-deleted sentinel T99 (retention purge check), and old completed T98 (auto-archive check)
     let mut t1_initial = make_task(
         "T1",
         "existing-one",
@@ -698,7 +649,6 @@ fn test_t221_board_refresh_fails_atomically_before_lifecycle_and_recovers_on_ret
         "2026-12-07T00:00:00Z",
     );
     db.upsert_task(&t4_initial).unwrap();
-    // Use a far-future timestamp so T4 is guaranteed never to expire during retention purge
     db.soft_delete_task("T4", "2099-01-01T00:00:00Z").unwrap();
 
     let t99_expired = make_task(
@@ -724,7 +674,6 @@ fn test_t221_board_refresh_fails_atomically_before_lifecycle_and_recovers_on_ret
     );
     db.upsert_task(&t98_old_completed).unwrap();
 
-    // Seed a stale execution slot file to verify cleanup does not run before sync succeeds
     let slots_dir = crate::slot::SlotManager::slots_dir(active_dir);
     std::fs::create_dir_all(&slots_dir).unwrap();
     let stale_slot_path = slots_dir.join("slot-0.json");
@@ -734,7 +683,6 @@ fn test_t221_board_refresh_fails_atomically_before_lifecycle_and_recovers_on_ret
     )
     .unwrap();
 
-    // Write index.json in deterministic order: T1 (update) -> T2 (new) -> T3 (fails) -> T4 -> T98
     let mut t1_updated = make_task(
         "T1",
         "existing-one",
@@ -771,7 +719,6 @@ fn test_t221_board_refresh_fails_atomically_before_lifecycle_and_recovers_on_ret
     )
     .unwrap();
 
-    // Install a SQLite trigger that aborts T3 insertion
     {
         let conn = rusqlite::Connection::open(&db_path).unwrap();
         conn.execute_batch(
@@ -793,7 +740,6 @@ fn test_t221_board_refresh_fails_atomically_before_lifecycle_and_recovers_on_ret
         body: Vec::new(),
     };
 
-    // 1. Failing refresh returns structured HTTP 500 and aborts before lifecycle processing
     let resp_fail =
         HttpServer::handle_request_with_context(&req_tasks, Some(&db), Some(active_dir));
     assert_eq!(resp_fail.status, HttpStatus::InternalServerError);
@@ -804,7 +750,6 @@ fn test_t221_board_refresh_fails_atomically_before_lifecycle_and_recovers_on_ret
         "structured error must identify sync operation and failing task, got: {err_msg}"
     );
 
-    // SQLite state rolled back completely
     let db_tasks_after_fail = db.query_tasks().unwrap();
     let t1_after_fail = db_tasks_after_fail
         .iter()
@@ -825,8 +770,6 @@ fn test_t221_board_refresh_fails_atomically_before_lifecycle_and_recovers_on_ret
         "T3 must not have been inserted"
     );
 
-    // Lifecycle operations did not run: expired sentinel T99 and its workspace survive,
-    // old completed T98 remains unarchived, and stale slot file was not touched
     let bin_after_fail = db.query_bin_tasks().unwrap();
     assert!(
         bin_after_fail.iter().any(|t| t.code.as_str() == "T99"),
@@ -849,7 +792,6 @@ fn test_t221_board_refresh_fails_atomically_before_lifecycle_and_recovers_on_ret
         "stale slot cleanup must not run before sync succeeds"
     );
 
-    // 2. Clear the fault and retry against the same SqliteStore
     {
         let conn = rusqlite::Connection::open(&db_path).unwrap();
         conn.execute_batch("DROP TRIGGER fail_board_t3;").unwrap();
@@ -872,7 +814,6 @@ fn test_t221_board_refresh_fails_atomically_before_lifecycle_and_recovers_on_ret
         "auto-archive should run once sync succeeds"
     );
 
-    // SQLite reflects the full snapshot and preserves original created / deleted_at metadata
     let db_tasks_after_ok = db.query_tasks().unwrap();
     let t1_db_ok = db_tasks_after_ok
         .iter()
@@ -883,7 +824,6 @@ fn test_t221_board_refresh_fails_atomically_before_lifecycle_and_recovers_on_ret
     assert!(db_tasks_after_ok.iter().any(|t| t.code.as_str() == "T2"));
     assert!(db_tasks_after_ok.iter().any(|t| t.code.as_str() == "T3"));
 
-    // T4 retained its SQLite deletion timestamp via COALESCE; T99 was purged normally
     let bin_after_ok = db.query_bin_tasks().unwrap();
     assert_eq!(bin_after_ok.len(), 1);
     assert_eq!(bin_after_ok[0].code.as_str(), "T4");
@@ -912,7 +852,6 @@ fn test_t221_board_refresh_without_sqlite_and_with_absent_index() {
         body: Vec::new(),
     };
 
-    // Absent index returns empty board both with and without SQLite
     let resp_absent_with_db =
         HttpServer::handle_request_with_context(&req_tasks, Some(&db), Some(active_dir));
     assert_eq!(resp_absent_with_db.status, HttpStatus::Ok);
@@ -927,36 +866,14 @@ fn test_t221_board_refresh_without_sqlite_and_with_absent_index() {
         serde_json::from_slice(&resp_absent_no_db.body).unwrap();
     assert!(empty_no_db.is_empty());
 
-    // Populated index still renders cleanly when SQLite is unconfigured
-    let t1 = crate::model::TaskEntry {
-        code: crate::model::TaskCode::new("T1").unwrap(),
-        slug: "index-only".to_string(),
-        title: "Index Only Task".to_string(),
-        status: crate::model::TaskStatus::TaskStarted,
-        priority: "HIGH".to_string(),
-        created: "2026-12-08T00:00:00Z".to_string(),
-        last_updated: "2026-12-08T00:00:00Z".to_string(),
-        description: None,
-        commit: None,
-        user_input: None,
-        paused: false,
-        pid: None,
-        blocked_by: Vec::new(),
-        mode: None,
-        cli_override: None,
-        archived: false,
-        started_at: None,
-        archived_at: None,
-        deleted_at: None,
-        target_repos: Vec::new(),
-        worktree_name: None,
-        worktree_path: None,
-        worktree_key: None,
-        branch: None,
-        rebase_on_complete: None,
-        merge_on_complete: None,
-        merged_at: None,
-    };
+    let mut t1 = dispatch_test_task(
+        "T1",
+        "index-only",
+        crate::model::TaskStatus::TaskStarted,
+        "HIGH",
+        "2026-12-08T00:00:00Z",
+    );
+    t1.title = "Index Only Task".to_string();
     crate::queue::TaskQueue::save_index(&active_dir.join("index.json"), &[t1]).unwrap();
 
     let resp_no_db = HttpServer::handle_request_with_context(&req_tasks, None, Some(active_dir));
@@ -972,37 +889,18 @@ fn test_t222_prepare_workspace_handles_collisions_repairs_and_preserves_bytes() 
     let dir = tempfile::tempdir().unwrap();
     let active_dir = dir.path();
 
-    let make_task = |code: &str, slug: &str| crate::model::TaskEntry {
-        code: crate::model::TaskCode::new(code).unwrap(),
-        slug: slug.to_string(),
-        title: format!("Task {code}"),
-        status: crate::model::TaskStatus::TaskStarted,
-        priority: "MEDIUM".to_string(),
-        created: "2026-12-08T00:00:00Z".to_string(),
-        last_updated: "2026-12-08T00:00:00Z".to_string(),
-        description: Some("Workspace preparation test".to_string()),
-        commit: None,
-        user_input: None,
-        paused: false,
-        pid: None,
-        blocked_by: Vec::new(),
-        mode: None,
-        cli_override: None,
-        archived: false,
-        started_at: None,
-        archived_at: None,
-        deleted_at: None,
-        target_repos: Vec::new(),
-        worktree_name: None,
-        worktree_path: None,
-        worktree_key: None,
-        branch: None,
-        rebase_on_complete: None,
-        merge_on_complete: None,
-        merged_at: None,
+    let make_task = |code: &str, slug: &str| {
+        let mut task = dispatch_test_task(
+            code,
+            slug,
+            crate::model::TaskStatus::TaskStarted,
+            "MEDIUM",
+            "2026-12-08T00:00:00Z",
+        );
+        task.description = Some("Workspace preparation test".to_string());
+        task
     };
 
-    // 1. Regular-file collision at canonical path fails and preserves original bytes
     let t1 = make_task("T1", "collision");
     let t1_file = active_dir.join("T1-collision");
     std::fs::write(&t1_file, b"keep-me-intact").unwrap();
@@ -1013,7 +911,6 @@ fn test_t222_prepare_workspace_handles_collisions_repairs_and_preserves_bytes() 
     );
     assert_eq!(std::fs::read(&t1_file).unwrap(), b"keep-me-intact");
 
-    // 2. Symlink at canonical workspace path is rejected (even when pointing at a real directory)
     #[cfg(unix)]
     {
         let target_dir = active_dir.join("external-target");
@@ -1028,7 +925,6 @@ fn test_t222_prepare_workspace_handles_collisions_repairs_and_preserves_bytes() 
         );
     }
 
-    // 3. Ambiguous existing real directories matching the same task code are rejected
     std::fs::create_dir_all(active_dir.join("T3-alpha")).unwrap();
     std::fs::create_dir_all(active_dir.join("T3-beta")).unwrap();
     let t3 = make_task("T3", "alpha");
@@ -1038,7 +934,6 @@ fn test_t222_prepare_workspace_handles_collisions_repairs_and_preserves_bytes() 
         "unexpected ambiguous error: {err}"
     );
 
-    // 4. Legacy invalid slug with path separator or control character is rejected
     let t4_slash = make_task("T4", "nested/escape");
     let err = prepare_task_workspace(active_dir, &t4_slash).unwrap_err();
     assert!(
@@ -1048,8 +943,6 @@ fn test_t222_prepare_workspace_handles_collisions_repairs_and_preserves_bytes() 
     let t4_ctrl = make_task("T4", "bad\nslug");
     assert!(prepare_task_workspace(active_dir, &t4_ctrl).is_err());
 
-    // 5. Partial creation failure retains published requirement-spec.md, cleans staging files,
-    //    and succeeds cleanly on retry after the conflicting status.log directory is removed
     let t5 = make_task("T5", "partial-retry");
     let t5_dir = active_dir.join("T5-partial-retry");
     std::fs::create_dir_all(t5_dir.join("status.log")).unwrap();
@@ -1060,7 +953,6 @@ fn test_t222_prepare_workspace_handles_collisions_repairs_and_preserves_bytes() 
     );
     let t5_spec_bytes = std::fs::read(t5_dir.join("requirement-spec.md")).unwrap();
     assert!(!t5_spec_bytes.is_empty());
-    // No leftover staging files
     for entry in std::fs::read_dir(&t5_dir).unwrap().flatten() {
         let name = entry.file_name().to_string_lossy().to_string();
         assert!(
@@ -1078,7 +970,6 @@ fn test_t222_prepare_workspace_handles_collisions_repairs_and_preserves_bytes() 
     );
     assert!(t5_dir.join("status.log").is_file());
 
-    // 6. Symlink or non-UTF-8 scaffold file is rejected
     let t6 = make_task("T6", "bad-scaffold");
     let t6_dir = active_dir.join("T6-bad-scaffold");
     std::fs::create_dir_all(&t6_dir).unwrap();
@@ -1101,7 +992,6 @@ fn test_t222_prepare_workspace_handles_collisions_repairs_and_preserves_bytes() 
         );
     }
 
-    // 7. Existing sole code-named directory preserves custom bytes and repairs missing status.log
     let t7 = make_task("T7", "ignored-slug");
     let t7_dir = active_dir.join("T7");
     std::fs::create_dir_all(&t7_dir).unwrap();
@@ -1125,7 +1015,6 @@ fn test_t222_prepare_workspace_handles_collisions_repairs_and_preserves_bytes() 
         "pending"
     );
 
-    // 8. Fresh preparation for an indexed task without a workspace
     let t8 = make_task("T8", "fresh-task");
     let prepared_t8 = prepare_task_workspace(active_dir, &t8).unwrap();
     assert_eq!(prepared_t8, active_dir.join("T8-fresh-task"));
@@ -1149,34 +1038,16 @@ fn test_t222_direct_start_blocks_launch_on_workspace_errors_and_succeeds_after_r
     let repo_root = dir.path();
     let db = crate::db::SqliteStore::open_in_memory().unwrap();
 
-    let make_task = |code: &str, slug: &str| crate::model::TaskEntry {
-        code: crate::model::TaskCode::new(code).unwrap(),
-        slug: slug.to_string(),
-        title: format!("Task {code}"),
-        status: crate::model::TaskStatus::TaskStarted,
-        priority: "HIGH".to_string(),
-        created: "2026-12-08T00:00:00Z".to_string(),
-        last_updated: "2026-12-08T00:00:00Z".to_string(),
-        description: Some("Direct start test".to_string()),
-        commit: None,
-        user_input: None,
-        paused: false,
-        pid: None,
-        blocked_by: Vec::new(),
-        mode: None,
-        cli_override: None,
-        archived: false,
-        started_at: None,
-        archived_at: None,
-        deleted_at: None,
-        target_repos: Vec::new(),
-        worktree_name: None,
-        worktree_path: None,
-        worktree_key: None,
-        branch: None,
-        rebase_on_complete: None,
-        merge_on_complete: None,
-        merged_at: None,
+    let make_task = |code: &str, slug: &str| {
+        let mut task = dispatch_test_task(
+            code,
+            slug,
+            crate::model::TaskStatus::TaskStarted,
+            "HIGH",
+            "2026-12-08T00:00:00Z",
+        );
+        task.description = Some("Direct start test".to_string());
+        task
     };
 
     let t1 = make_task("T1", "collision");
@@ -1186,7 +1057,6 @@ fn test_t222_direct_start_blocks_launch_on_workspace_errors_and_succeeds_after_r
     let index_path = active_dir.join("index.json");
     crate::queue::TaskQueue::save_index(&index_path, &tasks).unwrap();
 
-    // Seed three distinct filesystem collisions
     let t1_file = active_dir.join("T1-collision");
     std::fs::write(&t1_file, b"regular-file-blocker").unwrap();
     std::fs::create_dir_all(active_dir.join("T2-bad-spec/requirement-spec.md")).unwrap();
@@ -1225,7 +1095,6 @@ fn test_t222_direct_start_blocks_launch_on_workspace_errors_and_succeeds_after_r
         );
     }
 
-    // Zero launch attempts and zero state mutations on failure
     assert!(
         launched.is_empty(),
         "launch double must record zero attempts"
@@ -1243,7 +1112,6 @@ fn test_t222_direct_start_blocks_launch_on_workspace_errors_and_succeeds_after_r
     }
     assert_eq!(std::fs::read(&t1_file).unwrap(), b"regular-file-blocker");
 
-    // Repair T1 and retry DirectStart -> prepares workspace and launches once
     std::fs::remove_file(&t1_file).unwrap();
     let admission = HttpServer::admit_indexed_task_with_launcher(
         &t1,
@@ -1255,7 +1123,6 @@ fn test_t222_direct_start_blocks_launch_on_workspace_errors_and_succeeds_after_r
         AdmissionSource::DirectStart,
         |_| true,
         |params, _, _| {
-            // Verify worker resolver sees the prepared directory and valid inputs at spawn time
             let resolved = crate::flow::FlowEngine::find_task_dir(params.active_dir, params.code)
                 .expect("worker must resolve prepared directory");
             assert!(resolved.join("requirement-spec.md").is_file());
@@ -1297,34 +1164,16 @@ fn test_t222_queued_dispatch_preserves_failed_head_allows_next_task_and_retries_
     let repo_root = dir.path();
     let db = crate::db::SqliteStore::open_in_memory().unwrap();
 
-    let make_task = |code: &str, slug: &str| crate::model::TaskEntry {
-        code: crate::model::TaskCode::new(code).unwrap(),
-        slug: slug.to_string(),
-        title: format!("Task {code}"),
-        status: crate::model::TaskStatus::TaskStarted,
-        priority: "HIGH".to_string(),
-        created: "2026-12-08T00:00:00Z".to_string(),
-        last_updated: "2026-12-08T00:00:00Z".to_string(),
-        description: Some("Queued dispatch test".to_string()),
-        commit: None,
-        user_input: None,
-        paused: false,
-        pid: None,
-        blocked_by: Vec::new(),
-        mode: None,
-        cli_override: None,
-        archived: false,
-        started_at: None,
-        archived_at: None,
-        deleted_at: None,
-        target_repos: Vec::new(),
-        worktree_name: None,
-        worktree_path: None,
-        worktree_key: None,
-        branch: None,
-        rebase_on_complete: None,
-        merge_on_complete: None,
-        merged_at: None,
+    let make_task = |code: &str, slug: &str| {
+        let mut task = dispatch_test_task(
+            code,
+            slug,
+            crate::model::TaskStatus::TaskStarted,
+            "HIGH",
+            "2026-12-08T00:00:00Z",
+        );
+        task.description = Some("Queued dispatch test".to_string());
+        task
     };
 
     let t1 = make_task("T1", "head-collision");
@@ -1332,11 +1181,9 @@ fn test_t222_queued_dispatch_preserves_failed_head_allows_next_task_and_retries_
     let index_path = active_dir.join("index.json");
     crate::queue::TaskQueue::save_index(&index_path, &[t1, t2]).unwrap();
 
-    // Enqueue T1 ahead of T2 with parallelism = 1
     db.enqueue_task("T1").unwrap();
     db.enqueue_task("T2").unwrap();
 
-    // Induce workspace preparation failure on queue head T1
     let t1_blocker = active_dir.join("T1-head-collision");
     std::fs::write(&t1_blocker, b"blocker").unwrap();
 
@@ -1370,7 +1217,6 @@ fn test_t222_queued_dispatch_preserves_failed_head_allows_next_task_and_retries_
         )
     });
 
-    // T1 failed prep and kept its queue admission; T2 used the free capacity and launched
     assert_eq!(launched, vec!["T2"]);
     assert_eq!(
         db.queued_tasks().unwrap(),
@@ -1395,7 +1241,6 @@ fn test_t222_queued_dispatch_preserves_failed_head_allows_next_task_and_retries_
         Some(50_001)
     );
 
-    // Repair T1's workspace and dispatch again -> T1 launches on retry and drains queue
     std::fs::remove_file(&t1_blocker).unwrap();
     HttpServer::dispatch_waiting_tasks(&db, active_dir, |entry, tasks| {
         HttpServer::admit_indexed_task_with_launcher(
@@ -1451,34 +1296,16 @@ fn test_t255_sibling_queues_isolate_board_refresh_retained_runs_and_worker_db_ha
     std::fs::create_dir_all(&alpha).unwrap();
     std::fs::create_dir_all(&beta).unwrap();
 
-    let make_t1 = |slug: &str, title: &str| crate::model::TaskEntry {
-        code: crate::model::TaskCode::new("T1").unwrap(),
-        slug: slug.to_string(),
-        title: title.to_string(),
-        status: crate::model::TaskStatus::TaskStarted,
-        priority: "HIGH".to_string(),
-        created: "2026-12-08T00:00:00Z".to_string(),
-        last_updated: "2026-12-08T00:00:00Z".to_string(),
-        description: None,
-        commit: None,
-        user_input: None,
-        paused: false,
-        pid: None,
-        blocked_by: Vec::new(),
-        mode: None,
-        cli_override: None,
-        archived: false,
-        started_at: None,
-        archived_at: None,
-        deleted_at: None,
-        target_repos: Vec::new(),
-        worktree_name: None,
-        worktree_path: None,
-        worktree_key: None,
-        branch: None,
-        rebase_on_complete: None,
-        merge_on_complete: None,
-        merged_at: None,
+    let make_t1 = |slug: &str, title: &str| {
+        let mut task = dispatch_test_task(
+            "T1",
+            slug,
+            crate::model::TaskStatus::TaskStarted,
+            "HIGH",
+            "2026-12-08T00:00:00Z",
+        );
+        task.title = title.to_string();
+        task
     };
 
     crate::queue::TaskQueue::save_index(
@@ -1522,7 +1349,6 @@ fn test_t255_sibling_queues_isolate_board_refresh_retained_runs_and_worker_db_ha
         })
         .unwrap();
 
-    // Refresh both boards and inspect /api/runs?task=T1
     let req_tasks = HttpRequest {
         method: HttpMethod::Get,
         path: "/api/tasks".into(),
@@ -1574,7 +1400,6 @@ fn test_t255_sibling_queues_isolate_board_refresh_retained_runs_and_worker_db_ha
         .collect();
     assert_eq!(beta_run_ids, vec!["run-beta-only"]);
 
-    // Worker database hand-off forwards each queue's own SQLite path
     let cmd_alpha = HttpServer::build_worker_command(WorkerCommandParams {
         exe: Path::new("dusky"),
         repo_root: parent,
@@ -1625,7 +1450,6 @@ fn test_t255_sibling_queues_isolate_board_refresh_retained_runs_and_worker_db_ha
         beta.join("dusky.db")
     );
 
-    // Reopening both queues retains their independent associations
     drop(db_alpha);
     drop(db_beta);
     assert_eq!(
@@ -1706,34 +1530,12 @@ fn test_t279_dispatch_reaps_stale_dead_slot_and_drains_queue() {
     let active_dir = dir.path();
     let db = crate::db::SqliteStore::open_in_memory().unwrap();
     let now = "2026-12-16T12:00:00Z";
-    let make_task = |code: &str, slug: &str| crate::model::TaskEntry {
-        code: crate::model::TaskCode::new(code).unwrap(),
-        slug: slug.to_string(),
-        title: slug.to_string(),
-        status: crate::model::TaskStatus::Backlog,
-        priority: "HIGH".to_string(),
-        created: now.to_string(),
-        last_updated: now.to_string(),
-        description: Some("T279 stale slot drain".to_string()),
-        commit: None,
-        user_input: None,
-        paused: false,
-        pid: None,
-        blocked_by: Vec::new(),
-        mode: None,
-        cli_override: None,
-        archived: false,
-        started_at: None,
-        archived_at: None,
-        deleted_at: None,
-        target_repos: Vec::new(),
-        worktree_name: None,
-        worktree_path: None,
-        worktree_key: None,
-        branch: None,
-        rebase_on_complete: None,
-        merge_on_complete: None,
-        merged_at: None,
+    let make_task = |code: &str, slug: &str| {
+        let mut task =
+            dispatch_test_task(code, slug, crate::model::TaskStatus::Backlog, "HIGH", now);
+        task.title = slug.to_string();
+        task.description = Some("T279 stale slot drain".to_string());
+        task
     };
     let index_path = active_dir.join("index.json");
     crate::queue::TaskQueue::save_index(
@@ -1744,7 +1546,6 @@ fn test_t279_dispatch_reaps_stale_dead_slot_and_drains_queue() {
     db.enqueue_task("T1").unwrap();
     db.enqueue_task("T2").unwrap();
 
-    // Plant a stale slot lock owned by a definitively dead PID.
     let slots_dir = crate::slot::SlotManager::slots_dir(active_dir);
     std::fs::create_dir_all(&slots_dir).unwrap();
     let stale = crate::slot::ExecutionSlotInfo {
@@ -1801,35 +1602,14 @@ fn test_t279_in_flight_unparseable_slot_prevents_doomed_spawns() {
     let active_dir = dir.path();
     let db = crate::db::SqliteStore::open_in_memory().unwrap();
     let now = "2026-12-16T12:00:00Z";
-    let t1 = crate::model::TaskEntry {
-        code: crate::model::TaskCode::new("T1").unwrap(),
-        slug: "waiting".to_string(),
-        title: "Waiting".to_string(),
-        status: crate::model::TaskStatus::Backlog,
-        priority: "HIGH".to_string(),
-        created: now.to_string(),
-        last_updated: now.to_string(),
-        description: None,
-        commit: None,
-        user_input: None,
-        paused: false,
-        pid: None,
-        blocked_by: Vec::new(),
-        mode: None,
-        cli_override: None,
-        archived: false,
-        started_at: None,
-        archived_at: None,
-        deleted_at: None,
-        target_repos: Vec::new(),
-        worktree_name: None,
-        worktree_path: None,
-        worktree_key: None,
-        branch: None,
-        rebase_on_complete: None,
-        merge_on_complete: None,
-        merged_at: None,
-    };
+    let mut t1 = dispatch_test_task(
+        "T1",
+        "waiting",
+        crate::model::TaskStatus::Backlog,
+        "HIGH",
+        now,
+    );
+    t1.title = "Waiting".to_string();
     crate::queue::TaskQueue::save_index(&active_dir.join("index.json"), &[t1]).unwrap();
     db.enqueue_task("T1").unwrap();
 
@@ -1864,36 +1644,12 @@ fn test_t279_dispatch_dequeues_completed_and_archived_tasks_without_relaunch() {
     let active_dir = dir.path();
     let db = crate::db::SqliteStore::open_in_memory().unwrap();
     let now = "2026-12-16T12:00:00Z";
-    let make_task =
-        |code: &str, status: crate::model::TaskStatus, archived: bool| crate::model::TaskEntry {
-            code: crate::model::TaskCode::new(code).unwrap(),
-            slug: format!("task-{code}"),
-            title: format!("Task {code}"),
-            status,
-            priority: "HIGH".to_string(),
-            created: now.to_string(),
-            last_updated: now.to_string(),
-            description: None,
-            commit: None,
-            user_input: None,
-            paused: false,
-            pid: None,
-            blocked_by: Vec::new(),
-            mode: None,
-            cli_override: None,
-            archived,
-            started_at: None,
-            archived_at: archived.then(|| now.to_string()),
-            deleted_at: None,
-            target_repos: Vec::new(),
-            worktree_name: None,
-            worktree_path: None,
-            worktree_key: None,
-            branch: None,
-            rebase_on_complete: None,
-            merge_on_complete: None,
-            merged_at: None,
-        };
+    let make_task = |code: &str, status: crate::model::TaskStatus, archived: bool| {
+        let mut task = dispatch_test_task(code, &format!("task-{code}"), status, "HIGH", now);
+        task.archived = archived;
+        task.archived_at = archived.then(|| now.to_string());
+        task
+    };
     crate::queue::TaskQueue::save_index(
         &active_dir.join("index.json"),
         &[
@@ -1946,38 +1702,19 @@ fn test_t279_completion_and_launch_state_prevent_stale_pid_and_status_regression
     let index_path = dir.path().join("index.json");
     let now = "2026-12-16T12:00:00Z";
     let code = crate::model::TaskCode::new("T1").unwrap();
-    let entry = crate::model::TaskEntry {
-        code: code.clone(),
-        slug: "fast-task".to_string(),
-        title: "Fast task".to_string(),
-        status: crate::model::TaskStatus::TaskStarted,
-        priority: "HIGH".to_string(),
-        created: now.to_string(),
-        last_updated: now.to_string(),
-        description: None,
-        commit: None,
-        user_input: Some("REQUIRED".to_string()),
-        paused: true,
-        pid: Some(42_424),
-        blocked_by: Vec::new(),
-        mode: None,
-        cli_override: None,
-        archived: false,
-        started_at: None,
-        archived_at: None,
-        deleted_at: None,
-        target_repos: Vec::new(),
-        worktree_name: None,
-        worktree_path: None,
-        worktree_key: None,
-        branch: None,
-        rebase_on_complete: None,
-        merge_on_complete: None,
-        merged_at: None,
-    };
+    let mut entry = dispatch_test_task(
+        "T1",
+        "fast-task",
+        crate::model::TaskStatus::TaskStarted,
+        "HIGH",
+        now,
+    );
+    entry.title = "Fast task".to_string();
+    entry.user_input = Some("REQUIRED".to_string());
+    entry.paused = true;
+    entry.pid = Some(42_424);
     crate::queue::TaskQueue::save_index(&index_path, &[entry]).unwrap();
 
-    // Completing the task must clear pid, paused, and user_input.
     assert!(crate::queue::TaskQueue::complete_task(
         &index_path,
         &code,
@@ -1995,7 +1732,6 @@ fn test_t279_completion_and_launch_state_prevent_stale_pid_and_status_regression
     assert!(!after_complete[0].paused);
     assert_eq!(after_complete[0].user_input, None);
 
-    // Late post-spawn launch recording must never regress TASK_COMPLETED back to TASK_STARTED.
     crate::queue::TaskQueue::record_task_launched(
         &index_path,
         &code,
@@ -2024,7 +1760,6 @@ fn test_t281_started_at_unset_before_slot_and_recorded_once_on_slot_assignment()
         body,
     };
 
-    // 1. Creating tasks leaves started_at unset.
     for slug in ["slot-target", "queued-only"] {
         let create = request(
             HttpMethod::Post,
@@ -2042,7 +1777,6 @@ fn test_t281_started_at_unset_before_slot_and_recorded_once_on_slot_assignment()
     assert_eq!(after_create[0].started_at, None);
     assert_eq!(after_create[1].started_at, None);
 
-    // 2. Transitioning status metadata to TASK_STARTED without assigning a slot leaves started_at unset.
     let t1_code = crate::model::TaskCode::new("T1").unwrap();
     crate::queue::TaskQueue::update_task_execution_state(
         &index_path,
@@ -2062,7 +1796,6 @@ fn test_t281_started_at_unset_before_slot_and_recorded_once_on_slot_assignment()
         "metadata transition to TASK_STARTED without a slot must not set started_at"
     );
 
-    // 3. Pressing Start on T2 while slot 0 is occupied queues T2 and immediately records started_at.
     let slots_dir = crate::slot::SlotManager::slots_dir(active_dir);
     crate::slot::SlotManager::acquire_slot(&slots_dir, 1, "T99", std::process::id(), None).unwrap();
     let tasks_snap = crate::queue::TaskQueue::load_index(&index_path).unwrap();
@@ -2092,7 +1825,6 @@ fn test_t281_started_at_unset_before_slot_and_recorded_once_on_slot_assignment()
         "pressing Start on T2 must record started_at immediately even when queued"
     );
 
-    // 4. Assigning a slot to T1 records started_at in both index.json and SQLite.
     crate::slot::SlotManager::release_slot_for_task(&slots_dir, "T99");
     let first_slot_ts = "2026-12-16T10:15:30Z";
     let t1_entry = tasks_snap.iter().find(|t| t.code.as_str() == "T1").unwrap();
@@ -2134,7 +1866,6 @@ fn test_t281_started_at_unset_before_slot_and_recorded_once_on_slot_assignment()
         "slot assignment must record started_at in SQLite"
     );
 
-    // 5. Re-assigning a slot on retry/restart preserves the original initial started_at.
     let second_slot_ts = "2026-12-16T11:45:00Z";
     let _ = HttpServer::admit_indexed_task_with_launcher(
         &after_first_slot[0],
@@ -2161,7 +1892,6 @@ fn test_t281_started_at_unset_before_slot_and_recorded_once_on_slot_assignment()
         "re-assigning a slot must preserve the initial started_at timestamp"
     );
 
-    // 6. GET /api/tasks restores durable started_at from SQLite if index.json omits it.
     crate::queue::TaskQueue::update_index(&index_path, |tasks| {
         tasks[0].started_at = None;
         Ok(())
@@ -2505,7 +2235,6 @@ fn test_t286_chat_history_pending_question_and_wwsd_promotion_api() {
     })
     .unwrap();
 
-    // 1. GET /api/tasks includes pending_question
     let req_tasks = HttpRequest {
         method: HttpMethod::Get,
         path: "/api/tasks".into(),
@@ -2522,7 +2251,6 @@ fn test_t286_chat_history_pending_question_and_wwsd_promotion_api() {
         Some("Should API errors return structured JSON?")
     );
 
-    // 2. GET /api/tasks/T1/chat-history lists steering commentary followed by pending question
     let req_history = HttpRequest {
         method: HttpMethod::Get,
         path: "/api/tasks/T1/chat-history".into(),
@@ -2541,7 +2269,6 @@ fn test_t286_chat_history_pending_question_and_wwsd_promotion_api() {
     assert_eq!(hist[1].status, "pending");
     assert_eq!(hist[1].message, "Should API errors return structured JSON?");
 
-    // 3. POST /api/tasks/T1/input records answer; WWSD uses synthesised preview + promote
     let req_answer = HttpRequest {
         method: HttpMethod::Post,
         path: "/api/tasks/T1/input".into(),
@@ -2598,7 +2325,6 @@ fn test_t286_chat_history_pending_question_and_wwsd_promotion_api() {
     assert_eq!(resp_promote_answer.status, HttpStatus::Ok);
     assert!(wwsd_path.is_file());
 
-    // 4. POST /api/wwsd/promote promotes steering commentary entry & GET /api/wwsd returns both
     let req_promote = HttpRequest {
         method: HttpMethod::Post,
         path: "/api/wwsd/promote".into(),
@@ -2633,7 +2359,6 @@ fn test_t286_chat_history_pending_question_and_wwsd_promotion_api() {
     assert!(wwsd_doc.exists);
     assert_eq!(wwsd_doc.entries.len(), 2);
 
-    // 5. Chat history now reflects promoted_to_wwsd: true on both rows and drops answered pending row
     let resp_hist_after =
         HttpServer::handle_request_with_context(&req_history, Some(&db), Some(active_dir));
     assert_eq!(resp_hist_after.status, HttpStatus::Ok);
@@ -2854,7 +2579,6 @@ fn test_wave1_failed_research_reconciles_and_get_api_provenance_enforced() {
         )
         .unwrap();
 
-    // 1. H3: GET /api/tasks reconciles failed `research` stage to Failed
     let req_tasks = HttpRequest {
         method: HttpMethod::Get,
         path: "/api/tasks".to_string(),
@@ -2867,7 +2591,6 @@ fn test_wave1_failed_research_reconciles_and_get_api_provenance_enforced() {
     let tasks: Vec<crate::model::TaskEntry> = serde_json::from_slice(&resp.body).unwrap();
     assert_eq!(tasks[0].status, crate::model::TaskStatus::Failed);
 
-    // 2. H6: Unprotected GET /api/tasks/T1/commentary without provenance headers is rejected
     let req_unprotected = HttpRequest {
         method: HttpMethod::Get,
         path: "/api/tasks/T1/commentary".to_string(),
@@ -2879,7 +2602,6 @@ fn test_wave1_failed_research_reconciles_and_get_api_provenance_enforced() {
         HttpServer::handle_request_with_context(&req_unprotected, None, Some(active_dir));
     assert_eq!(resp_denied.status, HttpStatus::Forbidden);
 
-    // 3. H6: SSE request with untrusted Host (and no Origin) is rejected against DNS rebinding
     let policy = MutationPolicy::for_default_listener();
     let req_sse_rebind = HttpRequest {
         method: HttpMethod::Get,
@@ -2893,7 +2615,6 @@ fn test_wave1_failed_research_reconciles_and_get_api_provenance_enforced() {
         .check_stream_request(&req_sse_rebind, remote)
         .is_err());
 
-    // 4. H5: Served HTML escapes log.phase and avoids inline onclick JS interpolation in inspector/bin
     let resp_html = HttpServer::handle_request(&HttpRequest {
         method: HttpMethod::Get,
         path: "/".to_string(),

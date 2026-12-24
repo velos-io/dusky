@@ -4,7 +4,6 @@ use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 use thiserror::Error;
 
-/// Structured validation failure returned when parsing an ISO-8601 timestamp strictly.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum TimestampParseError {
     #[error("invalid ISO-8601 timestamp format: {0}")]
@@ -40,13 +39,11 @@ fn parse_ascii_digits(bytes: &[u8]) -> Option<u32> {
     Some(acc)
 }
 
-/// Decoupled sink for emitting output lines without direct reliance on println/eprintln.
 pub trait OutputSink: Send + Sync {
     fn write_line(&self, line: &str);
     fn write_err(&self, line: &str);
 }
 
-/// Decoupled Git repository inspector for commit evidence and workspace tree verification.
 pub trait GitProvider: Send + Sync {
     fn current_short_head(&self, repo_root: &Path) -> Result<Option<String>>;
     fn commit_exists(&self, repo_root: &Path, commit_hash: &str) -> bool;
@@ -73,7 +70,6 @@ pub trait GitProvider: Send + Sync {
     }
 }
 
-/// Minimal FIPS 180-4 SHA-256 hasher with zero external crate dependencies.
 struct Sha256Hasher {
     state: [u32; 8],
     buffer: [u8; 64],
@@ -206,30 +202,18 @@ impl Sha256Hasher {
     }
 }
 
-/// Computes a deterministic SHA-256 fingerprint of a Git workspace covering `HEAD`,
-/// staged changes, unstaged changes, and untracked files, excluding any paths under
-/// `exclude_dirs` (typically `active_dir` so flow bookkeeping such as `status.log`,
-/// `index.json`, `review-report.md`, and `dusky.db*` does not spuriously invalidate
-/// verification evidence).
-pub fn compute_git_workspace_tree_fingerprint(
-    repo_root: &Path,
-    exclude_dirs: &[&Path],
-) -> Result<Option<String>> {
-    use std::io::Read;
-
-    let inside = crate::bounded_cmd::run_git_bounded(
+fn is_git_worktree(repo_root: &Path) -> bool {
+    let Ok(inside_out) = crate::bounded_cmd::run_git_bounded(
         repo_root,
         ["rev-parse", "--is-inside-work-tree"],
         crate::bounded_cmd::DEFAULT_GIT_READ_TIMEOUT,
-    );
-    let Ok(inside_out) = inside else {
-        return Ok(None);
+    ) else {
+        return false;
     };
-    if !inside_out.status.success() || String::from_utf8_lossy(&inside_out.stdout).trim() != "true"
-    {
-        return Ok(None);
-    }
+    inside_out.status.success() && String::from_utf8_lossy(&inside_out.stdout).trim() == "true"
+}
 
+fn build_exclude_pathspecs(repo_root: &Path, exclude_dirs: &[&Path]) -> Vec<String> {
     let canon_root = std::fs::canonicalize(repo_root).unwrap_or_else(|_| repo_root.to_path_buf());
     let mut pathspecs: Vec<String> = vec![".".to_string()];
     let mut seen_excludes = std::collections::BTreeSet::new();
@@ -240,13 +224,12 @@ pub fn compute_git_workspace_tree_fingerprint(
             let trimmed = rel_str.trim_matches('/');
             if !trimmed.is_empty() && seen_excludes.insert(trimmed.to_string()) {
                 pathspecs.push(format!(":(exclude){trimmed}"));
-                // Also exclude parent agent-work/dusky.db* files when active_dir is `<parent>/log`.
                 if let Some(parent) = rel.parent() {
-                    let p_str = parent.to_string_lossy().replace('\\', "/");
-                    let p_trim = p_str.trim_matches('/');
-                    if !p_trim.is_empty() {
+                    let parent_str = parent.to_string_lossy().replace('\\', "/");
+                    let parent_trimmed = parent_str.trim_matches('/');
+                    if !parent_trimmed.is_empty() {
                         for suffix in ["dusky.db", "dusky.db-wal", "dusky.db-shm"] {
-                            let db_rel = format!("{p_trim}/{suffix}");
+                            let db_rel = format!("{parent_trimmed}/{suffix}");
                             if seen_excludes.insert(db_rel.clone()) {
                                 pathspecs.push(format!(":(exclude){db_rel}"));
                             }
@@ -256,10 +239,10 @@ pub fn compute_git_workspace_tree_fingerprint(
             }
         }
     }
+    pathspecs
+}
 
-    let mut hasher = Sha256Hasher::new();
-
-    // 1. HEAD commit hash (or UNBORN if repo has no commits yet)
+fn hash_git_head(repo_root: &Path, hasher: &mut Sha256Hasher) -> Result<()> {
     hasher.update(b"HEAD\0");
     let head_out = crate::bounded_cmd::run_git_bounded(
         repo_root,
@@ -272,38 +255,40 @@ pub fn compute_git_workspace_tree_fingerprint(
         hasher.update(b"UNBORN");
     }
     hasher.update(b"\0");
+    Ok(())
+}
 
-    // 2. Staged diff
-    hasher.update(b"STAGED\0");
-    let staged_out = crate::bounded_cmd::run_git_bounded(
+fn hash_git_diff(
+    repo_root: &Path,
+    label: &[u8],
+    diff_args: &[&str],
+    pathspecs: &[String],
+    hasher: &mut Sha256Hasher,
+) -> Result<bool> {
+    hasher.update(label);
+    let out = crate::bounded_cmd::run_git_bounded(
         repo_root,
-        ["diff", "--cached", "--binary", "--"]
-            .into_iter()
+        diff_args
+            .iter()
+            .copied()
             .chain(pathspecs.iter().map(String::as_str)),
         crate::bounded_cmd::DEFAULT_GIT_READ_TIMEOUT,
     )?;
-    if !staged_out.status.success() {
-        return Ok(None);
+    if !out.status.success() {
+        return Ok(false);
     }
-    hasher.update(&staged_out.stdout);
+    hasher.update(&out.stdout);
     hasher.update(b"\0");
+    Ok(true)
+}
 
-    // 3. Unstaged diff
-    hasher.update(b"UNSTAGED\0");
-    let unstaged_out = crate::bounded_cmd::run_git_bounded(
-        repo_root,
-        ["diff", "--binary", "--"]
-            .into_iter()
-            .chain(pathspecs.iter().map(String::as_str)),
-        crate::bounded_cmd::DEFAULT_GIT_READ_TIMEOUT,
-    )?;
-    if !unstaged_out.status.success() {
-        return Ok(None);
-    }
-    hasher.update(&unstaged_out.stdout);
-    hasher.update(b"\0");
+fn hash_untracked_files(
+    repo_root: &Path,
+    pathspecs: &[String],
+    hasher: &mut Sha256Hasher,
+) -> Result<bool> {
+    use std::io::Read;
 
-    // 4. Untracked non-ignored files (sorted deterministically)
     hasher.update(b"UNTRACKED\0");
     let ls_out = crate::bounded_cmd::run_git_bounded(
         repo_root,
@@ -313,7 +298,7 @@ pub fn compute_git_workspace_tree_fingerprint(
         crate::bounded_cmd::DEFAULT_GIT_READ_TIMEOUT,
     )?;
     if !ls_out.status.success() {
-        return Ok(None);
+        return Ok(false);
     }
     let mut untracked: Vec<String> = ls_out
         .stdout
@@ -354,6 +339,47 @@ pub fn compute_git_workspace_tree_fingerprint(
         }
         hasher.update(b"\0");
     }
+    Ok(true)
+}
+
+/// Computes a deterministic SHA-256 fingerprint of a Git workspace covering `HEAD`,
+/// staged changes, unstaged changes, and untracked files, excluding any paths under
+/// `exclude_dirs` (typically `active_dir` so flow bookkeeping such as `status.log`,
+/// `index.json`, `review-report.md`, and `dusky.db*` does not spuriously invalidate
+/// verification evidence).
+pub fn compute_git_workspace_tree_fingerprint(
+    repo_root: &Path,
+    exclude_dirs: &[&Path],
+) -> Result<Option<String>> {
+    if !is_git_worktree(repo_root) {
+        return Ok(None);
+    }
+
+    let pathspecs = build_exclude_pathspecs(repo_root, exclude_dirs);
+    let mut hasher = Sha256Hasher::new();
+
+    hash_git_head(repo_root, &mut hasher)?;
+    if !hash_git_diff(
+        repo_root,
+        b"STAGED\0",
+        &["diff", "--cached", "--binary", "--"],
+        &pathspecs,
+        &mut hasher,
+    )? {
+        return Ok(None);
+    }
+    if !hash_git_diff(
+        repo_root,
+        b"UNSTAGED\0",
+        &["diff", "--binary", "--"],
+        &pathspecs,
+        &mut hasher,
+    )? {
+        return Ok(None);
+    }
+    if !hash_untracked_files(repo_root, &pathspecs, &mut hasher)? {
+        return Ok(None);
+    }
 
     Ok(Some(format!("sha256:{}", hasher.finalize_hex())))
 }
@@ -364,45 +390,11 @@ pub fn git_has_working_tree_changes(
     repo_root: &Path,
     exclude_dirs: &[&Path],
 ) -> Result<Option<bool>> {
-    let inside = crate::bounded_cmd::run_git_bounded(
-        repo_root,
-        ["rev-parse", "--is-inside-work-tree"],
-        crate::bounded_cmd::DEFAULT_GIT_READ_TIMEOUT,
-    );
-    let Ok(inside_out) = inside else {
-        return Ok(None);
-    };
-    if !inside_out.status.success() || String::from_utf8_lossy(&inside_out.stdout).trim() != "true"
-    {
+    if !is_git_worktree(repo_root) {
         return Ok(None);
     }
 
-    let canon_root = std::fs::canonicalize(repo_root).unwrap_or_else(|_| repo_root.to_path_buf());
-    let mut pathspecs: Vec<String> = vec![".".to_string()];
-    let mut seen_excludes = std::collections::BTreeSet::new();
-    for &ex in exclude_dirs {
-        let canon_ex = std::fs::canonicalize(ex).unwrap_or_else(|_| ex.to_path_buf());
-        if let Ok(rel) = canon_ex.strip_prefix(&canon_root) {
-            let rel_str = rel.to_string_lossy().replace('\\', "/");
-            let trimmed = rel_str.trim_matches('/');
-            if !trimmed.is_empty() && seen_excludes.insert(trimmed.to_string()) {
-                pathspecs.push(format!(":(exclude){trimmed}"));
-                if let Some(parent) = rel.parent() {
-                    let p_str = parent.to_string_lossy().replace('\\', "/");
-                    let p_trim = p_str.trim_matches('/');
-                    if !p_trim.is_empty() {
-                        for suffix in ["dusky.db", "dusky.db-wal", "dusky.db-shm"] {
-                            let db_rel = format!("{p_trim}/{suffix}");
-                            if seen_excludes.insert(db_rel.clone()) {
-                                pathspecs.push(format!(":(exclude){db_rel}"));
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
+    let pathspecs = build_exclude_pathspecs(repo_root, exclude_dirs);
     let out = crate::bounded_cmd::run_git_bounded(
         repo_root,
         ["status", "--porcelain", "--untracked-files=normal", "--"]
@@ -417,7 +409,6 @@ pub fn git_has_working_tree_changes(
     Ok(Some(dirty))
 }
 
-/// In-memory mock Git provider for hermetic flow unit tests.
 #[derive(Debug, Default, Clone)]
 pub struct MockGitProvider {
     pub short_head: Arc<Mutex<Option<String>>>,
@@ -486,14 +477,103 @@ impl GitProvider for MockGitProvider {
     }
 }
 
-/// Decoupled time source for deterministic and production timestamp generation.
 pub trait Clock: Send + Sync {
     fn now_iso8601(&self) -> String;
 }
 
-/// Production wall-clock implementation formatting UTC ISO-8601 (`YYYY-MM-DDTHH:MM:SSZ`).
 #[derive(Debug, Default, Clone, Copy)]
 pub struct SystemClock;
+
+fn civil_from_days(days: i64) -> (i64, u64, u64) {
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = (yoe as i64) + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = if month <= 2 { y + 1 } else { y };
+    (year, month, day)
+}
+
+fn days_from_civil(year: u32, month: u32, day: u32) -> i64 {
+    let y = if month <= 2 {
+        year as i64 - 1
+    } else {
+        year as i64
+    };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = (y - era * 400) as u64;
+    let m = if month > 2 { month - 3 } else { month + 9 } as u64;
+    let doy = (153 * m + 2) / 5 + (day as u64) - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + (doe as i64) - 719_468
+}
+
+fn strip_optional_fractional_seconds(
+    rest: &[u8],
+) -> std::result::Result<&[u8], TimestampParseError> {
+    if !matches!(rest.first(), Some(b'.' | b',')) {
+        return Ok(rest);
+    }
+    let frac_digits = rest[1..].iter().take_while(|b| b.is_ascii_digit()).count();
+    if frac_digits == 0 {
+        return Err(TimestampParseError::InvalidFractionalSeconds);
+    }
+    Ok(&rest[1 + frac_digits..])
+}
+
+fn parse_timezone_offset_secs(rest: &[u8]) -> std::result::Result<i64, TimestampParseError> {
+    match rest {
+        [] => Err(TimestampParseError::InvalidTimezone(
+            "timezone designator required",
+        )),
+        [b'Z'] | [b'z'] => Ok(0),
+        [sign_byte @ (b'+' | b'-'), tz @ ..] => {
+            let sign = if *sign_byte == b'-' { -1i64 } else { 1i64 };
+            let (off_h, off_m) = match tz {
+                [h0, h1, b':', m0, m1] => (
+                    parse_ascii_digits(&[*h0, *h1]).ok_or(TimestampParseError::InvalidTimezone(
+                        "non-digit offset hours",
+                    ))?,
+                    parse_ascii_digits(&[*m0, *m1]).ok_or(TimestampParseError::InvalidTimezone(
+                        "non-digit offset minutes",
+                    ))?,
+                ),
+                [h0, h1, m0, m1] => (
+                    parse_ascii_digits(&[*h0, *h1]).ok_or(TimestampParseError::InvalidTimezone(
+                        "non-digit offset hours",
+                    ))?,
+                    parse_ascii_digits(&[*m0, *m1]).ok_or(TimestampParseError::InvalidTimezone(
+                        "non-digit offset minutes",
+                    ))?,
+                ),
+                [h0, h1] => (
+                    parse_ascii_digits(&[*h0, *h1]).ok_or(TimestampParseError::InvalidTimezone(
+                        "non-digit offset hours",
+                    ))?,
+                    0,
+                ),
+                _ => {
+                    return Err(TimestampParseError::InvalidTimezone(
+                        "unsupported offset format or trailing characters",
+                    ));
+                }
+            };
+            if off_h > 23 || off_m > 59 {
+                return Err(TimestampParseError::InvalidTimezone(
+                    "offset hours or minutes out of range",
+                ));
+            }
+            Ok(sign * ((off_h as i64) * 3_600 + (off_m as i64) * 60))
+        }
+        _ => Err(TimestampParseError::InvalidTimezone(
+            "unrecognised timezone or trailing characters",
+        )),
+    }
+}
 
 impl SystemClock {
     pub fn new() -> Self {
@@ -506,22 +586,11 @@ impl SystemClock {
         let hour = rem / 3_600;
         let minute = (rem % 3_600) / 60;
         let second = rem % 60;
-
-        // Howard Hinnant's civil_from_days algorithm (UTC proleptic Gregorian)
-        let z = days + 719_468;
-        let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
-        let doe = (z - era * 146_097) as u64;
-        let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
-        let y = (yoe as i64) + era * 400;
-        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-        let mp = (5 * doy + 2) / 153;
-        let d = doy - (153 * mp + 2) / 5 + 1;
-        let m = if mp < 10 { mp + 3 } else { mp - 9 };
-        let year = if m <= 2 { y + 1 } else { y };
+        let (year, month, day) = civil_from_days(days);
 
         format!(
             "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z",
-            year, m, d, hour, minute, second
+            year, month, day, hour, minute, second
         )
     }
 
@@ -589,85 +658,13 @@ impl SystemClock {
             });
         }
 
-        let mut rest = &bytes[19..];
+        let rest = strip_optional_fractional_seconds(&bytes[19..])?;
+        let offset_secs = parse_timezone_offset_secs(rest)?;
+        let days = days_from_civil(year, month, day);
 
-        // Optional fractional seconds: '.' or ',' followed by >=1 ASCII digit
-        if matches!(rest.first(), Some(b'.' | b',')) {
-            let frac_digits = rest[1..].iter().take_while(|b| b.is_ascii_digit()).count();
-            if frac_digits == 0 {
-                return Err(TimestampParseError::InvalidFractionalSeconds);
-            }
-            rest = &rest[1 + frac_digits..];
-        }
-
-        // Mandatory timezone designator covering all remaining bytes
-        let offset_secs: i64 = match rest {
-            [] => {
-                return Err(TimestampParseError::InvalidTimezone(
-                    "timezone designator required",
-                ));
-            }
-            [b'Z'] | [b'z'] => 0,
-            [sign_byte @ (b'+' | b'-'), tz @ ..] => {
-                let sign = if *sign_byte == b'-' { -1i64 } else { 1i64 };
-                let (off_h, off_m) = match tz {
-                    [h0, h1, b':', m0, m1] => (
-                        parse_ascii_digits(&[*h0, *h1]).ok_or(
-                            TimestampParseError::InvalidTimezone("non-digit offset hours"),
-                        )?,
-                        parse_ascii_digits(&[*m0, *m1]).ok_or(
-                            TimestampParseError::InvalidTimezone("non-digit offset minutes"),
-                        )?,
-                    ),
-                    [h0, h1, m0, m1] => (
-                        parse_ascii_digits(&[*h0, *h1]).ok_or(
-                            TimestampParseError::InvalidTimezone("non-digit offset hours"),
-                        )?,
-                        parse_ascii_digits(&[*m0, *m1]).ok_or(
-                            TimestampParseError::InvalidTimezone("non-digit offset minutes"),
-                        )?,
-                    ),
-                    [h0, h1] => (
-                        parse_ascii_digits(&[*h0, *h1]).ok_or(
-                            TimestampParseError::InvalidTimezone("non-digit offset hours"),
-                        )?,
-                        0,
-                    ),
-                    _ => {
-                        return Err(TimestampParseError::InvalidTimezone(
-                            "unsupported offset format or trailing characters",
-                        ));
-                    }
-                };
-                if off_h > 23 || off_m > 59 {
-                    return Err(TimestampParseError::InvalidTimezone(
-                        "offset hours or minutes out of range",
-                    ));
-                }
-                sign * ((off_h as i64) * 3_600 + (off_m as i64) * 60)
-            }
-            _ => {
-                return Err(TimestampParseError::InvalidTimezone(
-                    "unrecognised timezone or trailing characters",
-                ));
-            }
-        };
-
-        let y = if month <= 2 {
-            year as i64 - 1
-        } else {
-            year as i64
-        };
-        let era = if y >= 0 { y } else { y - 399 } / 400;
-        let yoe = (y - era * 400) as u64;
-        let m = if month > 2 { month - 3 } else { month + 9 } as u64;
-        let doy = (153 * m + 2) / 5 + (day as u64) - 1;
-        let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-        let days = era * 146_097 + (doe as i64) - 719_468;
-
-        // Clamp leap second (60) to 59 for Unix epoch projection.
-        let sec_clamped = second.min(59) as i64;
-        let local_secs = days * 86_400 + (hour as i64) * 3_600 + (minute as i64) * 60 + sec_clamped;
+        let clamped_second = second.min(59) as i64;
+        let local_secs =
+            days * 86_400 + (hour as i64) * 3_600 + (minute as i64) * 60 + clamped_second;
         let utc_secs = local_secs - offset_secs;
         if utc_secs < 0 {
             return Err(TimestampParseError::BeforeUnixEpoch);
@@ -676,7 +673,6 @@ impl SystemClock {
         Ok(utc_secs as u64)
     }
 
-    /// Parse a validated ISO-8601 string into UTC unix epoch seconds.
     pub fn parse_iso8601_to_unix_secs(s: &str) -> Option<u64> {
         Self::parse_iso8601_strict(s).ok()
     }
@@ -692,7 +688,6 @@ impl Clock for SystemClock {
     }
 }
 
-/// Deterministic clock returning a fixed ISO-8601 string for hermetic tests.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FixedClock {
     timestamp: String,
@@ -712,7 +707,6 @@ impl Clock for FixedClock {
     }
 }
 
-/// In-memory buffer sink for deterministic test verification.
 #[derive(Debug, Default, Clone)]
 pub struct BufferSink {
     lines: Arc<Mutex<Vec<String>>>,
@@ -782,12 +776,10 @@ mod tests {
 
     #[test]
     fn test_t118_iso8601_strict_validation_offsets_and_calendar_rules() {
-        // Canonical UTC round trip
         let canonical = "2026-11-01T11:00:00Z";
         let utc_secs = SystemClock::parse_iso8601_strict(canonical).expect("canonical UTC");
         assert_eq!(SystemClock::format_unix_secs(utc_secs), canonical);
 
-        // Equivalent offset forms normalise to identical UTC instant
         for equivalent in [
             "2026-11-01T00:00:00-11:00",
             "2026-11-01T00:00:00-1100",
@@ -809,18 +801,15 @@ mod tests {
             );
         }
 
-        // Epoch boundary via negative offset (1969-12-31T23:00:00-01:00 == epoch 0)
         assert_eq!(
             SystemClock::parse_iso8601_strict("1969-12-31T23:00:00-01:00"),
             Ok(0)
         );
-        // Pre-epoch via positive offset rejected
         assert_eq!(
             SystemClock::parse_iso8601_strict("1970-01-01T00:30:00+02:00"),
             Err(TimestampParseError::BeforeUnixEpoch)
         );
 
-        // Gregorian leap years accepted; non-leap years rejected
         assert!(SystemClock::parse_iso8601_strict("2024-02-29T00:00:00Z").is_ok());
         assert!(SystemClock::parse_iso8601_strict("2000-02-29T00:00:00Z").is_ok());
         assert!(matches!(
@@ -840,7 +829,6 @@ mod tests {
             })
         ));
 
-        // Impossible calendar dates rejected
         for bad_date in [
             "2026-02-31T00:00:00Z",
             "2026-04-31T00:00:00Z",
@@ -857,7 +845,6 @@ mod tests {
             );
         }
 
-        // Malformed separators, signed numeric slices, UTF-8 garbage, naive timestamps, bad offsets
         for invalid in [
             "2026/11/01X00:00:00garbage",
             "2026-11-01T00:00:00Zextra",
@@ -879,7 +866,6 @@ mod tests {
             assert_eq!(SystemClock::parse_iso8601_to_unix_secs(invalid), None);
         }
 
-        // Leap second clamped explicitly to second 59
         assert_eq!(
             SystemClock::parse_iso8601_strict("2026-11-01T23:59:60Z"),
             SystemClock::parse_iso8601_strict("2026-11-01T23:59:59Z")
@@ -895,7 +881,6 @@ mod tests {
         let active_dir = repo.join("agent-work/log");
         std::fs::create_dir_all(&active_dir).unwrap();
 
-        // Non-git directory returns Ok(None)
         assert_eq!(
             compute_git_workspace_tree_fingerprint(repo, &[&active_dir]).unwrap(),
             None
@@ -940,7 +925,6 @@ mod tests {
         assert!(fp1.starts_with("sha256:"));
         assert_eq!(fp1.len(), "sha256:".len() + 64);
 
-        // Orchestration writes inside active_dir and parent dusky.db must NOT change fingerprint
         std::fs::write(
             active_dir.join("status.log"),
             "verify:\n  status: complete\n",
@@ -952,14 +936,12 @@ mod tests {
             .unwrap();
         assert_eq!(fp1, fp_after_logs);
 
-        // Unstaged edit invalidates fingerprint
         std::fs::write(repo.join("src.txt"), "v2\n").unwrap();
         let fp_unstaged = compute_git_workspace_tree_fingerprint(repo, &[&active_dir])
             .unwrap()
             .unwrap();
         assert_ne!(fp1, fp_unstaged);
 
-        // Staging changes fingerprint from unstaged
         assert!(Command::new("git")
             .args(["add", "src.txt"])
             .current_dir(repo)
@@ -971,7 +953,6 @@ mod tests {
             .unwrap();
         assert_ne!(fp_unstaged, fp_staged);
 
-        // Adding untracked source file invalidates fingerprint
         std::fs::write(repo.join("extra.rs"), "fn hi() {}\n").unwrap();
         let fp_untracked = compute_git_workspace_tree_fingerprint(repo, &[&active_dir])
             .unwrap()

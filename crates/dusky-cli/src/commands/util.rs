@@ -2,7 +2,6 @@ use dusky_core::error::OrchestratorError;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-/// Exit status for a task that another worker owns (`EX_TEMPFAIL`: retry later).
 pub(crate) const EXIT_TASK_BUSY: i32 = 75;
 
 #[cfg(unix)]
@@ -34,9 +33,10 @@ pub(crate) fn stop_process_by_pid(pid: u32) -> bool {
     if !is_process_alive(pid) {
         return false;
     }
-    // SIGTERM (15)
+    const SIGTERM: i32 = 15;
+    const SIGKILL: i32 = 9;
     // SAFETY: `pid` is validated in `2..=i32::MAX` (never a process-group target).
-    let sent = unsafe { kill(pid as i32, 15) == 0 };
+    let sent = unsafe { kill(pid as i32, SIGTERM) == 0 };
     if !sent {
         return false;
     }
@@ -46,10 +46,9 @@ pub(crate) fn stop_process_by_pid(pid: u32) -> bool {
         }
         std::thread::sleep(std::time::Duration::from_millis(25));
     }
-    // Escalate to SIGKILL (9) if still running
     // SAFETY: `pid` is validated in `2..=i32::MAX`.
     unsafe {
-        let _ = kill(pid as i32, 9);
+        let _ = kill(pid as i32, SIGKILL);
     }
     true
 }

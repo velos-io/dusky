@@ -1,9 +1,6 @@
-//! Stage 0 effort triage verdict schema and normalization.
-
 use crate::model::StageKind;
 use serde::{Deserialize, Deserializer, Serialize};
 
-/// High-level task profile chosen by Stage 0 triage (or explicit user mode).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TaskKind {
@@ -26,7 +23,6 @@ impl TaskKind {
         }
     }
 
-    /// Explicit profile from `+ New Task` mode or CLI `mode` field (`None` = auto triage).
     pub fn from_task_mode(raw: Option<&str>) -> Option<Self> {
         let mode = raw?.trim();
         if mode.is_empty() {
@@ -56,7 +52,6 @@ impl TaskKind {
     }
 }
 
-/// Structured Stage 0 effort-triage verdict returned by a lightweight LLM call.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TriageVerdict {
     #[serde(default, deserialize_with = "deserialize_task_kind_opt")]
@@ -78,7 +73,6 @@ pub struct TriageVerdict {
 }
 
 impl TriageVerdict {
-    /// Fail-safe default when triage output cannot be parsed (never downgrade to `answer`).
     pub fn default_feature() -> Self {
         Self {
             task_kind: Some(TaskKind::Feature),
@@ -92,7 +86,6 @@ impl TriageVerdict {
         }
     }
 
-    /// Resolved profile after legacy `decompose` mapping and explicit `task_kind`.
     pub fn effective_task_kind(&self) -> TaskKind {
         if let Some(kind) = self.task_kind {
             return kind;
@@ -104,7 +97,6 @@ impl TriageVerdict {
         }
     }
 
-    /// Align `task_kind`, `decompose`, and clarification fields after deserialization.
     pub fn normalize(mut self) -> Self {
         let kind = self.effective_task_kind();
         self.task_kind = Some(kind);
@@ -138,62 +130,62 @@ where
         .or_else(|| raw.as_deref().map(|_| TaskKind::Feature)))
 }
 
-/// Parses a [`TriageVerdict`] from raw LLM stdout (bare JSON, fenced block, or embedded object).
+fn find_json_object_end(bytes: &[u8], start: usize) -> Option<usize> {
+    let mut depth = 0i32;
+    let mut in_str = false;
+    let mut escaped = false;
+    for (idx, &byte) in bytes.iter().enumerate().skip(start) {
+        if in_str {
+            if escaped {
+                escaped = false;
+            } else if byte == b'\\' {
+                escaped = true;
+            } else if byte == b'"' {
+                in_str = false;
+            }
+        } else if byte == b'"' {
+            in_str = true;
+        } else if byte == b'{' {
+            depth += 1;
+        } else if byte == b'}' {
+            depth -= 1;
+            if depth == 0 {
+                return Some(idx);
+            }
+        }
+    }
+    None
+}
+
 pub fn parse_triage_verdict(raw: &str) -> Option<TriageVerdict> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return None;
     }
-    if let Ok(v) = serde_json::from_str::<TriageVerdict>(trimmed) {
-        return Some(v.normalize());
+    if let Ok(verdict) = serde_json::from_str::<TriageVerdict>(trimmed) {
+        return Some(verdict.normalize());
     }
     let bytes = trimmed.as_bytes();
     let mut last_valid: Option<TriageVerdict> = None;
-    let mut i = 0usize;
-    while i < bytes.len() {
-        if bytes[i] == b'{' {
-            let mut depth = 0i32;
-            let mut in_str = false;
-            let mut escaped = false;
-            let mut j = i;
-            while j < bytes.len() {
-                let b = bytes[j];
-                if in_str {
-                    if escaped {
-                        escaped = false;
-                    } else if b == b'\\' {
-                        escaped = true;
-                    } else if b == b'"' {
-                        in_str = false;
-                    }
-                } else if b == b'"' {
-                    in_str = true;
-                } else if b == b'{' {
-                    depth += 1;
-                } else if b == b'}' {
-                    depth -= 1;
-                    if depth == 0 {
-                        if let Ok(v) = serde_json::from_str::<TriageVerdict>(&trimmed[i..=j]) {
-                            last_valid = Some(v);
-                        }
-                        i = j;
-                        break;
-                    }
+    let mut offset = 0usize;
+    while offset < bytes.len() {
+        if bytes[offset] == b'{' {
+            if let Some(end) = find_json_object_end(bytes, offset) {
+                if let Ok(verdict) = serde_json::from_str::<TriageVerdict>(&trimmed[offset..=end]) {
+                    last_valid = Some(verdict);
                 }
-                j += 1;
+                offset = end;
             }
         }
-        i += 1;
+        offset += 1;
     }
-    last_valid.map(|v| v.normalize())
+    last_valid.map(|verdict| verdict.normalize())
 }
 
-/// Parse triage output or return [`TriageVerdict::default_feature`].
 pub fn parse_triage_verdict_or_feature(raw: &str) -> TriageVerdict {
     parse_triage_verdict(raw).unwrap_or_else(TriageVerdict::default_feature)
 }
 
-/// Deterministic SDLC stages for a resolved profile (observation only on full feature flows).
 pub fn pipeline_stages(kind: TaskKind, observation_enabled: bool) -> Vec<StageKind> {
     match kind {
         TaskKind::Answer => Vec::new(),

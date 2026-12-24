@@ -3,7 +3,6 @@ use crate::error::{OrchestratorError, Result};
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 
-/// Normalized origin tuple representing scheme, host, and port.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OriginTuple {
     pub scheme: String,
@@ -98,12 +97,10 @@ impl OriginTuple {
 }
 pub(crate) const REQUEST_INTENT_HEADER: &str = "X-Dusky-Intent";
 
-/// Validated public origins for a direct or reverse-proxied web deployment.
 #[derive(Default)]
 pub struct TrustedOrigins(Vec<OriginTuple>);
 
 impl TrustedOrigins {
-    /// Parse a comma-separated list of exact public HTTP(S) origins.
     pub fn parse(origins: &str) -> Result<Self> {
         origins
             .split(',')
@@ -119,7 +116,6 @@ impl TrustedOrigins {
 pub(crate) struct MutationPolicy {
     local_port: u16,
     trusted_origins: TrustedOrigins,
-    /// When set, `Authorization: Bearer <token>` satisfies provenance for non-loopback TCP peers.
     api_token: Option<Arc<str>>,
 }
 
@@ -318,13 +314,47 @@ impl MutationPolicy {
             })
     }
 
+    fn validate_fetch_site(fetch_site: Option<&str>) -> std::result::Result<(), RequestRejection> {
+        match fetch_site {
+            Some("same-origin" | "none") | None => Ok(()),
+            Some("same-site" | "cross-site") => Err(RequestRejection::UntrustedOrigin),
+            Some(_) => Err(RequestRejection::InvalidMetadata),
+        }
+    }
+
+    fn verify_origin_or_host(
+        &self,
+        req: &HttpRequest,
+        origin: Option<&str>,
+        intent: Option<&str>,
+        require_intent: bool,
+    ) -> std::result::Result<bool, RequestRejection> {
+        use RequestRejection::{InvalidMetadata, UntrustedOrigin};
+
+        if let Some(origin) = origin {
+            let origin = OriginTuple::parse(origin).map_err(|_| InvalidMetadata)?;
+            if !self.trusts(&origin) {
+                return Err(UntrustedOrigin);
+            }
+            return Ok(origin.is_loopback() && !self.trusted_origins.0.contains(&origin));
+        }
+
+        if require_intent && intent != Some("1") {
+            return Err(UntrustedOrigin);
+        }
+        let host = Self::single_header(req, "Host")?.ok_or(InvalidMetadata)?;
+        let (host, port) = OriginTuple::parse_authority(host).map_err(|_| InvalidMetadata)?;
+        if !self.trusts_authority(&host, port) {
+            return Err(UntrustedOrigin);
+        }
+        Ok(self.intent_path_used_loopback_authority(&host, port))
+    }
+
     pub(crate) fn check(
         &self,
         req: &HttpRequest,
         peer: SocketAddr,
     ) -> std::result::Result<(), RequestRejection> {
-        use RequestRejection::{InvalidMetadata, UnsupportedMediaType, UntrustedOrigin};
-
         if !Self::requires_provenance(req) {
             return Ok(());
         }
@@ -332,38 +362,15 @@ impl MutationPolicy {
         let origin = Self::single_header(req, "Origin")?;
         let fetch_site = Self::single_header(req, "Sec-Fetch-Site")?;
         let intent = Self::single_header(req, REQUEST_INTENT_HEADER)?;
-        match fetch_site {
-            Some("same-origin" | "none") | None => {}
-            Some("same-site" | "cross-site") => return Err(UntrustedOrigin),
-            Some(_) => return Err(InvalidMetadata),
-        }
+        Self::validate_fetch_site(fetch_site)?;
 
-        let loopback_metadata = if let Some(origin) = origin {
-            let origin = OriginTuple::parse(origin).map_err(|_| InvalidMetadata)?;
-            if !self.trusts(&origin) {
-                return Err(UntrustedOrigin);
-            }
-            origin.is_loopback() && !self.trusted_origins.0.contains(&origin)
-        } else {
-            if intent != Some("1") {
-                return Err(UntrustedOrigin);
-            }
-            let host = Self::single_header(req, "Host")?.ok_or(InvalidMetadata)?;
-            // The proxy preserves the public Host. Incoming forwarding headers cannot
-            // extend the configured allowlist.
-            let (host, port) = OriginTuple::parse_authority(host).map_err(|_| InvalidMetadata)?;
-            if !self.trusts_authority(&host, port) {
-                return Err(UntrustedOrigin);
-            }
-            self.intent_path_used_loopback_authority(&host, port)
-        };
-
+        let loopback_metadata = self.verify_origin_or_host(req, origin, intent, true)?;
         self.enforce_peer_for_loopback_metadata(req, peer, loopback_metadata)?;
 
         if Self::requires_json(req)
             && !Self::single_header(req, "Content-Type")?.is_some_and(Self::is_json)
         {
-            return Err(UnsupportedMediaType);
+            return Err(RequestRejection::UnsupportedMediaType);
         }
         Ok(())
     }
@@ -373,32 +380,11 @@ impl MutationPolicy {
         req: &HttpRequest,
         peer: SocketAddr,
     ) -> std::result::Result<(), RequestRejection> {
-        use RequestRejection::{InvalidMetadata, UntrustedOrigin};
-
         let origin = Self::single_header(req, "Origin")?;
         let fetch_site = Self::single_header(req, "Sec-Fetch-Site")?;
+        Self::validate_fetch_site(fetch_site)?;
 
-        match fetch_site {
-            Some("same-origin" | "none") | None => {}
-            Some("same-site" | "cross-site") => return Err(UntrustedOrigin),
-            Some(_) => return Err(InvalidMetadata),
-        }
-
-        let loopback_metadata = if let Some(origin) = origin {
-            let origin = OriginTuple::parse(origin).map_err(|_| InvalidMetadata)?;
-            if !self.trusts(&origin) {
-                return Err(UntrustedOrigin);
-            }
-            origin.is_loopback() && !self.trusted_origins.0.contains(&origin)
-        } else {
-            let host = Self::single_header(req, "Host")?.ok_or(InvalidMetadata)?;
-            let (host, port) = OriginTuple::parse_authority(host).map_err(|_| InvalidMetadata)?;
-            if !self.trusts_authority(&host, port) {
-                return Err(UntrustedOrigin);
-            }
-            self.intent_path_used_loopback_authority(&host, port)
-        };
-
+        let loopback_metadata = self.verify_origin_or_host(req, origin, None, false)?;
         self.enforce_peer_for_loopback_metadata(req, peer, loopback_metadata)
     }
 }

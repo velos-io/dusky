@@ -96,7 +96,6 @@ pub const EMBEDDED_SKILLS: &[EmbeddedSkill] = &[
 
 pub const MANIFEST_JSON: &str = include_str!("../../../assets/pipeline/manifest.json");
 
-/// Automated sanitisation scan verifying zero credentials, API tokens, or author-home absolute paths.
 pub fn scan_sensitive_content(text: &str) -> std::result::Result<(), &'static str> {
     let lower = text.to_ascii_lowercase();
     if lower.contains("/users/") || lower.contains("c:\\users\\") {
@@ -116,7 +115,6 @@ pub fn scan_sensitive_content(text: &str) -> std::result::Result<(), &'static st
 pub struct SkillProvisioner;
 
 impl SkillProvisioner {
-    /// Preference order: canonical `~/.agents`, then provider-specific symlink trees.
     fn global_skill_candidates(home: &Path, skill_id: &str) -> Vec<PathBuf> {
         vec![
             home.join(".agents")
@@ -138,7 +136,6 @@ impl SkillProvisioner {
         ]
     }
 
-    /// Resolves global skill path if present and structurally readable.
     pub fn resolve_global_skill_path(
         home: &Path,
         provider: ProviderKind,
@@ -154,7 +151,6 @@ impl SkillProvisioner {
         candidates.into_iter().find(|candidate| candidate.is_file())
     }
 
-    /// Resolves project-local directory where skills should be provisioned for this provider.
     pub fn resolve_local_skill_dir(repo_root: &Path, provider: ProviderKind) -> PathBuf {
         match provider {
             ProviderKind::Claude => repo_root.join(".claude").join("skills"),
@@ -162,8 +158,49 @@ impl SkillProvisioner {
         }
     }
 
-    /// Provisions missing pipeline skills into the repository working directory if not available globally.
-    /// Returns the list of newly provisioned skill IDs.
+    fn validate_embedded_skill_path(rel_path: &str) -> Result<()> {
+        if rel_path.contains("..") || rel_path.starts_with('/') || rel_path.starts_with('\\') {
+            return Err(OrchestratorError::TaskInputInvalid {
+                path: PathBuf::from(rel_path),
+                reason: "illegal path traversal in embedded skill".to_string(),
+            });
+        }
+        Ok(())
+    }
+
+    fn is_available_globally(home: Option<&Path>, provider: ProviderKind, skill_id: &str) -> bool {
+        let Some(home_dir) = home else {
+            return false;
+        };
+        let top_level_skill_id = skill_id.split('/').next().unwrap_or(skill_id);
+        Self::resolve_global_skill_path(home_dir, provider, top_level_skill_id).is_some()
+    }
+
+    fn write_skill_atomically(dest_path: &Path, content: &str) -> Result<()> {
+        if let Some(parent) = dest_path.parent() {
+            fs::create_dir_all(parent).map_err(|e| OrchestratorError::Io {
+                context: format!("creating skill directory {}", parent.display()),
+                source: e,
+            })?;
+        }
+
+        let tmp_path = dest_path.with_extension(format!("tmp.{}", std::process::id()));
+        fs::write(&tmp_path, content).map_err(|e| OrchestratorError::Io {
+            context: format!("writing temporary skill file {}", tmp_path.display()),
+            source: e,
+        })?;
+
+        if let Err(e) = fs::rename(&tmp_path, dest_path) {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(OrchestratorError::Io {
+                context: format!("renaming skill file to {}", dest_path.display()),
+                source: e,
+            });
+        }
+
+        Ok(())
+    }
+
     pub fn provision_missing_skills(
         repo_root: &Path,
         home: Option<&Path>,
@@ -173,55 +210,18 @@ impl SkillProvisioner {
         let mut provisioned = Vec::new();
 
         for skill in EMBEDDED_SKILLS {
-            // Verify path does not escape root (path traversal protection)
-            if skill.rel_path.contains("..")
-                || skill.rel_path.starts_with('/')
-                || skill.rel_path.starts_with('\\')
-            {
-                return Err(OrchestratorError::TaskInputInvalid {
-                    path: PathBuf::from(skill.rel_path),
-                    reason: "illegal path traversal in embedded skill".to_string(),
-                });
+            Self::validate_embedded_skill_path(skill.rel_path)?;
+
+            if Self::is_available_globally(home, provider, skill.id) {
+                continue;
             }
 
-            // 1. Check if global equivalent exists (if home is provided)
-            if let Some(h) = home {
-                // If it's a top-level skill (has SKILL.md), check global lookup
-                let skill_id = skill.id.split('/').next().unwrap_or(skill.id);
-                if Self::resolve_global_skill_path(h, provider, skill_id).is_some() {
-                    continue;
-                }
-            }
-
-            // 2. Check if local file already exists in project (preserve user customizations)
             let dest_path = local_base.join(skill.rel_path);
             if dest_path.exists() {
                 continue;
             }
 
-            // 3. Atomically write missing skill
-            if let Some(parent) = dest_path.parent() {
-                fs::create_dir_all(parent).map_err(|e| OrchestratorError::Io {
-                    context: format!("creating skill directory {}", parent.display()),
-                    source: e,
-                })?;
-            }
-
-            let pid = std::process::id();
-            let tmp_path = dest_path.with_extension(format!("tmp.{}", pid));
-            fs::write(&tmp_path, skill.content).map_err(|e| OrchestratorError::Io {
-                context: format!("writing temporary skill file {}", tmp_path.display()),
-                source: e,
-            })?;
-
-            if let Err(e) = fs::rename(&tmp_path, &dest_path) {
-                let _ = fs::remove_file(&tmp_path);
-                return Err(OrchestratorError::Io {
-                    context: format!("renaming skill file to {}", dest_path.display()),
-                    source: e,
-                });
-            }
-
+            Self::write_skill_atomically(&dest_path, skill.content)?;
             provisioned.push(skill.id.to_string());
         }
 
@@ -278,7 +278,6 @@ mod tests {
         let repo = temp.path().join("repo");
         fs::create_dir_all(&repo).unwrap();
 
-        // Create global skill for Gemini
         let global_gemini = home
             .join(".gemini")
             .join("config")
@@ -311,7 +310,6 @@ mod tests {
         let content = fs::read_to_string(target_task).unwrap();
         assert!(content.contains("Task Capture (/task)"));
 
-        // Second run is idempotent and provisions nothing
         let second_run =
             SkillProvisioner::provision_missing_skills(&repo, Some(&home), ProviderKind::Gemini)
                 .unwrap();
@@ -328,7 +326,6 @@ mod tests {
 
         let provisioned =
             SkillProvisioner::provision_missing_skills(&repo, None, ProviderKind::Gemini).unwrap();
-        // task was preserved
         assert!(!provisioned.contains(&"task".to_string()));
         let content = fs::read_to_string(&local_task).unwrap();
         assert_eq!(content, "# Custom User Task Skill");

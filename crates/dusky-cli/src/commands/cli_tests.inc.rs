@@ -8,7 +8,6 @@ mod cli_validation_tests {
 fn test_validate_cli_flags_combinations() {
     let check = |cli: &Cli| validate_cli_flags(cli).err();
 
-    // Valid invocations
     let cli = Cli::try_parse_from(["dusky"]).unwrap();
     assert_eq!(check(&cli), None);
 
@@ -56,7 +55,6 @@ fn test_validate_cli_flags_combinations() {
     let cli = Cli::try_parse_from(["dusky", "--timeout", "0"]).unwrap();
     assert_eq!(check(&cli), None);
 
-    // Invalid timeout invocation
     let cli = Cli::try_parse_from(["dusky", "--provider-timeout", "invalid"]).unwrap();
     assert_eq!(
         check(&cli).as_deref(),
@@ -76,7 +74,6 @@ fn test_validate_cli_flags_combinations() {
         Some("invalid provider timeout '18446744073709551615': duration exceeds monotonic clock limit")
     );
 
-    // Valid watch interval invocations
     let cli = Cli::try_parse_from(["dusky", "--watch", "--watch-interval", "60"]).unwrap();
     assert_eq!(check(&cli), None);
 
@@ -86,14 +83,12 @@ fn test_validate_cli_flags_combinations() {
     let cli = Cli::try_parse_from(["dusky", "--watch-pause", "10", "--watch"]).unwrap();
     assert_eq!(check(&cli), None);
 
-    // Invalid watch interval invocations
     let cli = Cli::try_parse_from(["dusky", "--watch-interval", "60"]).unwrap();
     assert_eq!(
         check(&cli).as_deref(),
         Some("cannot use --watch-interval without --watch or watch subcommand")
     );
 
-    // Flow watch invocations
     let cli = Cli::try_parse_from(["dusky", "--watch", "--flow"]).unwrap();
     assert_eq!(check(&cli), None);
 
@@ -155,7 +150,6 @@ fn test_validate_cli_flags_combinations() {
         Some("invalid watch interval '18446744073709551615': duration exceeds monotonic clock limit")
     );
 
-    // Conflicting positional invocations
     let cli = Cli::try_parse_from(["dusky", "-p", "flag", "positional"]).unwrap();
     assert_eq!(
         check(&cli).as_deref(),
@@ -199,7 +193,6 @@ fn test_validate_cli_flags_combinations() {
         Some("cannot use positional prompt arguments with subcommands")
     );
 
-    // Conflicting -p invocations
     let cli = Cli::try_parse_from(["dusky", "-p", "spec", "--file", "task.md"]).unwrap();
     assert_eq!(
         check(&cli).as_deref(),

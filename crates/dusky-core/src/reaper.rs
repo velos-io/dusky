@@ -1,23 +1,3 @@
-//! Ownership-based supervision of web-spawned task runners.
-//!
-//! Every runner spawned by the web server has exactly one owner that is
-//! obliged to collect its exit: the `/start` handler until it calls
-//! [`admit_runner`], `admit_runner` itself while it acquires a slot and
-//! starts the reaper thread, and finally the reaper thread, which blocks in
-//! `wait()` and then performs a guarded slot release. No path drops a child
-//! without passing through [`collect_exit`].
-//!
-//! Invariant (T80 AC-7): intra-instance slot release is driven only by a
-//! collected (or provably uncollectable) exit — never by the slot module's
-//! `kill(pid, 0)` liveness probe, which reports unreaped zombies as alive.
-//! That probe remains the recovery mechanism for slot files left behind by a
-//! previous server instance only.
-//!
-//! Process-wide precondition: nothing else in the server may reap these
-//! children. The server must never set `SIGCHLD` to `SIG_IGN` or call
-//! `waitpid(-1, ..)`; otherwise [`ExitCollection::AlreadyCollected`] would
-//! become the common case rather than a defensive one.
-
 use crate::slot::{ExecutionSlotInfo, SlotDirectoryGuard, SlotError, SlotManager};
 use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
@@ -25,22 +5,13 @@ use std::sync::mpsc;
 use std::sync::Mutex;
 use std::time::Duration;
 
-/// Attempts at `wait()` before an exit is declared uncollectable.
 pub const WAIT_RETRY_ATTEMPTS: u32 = 5;
 
-/// Pause between failed `wait()` attempts. Worst-case error path:
-/// `(WAIT_RETRY_ATTEMPTS - 1) * WAIT_RETRY_BACKOFF` = 200 ms.
 pub const WAIT_RETRY_BACKOFF: Duration = Duration::from_millis(50);
 
-/// Minimal process handle abstraction so failure branches are testable
-/// without provoking real OS errors. Implemented for `std::process::Child`.
 pub trait RunnerProcess: Send + 'static {
-    /// Operating system process identifier of the runner.
     fn id(&self) -> u32;
-    /// Block until the runner exits and collect its status.
     fn wait(&mut self) -> std::io::Result<ExitStatus>;
-    /// Best-effort forced termination of the runner and, on Unix, its
-    /// process group (the runner is spawned with `process_group(0)`).
     fn terminate(&mut self);
 }
 
@@ -72,44 +43,32 @@ impl RunnerProcess for std::process::Child {
     }
 }
 
-/// How a runner's exit was (or was not) collected.
 #[derive(Debug)]
 pub enum ExitCollection {
-    /// `wait()` returned the exit status; the PID is fully reaped.
     Exited(ExitStatus),
-    /// `wait()` reported ECHILD: no such child remains, so no zombie of ours exists.
     AlreadyCollected,
-    /// Non-ECHILD errors persisted for every bounded attempt.
     Uncollectable(std::io::Error),
 }
 
-/// Result of the guarded slot release.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReleaseOutcome {
-    /// The slot file still recorded this run and was removed.
     Released,
-    /// The slot file now records a different run; it was left intact.
     Superseded,
-    /// No readable slot file remained (e.g. `/delete` already unlinked it).
     AlreadyGone,
 }
 
-/// Why admission failed. In every case the child has already been
-/// terminated and its exit collected before this value is returned.
 #[derive(Debug, thiserror::Error)]
 pub enum AdmitError {
-    /// Slot acquisition failed after spawn (mapped to HTTP 429).
     #[error("{0}")]
     Slot(#[from] SlotError),
-    /// The reaper thread could not be created (mapped to HTTP 500).
     #[error("failed to supervise task runner: {0}")]
     ReaperUnavailable(std::io::Error),
 }
 
 #[cfg(unix)]
 fn is_echild(err: &std::io::Error) -> bool {
-    // ECHILD is 10 on both macOS and Linux.
-    err.raw_os_error() == Some(10)
+    const ECHILD_ERRNO: i32 = 10;
+    err.raw_os_error() == Some(ECHILD_ERRNO)
 }
 
 #[cfg(not(unix))]
@@ -117,12 +76,6 @@ fn is_echild(_err: &std::io::Error) -> bool {
     false
 }
 
-/// Collect a runner's exit with bounded retries. Never panics.
-///
-/// `EINTR` is already retried inside the standard library. ECHILD means the
-/// kernel holds no such child of ours, so there is nothing left to reap. Any
-/// other error is retried up to [`WAIT_RETRY_ATTEMPTS`] times, sleeping
-/// [`WAIT_RETRY_BACKOFF`] between attempts.
 pub fn collect_exit<P: RunnerProcess>(child: &mut P) -> ExitCollection {
     let mut attempt = 1;
     loop {
@@ -140,13 +93,6 @@ pub fn collect_exit<P: RunnerProcess>(child: &mut P) -> ExitCollection {
     }
 }
 
-/// Remove `info`'s slot file only if it still records exactly `info`.
-///
-/// The whole record (`slot_index`, `task_code`, `pid`, `acquired_at`) must
-/// match, so a newer run — even of the same task with a recycled PID — is
-/// never cleared. An unparseable file is left to `clean_stale_slots`.
-///
-/// Caller must hold the execution-control mutex.
 pub fn release_if_owned(slots_dir: &Path, info: &ExecutionSlotInfo) -> ReleaseOutcome {
     let _slot_guard = SlotDirectoryGuard::acquire(slots_dir).ok();
     let path = slots_dir.join(format!("slot-{}.lock", info.slot_index));
@@ -170,25 +116,6 @@ pub fn release_if_owned(slots_dir: &Path, info: &ExecutionSlotInfo) -> ReleaseOu
     }
 }
 
-/// Acquire a slot for an already-spawned runner and hand it to a reaper
-/// thread. On failure the runner is terminated and collected inline.
-///
-/// # Documented cleanup bound (T80 AC-2)
-///
-/// After a runner's exit is collected, its slot lock file is removed within
-/// **one `EXECUTION_CONTROL` critical section**. On the exit-collection error
-/// path, collection adds at most **200 ms**
-/// (`(WAIT_RETRY_ATTEMPTS − 1) × WAIT_RETRY_BACKOFF`). Once the slot is free,
-/// an immediate `/start` succeeds, and a queued task is dispatched within
-/// **one `QUEUE_DISPATCH_INTERVAL` tick (250 ms)** of the serve loop (or on the
-/// next serve-loop iteration when a wake callback is supplied).
-///
-/// # Lock discipline
-///
-/// Precondition: the caller holds `control` (the server's
-/// `EXECUTION_CONTROL`). The reaper thread re-acquires it independently
-/// after the exit is collected; this function never locks it, because
-/// `std::sync::Mutex` is not re-entrant.
 pub fn admit_runner<P: RunnerProcess>(
     child: P,
     slots_dir: &Path,
@@ -208,12 +135,16 @@ pub fn admit_runner<P: RunnerProcess>(
     )
 }
 
-/// Variant of [`admit_runner`] that runs `on_release` once the runner has been
-/// reaped and its guarded slot release has completed.
-///
-/// `on_release` is invoked **after** the reaper drops `control`, so callers may
-/// safely update task metadata or wake the queue dispatcher without lock
-/// inversion.
+fn abort_unadmitted_runner<P: RunnerProcess>(
+    child: &mut P,
+    slots_dir: &Path,
+    info: &ExecutionSlotInfo,
+) {
+    child.terminate();
+    let _ = collect_exit(child);
+    let _ = release_if_owned(slots_dir, info);
+}
+
 pub fn admit_runner_with_on_release<P, F>(
     mut child: P,
     slots_dir: &Path,
@@ -237,29 +168,20 @@ where
         }
     };
 
-    // Hand the child over through a channel only once the thread exists:
-    // `Builder::spawn` consumes its closure, so moving the child into the
-    // closure would drop it unwaited if thread creation failed.
-    let (tx, rx) = mpsc::sync_channel::<P>(1);
+    let (handoff_tx, handoff_rx) = mpsc::sync_channel::<P>(1);
     let thread_slots = slots_dir.to_path_buf();
     let thread_info = info.clone();
     let spawned = std::thread::Builder::new()
         .name(format!("dusky-reap-{task_code}-{pid}"))
-        .spawn(move || reaper_body(rx, thread_slots, thread_info, control, on_release));
+        .spawn(move || reaper_body(handoff_rx, thread_slots, thread_info, control, on_release));
 
     if let Err(err) = spawned {
-        child.terminate();
-        let _ = collect_exit(&mut child);
-        // The caller already holds `control`.
-        let _ = release_if_owned(slots_dir, &info);
+        abort_unadmitted_runner(&mut child, slots_dir, &info);
         return Err(AdmitError::ReaperUnavailable(err));
     }
 
-    if let Err(mpsc::SendError(mut child)) = tx.send(child) {
-        // Unreachable in practice: the receiver lives until `recv` returns.
-        child.terminate();
-        let _ = collect_exit(&mut child);
-        let _ = release_if_owned(slots_dir, &info);
+    if let Err(mpsc::SendError(mut child)) = handoff_tx.send(child) {
+        abort_unadmitted_runner(&mut child, slots_dir, &info);
         return Err(AdmitError::ReaperUnavailable(std::io::Error::other(
             "reaper thread exited before taking ownership of the runner",
         )));
@@ -268,11 +190,8 @@ where
     Ok(info)
 }
 
-/// Body of a reaper thread: collect the exit, release the slot under
-/// the execution-control mutex if it still records this run, then invoke
-/// `on_release` outside the lock.
 fn reaper_body<P, F>(
-    rx: mpsc::Receiver<P>,
+    handoff_rx: mpsc::Receiver<P>,
     slots_dir: PathBuf,
     info: ExecutionSlotInfo,
     control: &'static Mutex<()>,
@@ -281,12 +200,11 @@ fn reaper_body<P, F>(
     P: RunnerProcess,
     F: FnOnce(ReleaseOutcome),
 {
-    let Ok(mut child) = rx.recv() else {
+    let Ok(mut child) = handoff_rx.recv() else {
         return;
     };
     let outcome = collect_exit(&mut child);
     if matches!(outcome, ExitCollection::Uncollectable(_)) {
-        // State unknown: make sure the runner cannot keep running unsupervised.
         child.terminate();
     }
 
@@ -362,10 +280,8 @@ mod tests {
     use std::time::Instant;
     use tempfile::tempdir;
 
-    /// Stand-in for the server's `EXECUTION_CONTROL`.
     static TEST_CONTROL: Mutex<()> = Mutex::new(());
 
-    /// PID sentinel for fake runners; never signalled.
     const FAKE_PID: u32 = 4_000_000;
 
     extern "C" {
@@ -374,9 +290,6 @@ mod tests {
 
     const WNOHANG: i32 = 1;
 
-    /// True only when the kernel reports no such child (ECHILD), proving the
-    /// exit was already collected. Call only after evidence of collection,
-    /// so a still-pending zombie is reported rather than silently stolen.
     fn reaped(pid: u32) -> bool {
         let mut status = 0;
         // SAFETY: WNOHANG never blocks; `status` is a valid out-pointer.
@@ -384,7 +297,6 @@ mod tests {
         r == -1 && is_echild(&std::io::Error::last_os_error())
     }
 
-    /// Blocking reap of a child by PID, performed behind `Child`'s back.
     fn external_reap(pid: u32) {
         let mut status = 0;
         // SAFETY: blocks until the given child exits; `status` is valid.
@@ -424,8 +336,6 @@ mod tests {
         .unwrap();
     }
 
-    /// Controllable runner whose `wait()` fails `failures` times before
-    /// succeeding (`u32::MAX` means it always fails).
     struct FakeRunner {
         failures: u32,
         waits: Arc<AtomicU32>,
@@ -563,8 +473,6 @@ mod tests {
             admit_runner(child, &slots, 1, "T1", None, &TEST_CONTROL).expect("admit runner")
         };
         let path = slot_path(&slots, info.slot_index);
-        // Raw file check, not `list_active_slots`: the liveness probe would
-        // also clear a dead PID's slot and make this assertion vacuous.
         assert!(
             wait_until(|| !path.exists(), 2000),
             "slot must be released even though wait() reported ECHILD"
@@ -706,8 +614,6 @@ mod tests {
                 None,
                 &TEST_CONTROL,
                 move |outcome| {
-                    // Must be able to acquire TEST_CONTROL without deadlocking because
-                    // reaper_body drops the guard before invoking on_release.
                     let _reacquired = TEST_CONTROL.lock().unwrap_or_else(|e| e.into_inner());
                     let _ = callback_tx.send(outcome);
                 },

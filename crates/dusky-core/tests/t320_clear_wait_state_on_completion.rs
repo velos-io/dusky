@@ -1,5 +1,3 @@
-//! T320 — completion paths clear residual wait markers (FR-4 / AC-4).
-
 use dusky_core::model::{TaskCode, TaskEntry, TaskStatus};
 use dusky_core::queue::TaskQueue;
 use std::fs;

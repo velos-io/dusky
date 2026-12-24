@@ -41,7 +41,6 @@ fn test_existing_database_backfills_stage_from_detailed_status() {
     }))
     .unwrap();
     db.upsert_task(&task).unwrap();
-    // Recreate the pre-stage schema while retaining the existing task.
     db.conn
         .lock()
         .unwrap()
@@ -69,7 +68,6 @@ fn test_task_stage_migration_rolls_back_column_and_writes_before_retry() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("dusky.db");
     let store = SqliteStore::open(&path).unwrap();
-    // Abort the second update regardless of which task SQLite returns first.
     store
         .execute_raw_for_test(
             "ALTER TABLE tasks DROP COLUMN stage;
@@ -204,6 +202,38 @@ fn stored_task_status_and_stages(store: &SqliteStore) -> Vec<(String, String)> {
     rows.collect::<rusqlite::Result<_>>().unwrap()
 }
 
+fn sample_task(code: &str, slug: &str, status: TaskStatus) -> crate::model::TaskEntry {
+    crate::model::TaskEntry {
+        code: crate::model::TaskCode::new(code).unwrap(),
+        slug: slug.to_string(),
+        title: format!("Task {code}"),
+        status,
+        priority: "HIGH".to_string(),
+        created: "2026-11-01T00:00:00Z".to_string(),
+        last_updated: "2026-11-01T00:00:00Z".to_string(),
+        description: None,
+        commit: None,
+        user_input: None,
+        paused: false,
+        pid: None,
+        blocked_by: Vec::new(),
+        mode: None,
+        cli_override: None,
+        archived: false,
+        started_at: None,
+        archived_at: None,
+        deleted_at: None,
+        target_repos: Vec::new(),
+        worktree_name: None,
+        worktree_path: None,
+        worktree_key: None,
+        branch: None,
+        rebase_on_complete: None,
+        merge_on_complete: None,
+        merged_at: None,
+    }
+}
+
 use super::*;
 
 #[test]
@@ -333,7 +363,6 @@ fn test_t101_sync_task_artifacts_rejects_oversized_candidate() {
     let task_dir = temp.path().join("T1-task");
     std::fs::create_dir(&task_dir).unwrap();
 
-    // 512 KiB + 1 byte
     let oversized = vec![b'a'; MAX_ARTIFACT_CANDIDATE_BYTES + 1];
     std::fs::write(task_dir.join("large.txt"), oversized).unwrap();
 
@@ -354,10 +383,9 @@ fn test_t101_sync_task_artifacts_counts_binary_and_enforces_scan_budget() {
     let task_dir = temp.path().join("T1-task");
     std::fs::create_dir(&task_dir).unwrap();
 
-    // Candidate limit is 512 KiB. Let's make 9 binary files of 500 KiB each = 4.5 MiB > 4 MiB scan budget
     for i in 0..9 {
         let mut data = vec![b'x'; 500 * 1024];
-        data[0] = 0; // mark as binary
+        data[0] = 0;
         std::fs::write(task_dir.join(format!("bin_{i}.dat")), data).unwrap();
     }
 
@@ -409,7 +437,6 @@ fn test_t101_sync_task_artifacts_atomic_rollback_on_retained_limit() {
     assert_eq!(files.len(), 1);
     assert_eq!(files[0].path, "preserved.txt");
 
-    // Now attempt a sync with 129 files (exceeding 128 retained limit)
     let second_dir = temp.path().join("T1-second");
     std::fs::create_dir(&second_dir).unwrap();
     for i in 0..129 {
@@ -432,7 +459,6 @@ fn test_t101_sync_task_artifacts_atomic_rollback_on_retained_limit() {
         other => panic!("Unexpected error variant: {other:?}"),
     }
 
-    // Verify original evidence is preserved through atomic rollback
     let files_after = db.query_task_artifacts("T1").unwrap();
     assert_eq!(files_after.len(), 1);
     assert_eq!(files_after[0].path, "preserved.txt");
@@ -443,7 +469,6 @@ fn test_t101_sync_task_artifacts_atomic_rollback_on_retained_limit() {
 fn test_t101_query_task_artifacts_preflight_rejects_historical_oversized_record() {
     let db = SqliteStore::open_in_memory().unwrap();
 
-    // Directly insert historical row with 2.1 MiB content
     let oversized = "x".repeat(2 * 1024 * 1024 + 100);
     {
         let conn = db.conn.lock().unwrap();
@@ -482,7 +507,6 @@ fn test_sqlite_in_memory_lifecycle() {
     };
     store.record_run_start(params).expect("record run start");
 
-    // Record a couple of phases
     store
         .record_phase_log(NewPhaseLogParams {
             run_id,
@@ -511,12 +535,10 @@ fn test_sqlite_in_memory_lifecycle() {
         })
         .expect("record design phase");
 
-    // Complete the run
     store
         .record_run_complete(run_id, "completed", "2026-11-09T09:00:12Z", 12000)
         .expect("record run complete");
 
-    // Verify runs
     let runs = store.query_task_runs("T70").expect("query task runs");
     assert_eq!(runs.len(), 1);
     let run = &runs[0];
@@ -525,7 +547,6 @@ fn test_sqlite_in_memory_lifecycle() {
     assert_eq!(run.duration_ms, Some(12000));
     assert_eq!(run.provider, "gemini");
 
-    // Verify phases
     let phases = store.query_phase_logs(run_id).expect("query phase logs");
     assert_eq!(phases.len(), 2);
     assert_eq!(phases[0].phase, "requirement");
@@ -533,7 +554,6 @@ fn test_sqlite_in_memory_lifecycle() {
     assert_eq!(phases[1].phase, "design");
     assert_eq!(phases[1].duration_ms, Some(4000));
 
-    // Verify latest phase logs query
     let latest = store
         .query_latest_phase_logs("T70")
         .expect("query latest phase logs");
@@ -564,18 +584,15 @@ fn test_sqlite_commentary_lifecycle() {
         })
         .expect("record commentary");
 
-    // Query all commentary
     let all = store.query_commentary("T72").expect("query commentary");
     assert_eq!(all.len(), 2);
     assert!(!all[0].consumed);
 
-    // Query unconsumed for "implement"
     let unconsumed = store
         .query_unconsumed_commentary("T72", "implement")
         .expect("query unconsumed");
     assert_eq!(unconsumed.len(), 2);
 
-    // Mark first consumed
     store.mark_commentary_consumed(id1).expect("mark consumed");
     let unconsumed_after = store
         .query_unconsumed_commentary("T72", "implement")
@@ -583,7 +600,6 @@ fn test_sqlite_commentary_lifecycle() {
     assert_eq!(unconsumed_after.len(), 1);
     assert_eq!(unconsumed_after[0].commentary, "Maintain strict types");
 
-    // Mark all consumed
     store
         .mark_all_commentary_consumed("T72")
         .expect("mark all consumed");
@@ -592,7 +608,6 @@ fn test_sqlite_commentary_lifecycle() {
         .expect("query unconsumed none");
     assert!(unconsumed_none.is_empty());
 
-    // Reset consumed (e.g. on rerun)
     store
         .reset_commentary_consumed("T72")
         .expect("reset consumed");
@@ -606,7 +621,6 @@ fn test_sqlite_commentary_lifecycle() {
 fn test_sqlite_task_analytics() {
     let store = SqliteStore::open_in_memory().expect("open in memory db");
 
-    // Empty analytics for non-existent task
     let empty_analytics = store
         .query_task_analytics("T999")
         .expect("query empty analytics");
@@ -695,7 +709,6 @@ fn test_analytics_reads_legacy_phase_metadata_without_decoding_transcripts() {
         })
     );
 
-    // A BLOB catches accidental materialisation of the transcript as text.
     store
         .conn
         .lock()
@@ -751,13 +764,11 @@ fn test_sqlite_gate_overrides() {
 fn test_app_settings_lifecycle() {
     let store = SqliteStore::open_in_memory().expect("open in memory db");
 
-    // Defaults when empty
     let defaults = store.get_app_settings().expect("get defaults");
     assert_eq!(defaults.theme, "light");
     assert_eq!(defaults.parallelism, 1);
     assert_eq!(defaults.provider, "gemini");
 
-    // Update settings
     let mut prov_settings = BTreeMap::new();
     prov_settings.insert("claude".to_string(), "/etc/claude.json".to_string());
     prov_settings.insert("gemini".to_string(), "/etc/agy.json".to_string());
@@ -809,7 +820,6 @@ fn test_app_settings_lifecycle() {
         Some(r#"--effort high --tag "dev""#)
     );
 
-    // Direct get/set verification
     let val = store.get_setting("parallelism").expect("get setting");
     assert_eq!(val.as_deref(), Some("4"));
     let prov = store.get_setting("provider").expect("get setting");
@@ -820,10 +830,8 @@ fn test_app_settings_lifecycle() {
 fn test_task_cli_override_lifecycle() {
     let store = SqliteStore::open_in_memory().expect("open in memory db");
 
-    // Initial state is None
     assert_eq!(store.get_task_cli_override("T10").unwrap(), None);
 
-    // Set override
     store
         .set_task_cli_override("T10", Some("claude"))
         .expect("set override");
@@ -832,7 +840,6 @@ fn test_task_cli_override_lifecycle() {
         Some("claude")
     );
 
-    // Set another override
     store
         .set_task_cli_override("T11", Some("openai"))
         .expect("set override");
@@ -842,7 +849,6 @@ fn test_task_cli_override_lifecycle() {
     assert_eq!(all.get("T10").map(|s| s.as_str()), Some("claude"));
     assert_eq!(all.get("T11").map(|s| s.as_str()), Some("openai"));
 
-    // Clear override with "default" or None
     store
         .set_task_cli_override("T10", Some("default"))
         .expect("clear override");
@@ -859,108 +865,36 @@ fn test_task_cli_override_lifecycle() {
 fn test_task_archive_and_bin_lifecycle() {
     let store = SqliteStore::open_in_memory().expect("open in memory db");
 
-    // Current simulated time: 2026-11-12T12:00:00Z (unix secs: 1794484800)
     let now_secs: u64 = 1_794_484_800;
     let now_iso = "2026-11-12T12:00:00Z";
 
-    // T1: Completed 4 days ago (2026-11-08T12:00:00Z)
     let t1 = crate::model::TaskEntry {
-        code: crate::model::TaskCode::new("T1").unwrap(),
-        slug: "task-one".to_string(),
         title: "Task One".to_string(),
-        status: crate::model::TaskStatus::Completed,
-        priority: "HIGH".to_string(),
         created: "2026-11-08T10:00:00Z".to_string(),
         last_updated: "2026-11-08T12:00:00Z".to_string(),
-        description: None,
-        commit: None,
-        user_input: None,
-        paused: false,
-        pid: None,
-        blocked_by: Vec::new(),
-        mode: None,
-        cli_override: None,
-        archived: false,
-        started_at: None,
-        archived_at: None,
-        deleted_at: None,
-        target_repos: Vec::new(),
-        worktree_name: None,
-        worktree_path: None,
-        worktree_key: None,
-        branch: None,
-        rebase_on_complete: None,
-        merge_on_complete: None,
-        merged_at: None,
+        ..sample_task("T1", "task-one", crate::model::TaskStatus::Completed)
     };
 
-    // T2: Completed 1 day ago (2026-11-11T12:00:00Z)
     let t2 = crate::model::TaskEntry {
-        code: crate::model::TaskCode::new("T2").unwrap(),
-        slug: "task-two".to_string(),
         title: "Task Two".to_string(),
-        status: crate::model::TaskStatus::Completed,
-        priority: "HIGH".to_string(),
         created: "2026-11-11T10:00:00Z".to_string(),
         last_updated: "2026-11-11T12:00:00Z".to_string(),
-        description: None,
-        commit: None,
-        user_input: None,
-        paused: false,
-        pid: None,
-        blocked_by: Vec::new(),
-        mode: None,
-        cli_override: None,
-        archived: false,
-        started_at: None,
-        archived_at: None,
-        deleted_at: None,
-        target_repos: Vec::new(),
-        worktree_name: None,
-        worktree_path: None,
-        worktree_key: None,
-        branch: None,
-        rebase_on_complete: None,
-        merge_on_complete: None,
-        merged_at: None,
+        ..sample_task("T2", "task-two", crate::model::TaskStatus::Completed)
     };
 
-    // T3: Pending task
     let t3 = crate::model::TaskEntry {
-        code: crate::model::TaskCode::new("T3").unwrap(),
-        slug: "task-three".to_string(),
         title: "Task Three".to_string(),
-        status: crate::model::TaskStatus::Pending,
         priority: "MEDIUM".to_string(),
         created: "2026-11-05T10:00:00Z".to_string(),
         last_updated: "2026-11-05T12:00:00Z".to_string(),
-        description: None,
-        commit: None,
-        user_input: None,
         paused: true,
-        pid: None,
-        blocked_by: Vec::new(),
-        mode: None,
-        cli_override: None,
-        archived: false,
-        started_at: None,
-        archived_at: None,
-        deleted_at: None,
-        target_repos: Vec::new(),
-        worktree_name: None,
-        worktree_path: None,
-        worktree_key: None,
-        branch: None,
-        rebase_on_complete: None,
-        merge_on_complete: None,
-        merged_at: None,
+        ..sample_task("T3", "task-three", crate::model::TaskStatus::Pending)
     };
 
     store.upsert_task(&t1).unwrap();
     store.upsert_task(&t2).unwrap();
     store.upsert_task(&t3).unwrap();
 
-    // 1. Test auto-archiving tasks completed > 3 days ago
     let archived_count = store
         .archive_completed_tasks_older_than(3, now_secs, now_iso)
         .unwrap();
@@ -985,7 +919,6 @@ fn test_task_archive_and_bin_lifecycle() {
     assert!(!t2_loaded.archived);
     assert!(!t3_loaded.archived);
 
-    // 2. Test soft deleting T2 (moves to bin)
     store
         .soft_delete_task("T2", "2026-11-12T12:00:00Z")
         .unwrap();
@@ -997,18 +930,14 @@ fn test_task_archive_and_bin_lifecycle() {
     assert_eq!(bin_tasks.len(), 1);
     assert_eq!(bin_tasks[0].code.as_str(), "T2");
 
-    // 3. Test restoring T2 from bin
     store.restore_task("T2").unwrap();
     let active_after_restore = store.query_tasks().unwrap();
     assert_eq!(active_after_restore.len(), 3);
     assert!(store.query_bin_tasks().unwrap().is_empty());
 
-    // 4. Test 7-day retention purge
-    // Delete T1 with timestamp 8 days ago (2026-11-04T12:00:00Z)
     store
         .soft_delete_task("T1", "2026-11-04T12:00:00Z")
         .unwrap();
-    // Delete T3 with timestamp 2 days ago (2026-11-10T12:00:00Z)
     store
         .soft_delete_task("T3", "2026-11-10T12:00:00Z")
         .unwrap();
@@ -1019,7 +948,6 @@ fn test_task_archive_and_bin_lifecycle() {
     assert_eq!(purged.len(), 1);
     assert_eq!(purged[0].0, "T1");
 
-    // T1 is completely purged; T3 is still in bin (< 7 days)
     let remaining_bin = store.query_bin_tasks().unwrap();
     assert_eq!(remaining_bin.len(), 1);
     assert_eq!(remaining_bin[0].code.as_str(), "T3");
@@ -1029,7 +957,6 @@ fn test_task_archive_and_bin_lifecycle() {
 fn test_sqlite_latest_phase_logs_isolated_to_latest_run() {
     let store = SqliteStore::open_in_memory().expect("open in memory db");
 
-    // 1. Record old-run with review phase (pass)
     store
         .record_run_start(NewRunParams {
             run_id: "old-run",
@@ -1054,7 +981,6 @@ fn test_sqlite_latest_phase_logs_isolated_to_latest_run() {
         })
         .expect("record review phase");
 
-    // 2. Record new-run with same timestamp (deterministic tie-breaker via id DESC)
     store
         .record_run_start(NewRunParams {
             run_id: "new-run",
@@ -1079,7 +1005,6 @@ fn test_sqlite_latest_phase_logs_isolated_to_latest_run() {
         })
         .expect("record requirement phase");
 
-    // 3. Query latest phase logs for T1: must only return new-run requirement phase
     let latest = store.query_latest_phase_logs("T1").expect("query latest");
     assert_eq!(
         latest.len(),
@@ -1090,7 +1015,6 @@ fn test_sqlite_latest_phase_logs_isolated_to_latest_run() {
     assert_eq!(latest[0].phase, "requirement");
     assert_eq!(latest[0].verdict.as_deref(), Some("fail"));
 
-    // 4. Record empty-run: latest run with no phase rows yet
     store
         .record_run_start(NewRunParams {
             run_id: "empty-run",
@@ -1102,7 +1026,6 @@ fn test_sqlite_latest_phase_logs_isolated_to_latest_run() {
         })
         .expect("record empty-run");
 
-    // Must return empty vector and NOT fall back to new-run or old-run
     let empty_latest = store
         .query_latest_phase_logs("T1")
         .expect("query empty latest");
@@ -1111,7 +1034,6 @@ fn test_sqlite_latest_phase_logs_isolated_to_latest_run() {
         "Empty latest run must return empty phase list"
     );
 
-    // 5. Verify analytics agrees on execution identity
     let analytics = store.query_task_analytics("T1").expect("query analytics");
     assert_eq!(analytics.total_runs, 3);
     assert_eq!(analytics.latest_status, Some("running".into()));
@@ -1120,7 +1042,6 @@ fn test_sqlite_latest_phase_logs_isolated_to_latest_run() {
         "Analytics phase timings must match latest run"
     );
 
-    // 6. Explicit historical query returns old-run without alteration
     let historical = store.query_phase_logs("old-run").expect("query historical");
     assert_eq!(historical.len(), 1);
     assert_eq!(historical[0].run_id, "old-run");
@@ -1135,7 +1056,6 @@ fn test_sqlite_reconciles_legacy_orphaned_orchestrator_runs() {
 
     {
         let store = SqliteStore::open(&db_path).expect("open db");
-        // 1. Insert valid completed flow run
         store
             .record_run_start(NewRunParams {
                 run_id: "run-flow-1",
@@ -1163,7 +1083,6 @@ fn test_sqlite_reconciles_legacy_orphaned_orchestrator_runs() {
             .record_run_complete("run-flow-1", "completed", "2026-11-20T10:00:06Z", 6000)
             .expect("record flow run complete");
 
-        // 2. Insert orphaned legacy orchestrator run with status 'running' and no phases
         store
             .record_run_start(NewRunParams {
                 run_id: "run-orchestrator-phantom",
@@ -1179,7 +1098,6 @@ fn test_sqlite_reconciles_legacy_orphaned_orchestrator_runs() {
         assert_eq!(runs_before.len(), 2);
     }
 
-    // 3. Re-open store to trigger configure_and_migrate reconciliation
     let reopened_store = SqliteStore::open(&db_path).expect("reopen db");
     let runs_after = reopened_store
         .query_task_runs("T1")
@@ -1202,7 +1120,6 @@ fn test_sqlite_reconciles_legacy_orphaned_orchestrator_runs() {
 fn test_sqlite_query_task_phase_logs_by_run() {
     let store = SqliteStore::open_in_memory().expect("open in memory db");
 
-    // 1. T1 run with phase log
     store
         .record_run_start(NewRunParams {
             run_id: "run-T1-1",
@@ -1227,7 +1144,6 @@ fn test_sqlite_query_task_phase_logs_by_run() {
         })
         .expect("record phase T1");
 
-    // 2. T2 run with phase log
     store
         .record_run_start(NewRunParams {
             run_id: "run-T2-1",
@@ -1252,7 +1168,6 @@ fn test_sqlite_query_task_phase_logs_by_run() {
         })
         .expect("record phase T2");
 
-    // 3. T1 owned empty run (no phases)
     store
         .record_run_start(NewRunParams {
             run_id: "run-T1-empty",
@@ -1264,7 +1179,6 @@ fn test_sqlite_query_task_phase_logs_by_run() {
         })
         .expect("record empty run T1");
 
-    // Querying T1 with owned run-T1-1 returns phase logs
     let t1_phases = store
         .query_task_phase_logs_by_run("T1", "run-T1-1")
         .expect("query T1")
@@ -1273,7 +1187,6 @@ fn test_sqlite_query_task_phase_logs_by_run() {
     assert_eq!(t1_phases[0].task_code, "T1");
     assert_eq!(t1_phases[0].run_id, "run-T1-1");
 
-    // Querying T2 with owned run-T2-1 returns phase logs
     let t2_phases = store
         .query_task_phase_logs_by_run("T2", "run-T2-1")
         .expect("query T2")
@@ -1282,19 +1195,16 @@ fn test_sqlite_query_task_phase_logs_by_run() {
     assert_eq!(t2_phases[0].task_code, "T2");
     assert_eq!(t2_phases[0].run_id, "run-T2-1");
 
-    // Querying T1 with foreign run-T2-1 returns None!
     let foreign_result = store
         .query_task_phase_logs_by_run("T1", "run-T2-1")
         .expect("query foreign run");
     assert!(foreign_result.is_none(), "Foreign run must return None");
 
-    // Querying T1 with unknown run returns None!
     let unknown_result = store
         .query_task_phase_logs_by_run("T1", "non-existent-run")
         .expect("query unknown run");
     assert!(unknown_result.is_none(), "Unknown run must return None");
 
-    // Querying T1 with owned empty run returns Some(empty vector)
     let empty_result = store
         .query_task_phase_logs_by_run("T1", "run-T1-empty")
         .expect("query empty run")
@@ -1309,7 +1219,6 @@ fn test_sqlite_query_task_phase_logs_by_run() {
 fn test_t110_save_web_application_settings_atomically() {
     let store = SqliteStore::open_in_memory().unwrap();
 
-    // 1. Initial complete configuration
     let initial = AppSettings {
         theme: "light".to_string(),
         parallelism: 2,
@@ -1329,7 +1238,6 @@ fn test_t110_save_web_application_settings_atomically() {
     store.update_app_settings(&initial).unwrap();
     assert_eq!(store.get_app_settings().unwrap(), initial);
 
-    // 2. Install fault trigger on late field 'provider'
     {
         let conn = store.conn.lock().unwrap();
         conn.execute_batch(
@@ -1344,7 +1252,6 @@ fn test_t110_save_web_application_settings_atomically() {
         .unwrap();
     }
 
-    // 3. Attempt update with theme: dark, parallelism: 8, provider: codex
     let mut target = initial.clone();
     target.theme = "dark".to_string();
     target.parallelism = 8;
@@ -1356,14 +1263,12 @@ fn test_t110_save_web_application_settings_atomically() {
         "Expected failure from trigger, got: {err}"
     );
 
-    // 4. Verification: EVERY value and its metadata must remain at previous state
     let current = store.get_app_settings().unwrap();
     assert_eq!(current, initial);
     assert_eq!(current.theme, "light");
     assert_eq!(current.parallelism, 2);
     assert_eq!(current.provider, "gemini");
 
-    // 5. Remove trigger and update again -> succeeds completely
     {
         let conn = store.conn.lock().unwrap();
         conn.execute_batch("DROP TRIGGER fail_provider;").unwrap();
@@ -1381,7 +1286,6 @@ fn test_t110_save_web_application_settings_atomically() {
 fn test_t114_db_phase_replay_and_after_queries() {
     let store = SqliteStore::open_in_memory().unwrap();
 
-    // 0 records initially
     assert_eq!(
         store
             .query_initial_phase_replay("T1", "run-1", 50)
@@ -1397,7 +1301,6 @@ fn test_t114_db_phase_replay_and_after_queries() {
         0
     );
 
-    // Insert 60 records for T1 / run-1
     for i in 1..=60 {
         store
             .record_phase_log(NewPhaseLogParams {
@@ -1414,7 +1317,6 @@ fn test_t114_db_phase_replay_and_after_queries() {
             .unwrap();
     }
 
-    // Insert 5 records for T2 / run-1 (different task)
     for i in 1..=5 {
         store
             .record_phase_log(NewPhaseLogParams {
@@ -1431,7 +1333,6 @@ fn test_t114_db_phase_replay_and_after_queries() {
             .unwrap();
     }
 
-    // Initial replay with limit 50 -> returns the 50 most recent records in ASC order
     let replay = store.query_initial_phase_replay("T1", "run-1", 50).unwrap();
     assert_eq!(replay.len(), 50);
     assert_eq!(
@@ -1443,7 +1344,6 @@ fn test_t114_db_phase_replay_and_after_queries() {
         Some("output 60")
     );
 
-    // Incremental after query with limit 50 starting at after_id: 0
     let batch1 = store.query_phase_logs_after("T1", "run-1", 0, 50).unwrap();
     assert_eq!(batch1.len(), 50);
     assert_eq!(
@@ -1456,7 +1356,6 @@ fn test_t114_db_phase_replay_and_after_queries() {
     );
     let last_id = batch1.last().unwrap().id;
 
-    // Next page from last_id with limit 50
     let batch2 = store
         .query_phase_logs_after("T1", "run-1", last_id, 50)
         .unwrap();
@@ -1470,7 +1369,6 @@ fn test_t114_db_phase_replay_and_after_queries() {
         Some("output 60")
     );
 
-    // Subsequent query with highest id -> empty
     let batch3 = store
         .query_phase_logs_after("T1", "run-1", batch2.last().unwrap().id, 50)
         .unwrap();
@@ -1482,40 +1380,14 @@ fn test_t117_hard_delete_purges_transcripts_overrides_and_preserves_unrelated() 
     let store = SqliteStore::open_in_memory().expect("open in memory db");
 
     let make_task = |code: &str, slug: &str| crate::model::TaskEntry {
-        code: crate::model::TaskCode::new(code).unwrap(),
-        slug: slug.to_string(),
-        title: format!("Task {code}"),
-        status: crate::model::TaskStatus::Completed,
-        priority: "HIGH".to_string(),
         created: "2026-11-20T10:00:00Z".to_string(),
         last_updated: "2026-11-20T12:00:00Z".to_string(),
-        description: None,
-        commit: None,
-        user_input: None,
-        paused: false,
-        pid: None,
-        blocked_by: Vec::new(),
-        mode: None,
-        cli_override: None,
-        archived: false,
-        started_at: None,
-        archived_at: None,
-        deleted_at: None,
-        target_repos: Vec::new(),
-        worktree_name: None,
-        worktree_path: None,
-        worktree_key: None,
-        branch: None,
-        rebase_on_complete: None,
-        merge_on_complete: None,
-        merged_at: None,
+        ..sample_task(code, slug, crate::model::TaskStatus::Completed)
     };
 
-    // 1. Create T1 and T2
     store.upsert_task(&make_task("T1", "task-one")).unwrap();
     store.upsert_task(&make_task("T2", "task-two")).unwrap();
 
-    // 2. Populate T1 execution data
     store
         .record_run_start(NewRunParams {
             run_id: "run-t1-1",
@@ -1541,7 +1413,6 @@ fn test_t117_hard_delete_purges_transcripts_overrides_and_preserves_unrelated() 
         })
         .unwrap();
 
-    // Orphan phase log for T1 with no run row
     store
         .record_phase_log(NewPhaseLogParams {
             run_id: "run-t1-orphan",
@@ -1577,7 +1448,6 @@ fn test_t117_hard_delete_purges_transcripts_overrides_and_preserves_unrelated() 
             .unwrap();
     }
 
-    // 3. Populate T2 execution data and control settings
     store
         .record_run_start(NewRunParams {
             run_id: "run-t2-1",
@@ -1611,7 +1481,6 @@ fn test_t117_hard_delete_purges_transcripts_overrides_and_preserves_unrelated() 
     };
     store.update_app_settings(&initial_settings).unwrap();
 
-    // 4. Soft-delete T1 and verify history preserved before hard purge
     store
         .soft_delete_task("T1", "2026-11-20T12:00:00Z")
         .unwrap();
@@ -1621,10 +1490,8 @@ fn test_t117_hard_delete_purges_transcripts_overrides_and_preserves_unrelated() 
         Some("openai")
     );
 
-    // 5. Hard delete T1
     store.hard_delete_task("T1").expect("hard delete T1");
 
-    // 6. Verify T1 records are completely purged
     assert!(!store
         .query_tasks()
         .unwrap()
@@ -1643,7 +1510,6 @@ fn test_t117_hard_delete_purges_transcripts_overrides_and_preserves_unrelated() 
     assert!(store.query_task_artifacts("T1").unwrap().is_empty());
     assert!(store.query_commentary("T1").unwrap().is_empty());
 
-    // 7. Verify T2 and app settings remain untouched
     assert!(store
         .query_tasks()
         .unwrap()
@@ -1663,33 +1529,10 @@ fn test_t117_hard_delete_atomic_rollback_on_failure() {
     let store = SqliteStore::open_in_memory().expect("open in memory db");
 
     let make_task = |code: &str, slug: &str| crate::model::TaskEntry {
-        code: crate::model::TaskCode::new(code).unwrap(),
-        slug: slug.to_string(),
-        title: format!("Task {code}"),
-        status: crate::model::TaskStatus::InProgress,
         priority: "MEDIUM".to_string(),
         created: "2026-11-21T10:00:00Z".to_string(),
         last_updated: "2026-11-21T12:00:00Z".to_string(),
-        description: None,
-        commit: None,
-        user_input: None,
-        paused: false,
-        pid: None,
-        blocked_by: Vec::new(),
-        mode: None,
-        cli_override: None,
-        archived: false,
-        started_at: None,
-        archived_at: None,
-        deleted_at: None,
-        target_repos: Vec::new(),
-        worktree_name: None,
-        worktree_path: None,
-        worktree_key: None,
-        branch: None,
-        rebase_on_complete: None,
-        merge_on_complete: None,
-        merged_at: None,
+        ..sample_task(code, slug, crate::model::TaskStatus::InProgress)
     };
 
     store.upsert_task(&make_task("T3", "task-three")).unwrap();
@@ -1720,7 +1563,6 @@ fn test_t117_hard_delete_atomic_rollback_on_failure() {
 
     store.set_task_cli_override("T3", Some("qwen")).unwrap();
 
-    // Install aborting trigger on tasks table
     {
         let conn = store.conn.lock().unwrap();
         conn.execute_batch(
@@ -1729,14 +1571,12 @@ fn test_t117_hard_delete_atomic_rollback_on_failure() {
             .unwrap();
     }
 
-    // Hard delete should fail
     let result = store.hard_delete_task("T3");
     assert!(
         result.is_err(),
         "hard delete must propagate trigger failure"
     );
 
-    // Verify atomic rollback preserved all T3 records
     assert!(store
         .query_tasks()
         .unwrap()
@@ -1748,7 +1588,6 @@ fn test_t117_hard_delete_atomic_rollback_on_failure() {
         Some("qwen")
     );
 
-    // Remove trigger and retry
     {
         let conn = store.conn.lock().unwrap();
         conn.execute_batch("DROP TRIGGER abort_delete_on_tasks;")
@@ -1772,37 +1611,10 @@ fn test_t118_retention_and_archive_validate_offsets_and_report_invalid_timestamp
     let store = SqliteStore::open_in_memory().expect("open in memory db");
 
     let make_task = |code: &str, slug: &str, last_updated: &str| crate::model::TaskEntry {
-        code: crate::model::TaskCode::new(code).unwrap(),
-        slug: slug.to_string(),
-        title: format!("Task {code}"),
-        status: crate::model::TaskStatus::Completed,
-        priority: "HIGH".to_string(),
-        created: "2026-11-01T00:00:00Z".to_string(),
         last_updated: last_updated.to_string(),
-        description: None,
-        commit: None,
-        user_input: None,
-        paused: false,
-        pid: None,
-        blocked_by: Vec::new(),
-        mode: None,
-        cli_override: None,
-        archived: false,
-        started_at: None,
-        archived_at: None,
-        deleted_at: None,
-        target_repos: Vec::new(),
-        worktree_name: None,
-        worktree_path: None,
-        worktree_key: None,
-        branch: None,
-        rebase_on_complete: None,
-        merge_on_complete: None,
-        merged_at: None,
+        ..sample_task(code, slug, crate::model::TaskStatus::Completed)
     };
 
-    // 1. Recycle-bin retention with offset and invalid timestamps
-    // T1: soft deleted at 2026-11-01T00:00:00-11:00 == 2026-11-01T11:00:00Z
     store
         .upsert_task(&make_task("T1", "offset-bin", "2026-11-01T00:00:00Z"))
         .unwrap();
@@ -1810,7 +1622,6 @@ fn test_t118_retention_and_archive_validate_offsets_and_report_invalid_timestamp
         .soft_delete_task("T1", "2026-11-01T00:00:00-11:00")
         .unwrap();
 
-    // T2: impossible calendar date
     store
         .upsert_task(&make_task("T2", "bad-date-bin", "2026-11-01T00:00:00Z"))
         .unwrap();
@@ -1818,7 +1629,6 @@ fn test_t118_retention_and_archive_validate_offsets_and_report_invalid_timestamp
         .soft_delete_task("T2", "2026-02-31T00:00:00Z")
         .unwrap();
 
-    // T3: malformed separators / trailing garbage
     store
         .upsert_task(&make_task("T3", "garbage-bin", "2026-11-01T00:00:00Z"))
         .unwrap();
@@ -1826,7 +1636,6 @@ fn test_t118_retention_and_archive_validate_offsets_and_report_invalid_timestamp
         .soft_delete_task("T3", "2026/11/01X00:00:00garbage")
         .unwrap();
 
-    // At 2026-11-08T00:00:00Z only 157 hours elapsed for T1 (< 168h / 7 days)
     let now_157h =
         crate::traits::SystemClock::parse_iso8601_strict("2026-11-08T00:00:00Z").unwrap();
     let report_157 = store.purge_expired_bin_detailed(7, now_157h).unwrap();
@@ -1844,13 +1653,11 @@ fn test_t118_retention_and_archive_validate_offsets_and_report_invalid_timestamp
         .iter()
         .any(|d| d.task_code == "T3" && d.field == "deleted_at"));
 
-    // At 2026-11-08T10:59:59Z still 1 second short of 7 full days
     let now_almost =
         crate::traits::SystemClock::parse_iso8601_strict("2026-11-08T10:59:59Z").unwrap();
     let report_almost = store.purge_expired_bin_detailed(7, now_almost).unwrap();
     assert!(report_almost.purged.is_empty());
 
-    // At 2026-11-08T11:00:00Z exactly 168 hours elapsed -> T1 purges, T2 & T3 preserved
     let now_168h =
         crate::traits::SystemClock::parse_iso8601_strict("2026-11-08T11:00:00Z").unwrap();
     let report_168 = store.purge_expired_bin_detailed(7, now_168h).unwrap();
@@ -1861,12 +1668,9 @@ fn test_t118_retention_and_archive_validate_offsets_and_report_invalid_timestamp
     let remaining_bin = store.query_bin_tasks().unwrap();
     assert_eq!(remaining_bin.len(), 2);
 
-    // 2. Automatic archival respects offset timestamps and skips invalid ones with diagnostics
-    // T4: completed at 2026-11-05T00:00:00-11:00 == 2026-11-05T11:00:00Z (at 11-08T00:00Z only 61h < 72h)
     store
         .upsert_task(&make_task("T4", "offset-arch", "2026-11-05T00:00:00-11:00"))
         .unwrap();
-    // T5: invalid naive timestamp (missing timezone)
     store
         .upsert_task(&make_task("T5", "naive-arch", "2026-11-01T00:00:00"))
         .unwrap();
@@ -1879,7 +1683,6 @@ fn test_t118_retention_and_archive_validate_offsets_and_report_invalid_timestamp
     assert_eq!(arch_early.skipped_invalid[0].task_code, "T5");
     assert_eq!(arch_early.skipped_invalid[0].field, "last_updated");
 
-    // At 2026-11-08T11:00:00Z exactly 72h elapsed for T4 -> T4 archived, T5 still untouched
     let arch_due = store
         .archive_completed_tasks_older_than_detailed(3, now_168h, "2026-11-08T11:00:00Z")
         .unwrap();
@@ -1904,39 +1707,15 @@ fn test_t221_import_tasks_rolls_back_all_changes_on_row_failure_and_recovers_on_
     let store = SqliteStore::open_in_memory().unwrap();
 
     let make_task = |code: &str, slug: &str, title: &str, created: &str| crate::model::TaskEntry {
-        code: crate::model::TaskCode::new(code).unwrap(),
-        slug: slug.to_string(),
         title: title.to_string(),
-        status: TaskStatus::TaskStarted,
         priority: "MEDIUM".to_string(),
         created: created.to_string(),
         last_updated: "2026-10-02T00:00:00Z".to_string(),
-        description: None,
-        commit: None,
-        user_input: None,
-        paused: false,
-        pid: None,
-        blocked_by: Vec::new(),
-        mode: None,
-        cli_override: None,
-        archived: false,
-        started_at: None,
-        archived_at: None,
-        deleted_at: None,
-        target_repos: Vec::new(),
-        worktree_name: None,
-        worktree_path: None,
-        worktree_key: None,
-        branch: None,
-        rebase_on_complete: None,
-        merge_on_complete: None,
-        merged_at: None,
+        ..sample_task(code, slug, TaskStatus::TaskStarted)
     };
 
-    // Empty slice is a no-op
     assert_eq!(store.import_tasks(&[]).unwrap(), 0);
 
-    // Seed existing T1 (archived with lifecycle timestamp) and soft-deleted T4
     let mut t1_initial = make_task("T1", "existing-one", "Original T1", "2026-10-01T00:00:00Z");
     t1_initial.archived = true;
     t1_initial.archived_at = Some("2026-10-05T00:00:00Z".to_string());
@@ -1948,7 +1727,6 @@ fn test_t221_import_tasks_rolls_back_all_changes_on_row_failure_and_recovers_on_
         .soft_delete_task("T4", "2026-10-06T00:00:00Z")
         .unwrap();
 
-    // Inject a failure on T3 insertion after T1 (update) and T2 (insert)
     {
         let conn = store.conn.lock().unwrap();
         conn.execute_batch(
@@ -1970,7 +1748,6 @@ fn test_t221_import_tasks_rolls_back_all_changes_on_row_failure_and_recovers_on_
 
     let batch = vec![t1_updated, t2_new, t3_fail, t4_without_deleted];
 
-    // 1. Direct slice import fails on T3 and rolls back T1 update and T2 insert
     let err = store.import_tasks(&batch).unwrap_err().to_string();
     assert!(
         err.contains("T3") && err.contains("injected T3 failure"),
@@ -2000,7 +1777,6 @@ fn test_t221_import_tasks_rolls_back_all_changes_on_row_failure_and_recovers_on_
         Some("2026-10-06T00:00:00Z")
     );
 
-    // 2. Path-based migrate_tasks_from_index shares the same atomic rollback
     let tmp = tempfile::tempdir().unwrap();
     let index_path = tmp.path().join("index.json");
     crate::queue::TaskQueue::save_index(&index_path, &batch).unwrap();
@@ -2011,7 +1787,6 @@ fn test_t221_import_tasks_rolls_back_all_changes_on_row_failure_and_recovers_on_
     assert!(migrate_err.contains("T3"));
     assert_eq!(store.query_tasks().unwrap().len(), 1);
 
-    // 3. Drop the trigger and retry against the same store
     {
         let conn = store.conn.lock().unwrap();
         conn.execute_batch("DROP TRIGGER fail_t3_insert;").unwrap();
@@ -2033,7 +1808,6 @@ fn test_t221_import_tasks_rolls_back_all_changes_on_row_failure_and_recovers_on_
     assert!(tasks_after_retry.iter().any(|t| t.code.as_str() == "T2"));
     assert!(tasks_after_retry.iter().any(|t| t.code.as_str() == "T3"));
 
-    // T4 preserved its SQLite deleted_at via COALESCE while accepting title update
     let bin_after_retry = store.query_bin_tasks().unwrap();
     assert_eq!(bin_after_retry.len(), 1);
     assert_eq!(bin_after_retry[0].code.as_str(), "T4");
@@ -2052,38 +1826,13 @@ fn test_t255_legacy_adoption_proven_single_queue_including_wal_and_concurrency()
     std::fs::create_dir_all(&alpha).unwrap();
 
     let t1_alpha = crate::model::TaskEntry {
-        code: crate::model::TaskCode::new("T1").unwrap(),
-        slug: "alpha-feature".to_string(),
         title: "Alpha Task".to_string(),
-        status: TaskStatus::TaskStarted,
-        priority: "HIGH".to_string(),
-        created: "2026-11-01T00:00:00Z".to_string(),
         last_updated: "2026-11-02T00:00:00Z".to_string(),
-        description: None,
-        commit: None,
-        user_input: None,
-        paused: false,
-        pid: None,
-        blocked_by: Vec::new(),
-        mode: None,
-        cli_override: None,
-        archived: false,
-        started_at: None,
-        archived_at: None,
-        deleted_at: None,
-        target_repos: Vec::new(),
-        worktree_name: None,
-        worktree_path: None,
-        worktree_key: None,
-        branch: None,
-        rebase_on_complete: None,
-        merge_on_complete: None,
-        merged_at: None,
+        ..sample_task("T1", "alpha-feature", TaskStatus::TaskStarted)
     };
     crate::queue::TaskQueue::save_index(&alpha.join("index.json"), std::slice::from_ref(&t1_alpha))
         .unwrap();
 
-    // Seed legacy <parent>/dusky.db in WAL mode with an open connection so WAL frames remain active
     let legacy_db = parent.join("dusky.db");
     let legacy_store = SqliteStore::open(&legacy_db).unwrap();
     legacy_store.upsert_task(&t1_alpha).unwrap();
@@ -2098,7 +1847,6 @@ fn test_t255_legacy_adoption_proven_single_queue_including_wal_and_concurrency()
         })
         .unwrap();
 
-    // Concurrent startup against the same queue must converge deterministically
     let barrier = Arc::new(std::sync::Barrier::new(4));
     let mut handles = Vec::new();
     for _ in 0..4 {
@@ -2118,7 +1866,6 @@ fn test_t255_legacy_adoption_proven_single_queue_including_wal_and_concurrency()
     }
     drop(legacy_store);
 
-    // Adopted queue DB contains all historical tasks and runs; legacy DB is preserved untouched
     let alpha_db = alpha.join("dusky.db");
     assert!(alpha_db.is_file());
     assert!(legacy_db.is_file());
@@ -2130,7 +1877,6 @@ fn test_t255_legacy_adoption_proven_single_queue_including_wal_and_concurrency()
     assert_eq!(runs.len(), 1);
     assert_eq!(runs[0].run_id, "run-alpha-legacy-1");
 
-    // No leftover staging directories
     for entry in std::fs::read_dir(&alpha).unwrap().flatten() {
         let name = entry.file_name().to_string_lossy().to_string();
         assert!(
@@ -2139,13 +1885,11 @@ fn test_t255_legacy_adoption_proven_single_queue_including_wal_and_concurrency()
         );
     }
 
-    // Reopening alpha deterministically uses ExistingQueueDb
     assert_eq!(
         prepare_default_queue_database(&alpha).unwrap(),
         QueueDatabaseResolution::ExistingQueueDb(alpha_db)
     );
 
-    // Adding a new sibling beta after alpha has already adopted legacy DB starts fresh cleanly
     let beta = parent.join("beta");
     std::fs::create_dir_all(&beta).unwrap();
     let mut t1_beta = t1_alpha;
@@ -2173,36 +1917,13 @@ fn test_t255_legacy_adoption_proven_single_queue_including_wal_and_concurrency()
 #[test]
 fn test_t255_legacy_attribution_rejects_ambiguous_unproven_and_code_only_stores() {
     let make_task = |code: &str, slug: &str, created: &str| crate::model::TaskEntry {
-        code: crate::model::TaskCode::new(code).unwrap(),
-        slug: slug.to_string(),
         title: format!("Task {code} {slug}"),
-        status: TaskStatus::TaskStarted,
         priority: "MEDIUM".to_string(),
         created: created.to_string(),
         last_updated: created.to_string(),
-        description: None,
-        commit: None,
-        user_input: None,
-        paused: false,
-        pid: None,
-        blocked_by: Vec::new(),
-        mode: None,
-        cli_override: None,
-        archived: false,
-        started_at: None,
-        archived_at: None,
-        deleted_at: None,
-        target_repos: Vec::new(),
-        worktree_name: None,
-        worktree_path: None,
-        worktree_key: None,
-        branch: None,
-        rebase_on_complete: None,
-        merge_on_complete: None,
-        merged_at: None,
+        ..sample_task(code, slug, TaskStatus::TaskStarted)
     };
 
-    // 1. Merely matching task code (T1) with different slug must NOT adopt
     {
         let dir = tempfile::tempdir().unwrap();
         let alpha = dir.path().join("alpha");
@@ -2229,7 +1950,6 @@ fn test_t255_legacy_attribution_rejects_ambiguous_unproven_and_code_only_stores(
         assert!(!alpha.join("dusky.db").exists());
     }
 
-    // 2. Bare code-only run without distinguishing slug must NOT adopt
     {
         let dir = tempfile::tempdir().unwrap();
         let alpha = dir.path().join("alpha");
@@ -2258,7 +1978,6 @@ fn test_t255_legacy_attribution_rejects_ambiguous_unproven_and_code_only_stores(
         assert!(!alpha.join("dusky.db").exists());
     }
 
-    // 3. Mixed multi-queue legacy database is ambiguous for both queues
     {
         let dir = tempfile::tempdir().unwrap();
         let alpha = dir.path().join("alpha");
@@ -2290,7 +2009,6 @@ fn test_t255_legacy_attribution_rejects_ambiguous_unproven_and_code_only_stores(
         assert!(!beta.join("dusky.db").exists());
     }
 
-    // 4. Two sibling queues sharing identical (T1, shared-slug) are ambiguous
     {
         let dir = tempfile::tempdir().unwrap();
         let alpha = dir.path().join("alpha");
@@ -2322,7 +2040,6 @@ fn test_t255_legacy_attribution_rejects_ambiguous_unproven_and_code_only_stores(
         assert!(!alpha.join("dusky.db").exists());
     }
 
-    // 5. Empty legacy DB (no provenance) and corrupt legacy DB are preserved untouched
     {
         let dir = tempfile::tempdir().unwrap();
         let alpha = dir.path().join("alpha");
@@ -2351,7 +2068,6 @@ fn test_t281_sqlite_migration_adds_started_at_and_preserves_initial_value() {
     let dir = tempfile::tempdir().unwrap();
     let db_path = dir.path().join("legacy-no-started-at.db");
 
-    // Build a pre-T281 SQLite database whose `tasks` table omits `started_at`.
     {
         let conn = Connection::open(&db_path).unwrap();
         conn.execute_batch(
@@ -2388,7 +2104,6 @@ fn test_t281_sqlite_migration_adds_started_at_and_preserves_initial_value() {
             .unwrap();
     }
 
-    // Opening with SqliteStore must migrate `tasks.started_at` cleanly without data loss.
     let store = SqliteStore::open(&db_path).expect("migrate legacy DB cleanly");
     let loaded = store.query_tasks().unwrap();
     assert_eq!(loaded.len(), 1);
@@ -2398,7 +2113,6 @@ fn test_t281_sqlite_migration_adds_started_at_and_preserves_initial_value() {
         "legacy TASK_STARTED row without slot assignment must keep started_at = None"
     );
 
-    // Recording slot assignment sets started_at once.
     let first_start = "2026-12-16T08:30:00Z";
     store.record_task_started_at("T1", first_start).unwrap();
     assert_eq!(
@@ -2406,8 +2120,6 @@ fn test_t281_sqlite_migration_adds_started_at_and_preserves_initial_value() {
         Some(first_start)
     );
 
-    // Subsequent record_task_started_at calls or upserts (with None or a later timestamp)
-    // must preserve the initial slot-assignment timestamp.
     store
         .record_task_started_at("T1", "2026-12-16T09:45:00Z")
         .unwrap();
@@ -2440,7 +2152,6 @@ fn test_t293_finops_migration_adds_columns_to_legacy_phase_logs() {
     let dir = tempfile::tempdir().unwrap();
     let db_path = dir.path().join("legacy-no-finops.db");
 
-    // Build a pre-T293 SQLite database whose `phase_logs` table lacks FinOps columns.
     {
         let conn = Connection::open(&db_path).unwrap();
         conn.execute_batch(
@@ -2478,14 +2189,12 @@ fn test_t293_finops_migration_adds_columns_to_legacy_phase_logs() {
             .unwrap();
     }
 
-    // Opening with SqliteStore must migrate `phase_logs` cleanly and preserve legacy rows.
     let store = SqliteStore::open(&db_path).expect("migrate legacy phase_logs cleanly");
     let legacy_detail = store.query_task_finops("T10").expect("query legacy task");
     assert_eq!(legacy_detail.phases.len(), 1);
     assert_eq!(legacy_detail.summary.total_tokens, 0);
     assert_eq!(legacy_detail.summary.cost_usd, 0.0);
 
-    // Recording new FinOps usage works alongside the migrated legacy row.
     let usage = crate::provider::TokenUsage {
         input_tokens: Some(4000),
         output_tokens: Some(1000),
@@ -2526,7 +2235,6 @@ fn test_t301_sqlite_decomposition_migration_and_auto_decompose_default() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let db_path = tmp.path().join("legacy-pre-t301.db");
 
-    // Build a legacy tasks table omitting parent_code and scope.
     {
         let conn = Connection::open(&db_path).expect("open raw sqlite");
         conn.execute_batch(
@@ -2602,13 +2310,11 @@ fn test_t307_repositories_registry_and_slug_derivation() {
     std::fs::create_dir_all(&non_git).unwrap();
 
     let store = SqliteStore::open_in_memory().expect("in-memory sqlite");
-    // Non-Git directory must be rejected.
     assert!(matches!(
         store.register_repository("Plain", &non_git.to_string_lossy(), true),
         Err(StoreMutationError::InvalidInput(_))
     ));
 
-    // Register 8 Git repos to verify 7-colour pastel recycling (index 7 wraps back to 0).
     let mut ids = Vec::new();
     for i in 0..8 {
         let repo_dir = tmp.path().join(format!("repo-{i}"));
@@ -2620,11 +2326,9 @@ fn test_t307_repositories_registry_and_slug_derivation() {
         ids.push(rec.id);
     }
 
-    // Duplicate registration returns typed Conflict error.
     let dup = store.register_repository("Dup", &tmp.path().join("repo-0").to_string_lossy(), true);
     assert!(matches!(dup, Err(StoreMutationError::Conflict(_))));
 
-    // Update friendly name and selected flag.
     let updated = store
         .update_repository(&ids[0], Some("Payments API"), Some(false))
         .unwrap()
@@ -2632,7 +2336,6 @@ fn test_t307_repositories_registry_and_slug_derivation() {
     assert_eq!(updated.name, "Payments API");
     assert!(!updated.selected);
 
-    // Delete unregisters without touching files on disk.
     assert!(store.delete_repository(&ids[0]).unwrap());
     assert!(tmp.path().join("repo-0/.git").is_dir());
 }

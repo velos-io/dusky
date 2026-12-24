@@ -1,16 +1,12 @@
-//! Per-client throttling for task admission HTTP endpoints (start / resume / rerun / schedule run).
-
 use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-/// Stable JSON error code returned with HTTP 429 when the limit is exceeded.
 pub const ADMISSION_RATE_LIMITED_CODE: &str = "admission_rate_limited";
 
 const DEFAULT_LIMIT_PER_MINUTE: u32 = 60;
 const WINDOW: Duration = Duration::from_secs(60);
 
-/// Sliding one-minute window counter keyed by client identity.
 #[derive(Debug)]
 pub struct AdmissionRateLimiter {
     max_per_minute: u32,
@@ -37,7 +33,6 @@ impl AdmissionRateLimiter {
         self.max_per_minute
     }
 
-    /// Record one admission attempt. `0` disables limiting.
     pub fn try_admit(&self, client_key: &str) -> Result<(), &'static str> {
         if self.max_per_minute == 0 {
             return Ok(());

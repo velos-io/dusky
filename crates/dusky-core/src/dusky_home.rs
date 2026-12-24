@@ -1,28 +1,17 @@
-//! Default paths under the operator's Dusky home (`~/.dusky` by default).
-//!
-//! Queue artefacts (index, task folders, slots) live under
-//! `{dusky_home}/{project}/{worktree}/agent-work/log`. The wall orchestration
-//! database defaults to `{dusky_home}/dusky.db`.
-
 use crate::error::{OrchestratorError, Result};
 use crate::finops::canonical_project_identity;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-/// Override the Dusky home directory (default: `$HOME/.dusky`).
 pub const DUSKY_HOME_ENV: &str = "DUSKY_HOME";
-/// Override the wall orchestration SQLite database path (default: `{dusky_home}/dusky.db`).
 pub const WALL_DB_PATH_ENV: &str = "DUSKY_WALL_DB_PATH";
 
-/// Default worktree segment until repo→worktree mapping exists.
 pub const DEFAULT_WORKTREE: &str = "main";
 
-/// Resolve the Dusky home directory (`$DUSKY_HOME` or `$HOME/.dusky`).
 pub fn resolve_dusky_home_dir() -> Option<PathBuf> {
     resolve_dusky_home_dir_with(None)
 }
 
-/// Resolve Dusky home using an explicit override (tests) or environment (production).
 pub fn resolve_dusky_home_dir_with(override_home: Option<&Path>) -> Option<PathBuf> {
     if let Some(home) = override_home {
         return Some(home.to_path_buf());
@@ -55,7 +44,6 @@ fn home_dir() -> Option<PathBuf> {
     None
 }
 
-/// Sanitize a single path component (project or worktree directory name).
 pub fn sanitize_path_component(name: &str) -> String {
     let trimmed = name.trim();
     if trimmed.is_empty() {
@@ -178,9 +166,35 @@ fn copy_directory_tree_no_symlinks(src: &Path, dest: &Path, depth: usize) -> Res
     Ok(())
 }
 
-/// Copy in-repo `agent-work` queue data and `dusky*` files into the Dusky home layout when
-/// the external queue is still empty but the repository already has local state.
-/// Returns `Ok(true)` when queue files or `dusky*` sidecars were copied into Dusky home.
+fn copy_dusky_artifacts(local_agent_work: &Path, target_agent_work: &Path) -> Result<bool> {
+    fs::create_dir_all(target_agent_work).map_err(|e| OrchestratorError::Io {
+        context: format!("creating {}", target_agent_work.display()),
+        source: e,
+    })?;
+    let mut copied = false;
+    for entry in fs::read_dir(local_agent_work).map_err(|e| OrchestratorError::Io {
+        context: format!("reading {}", local_agent_work.display()),
+        source: e,
+    })? {
+        let entry = entry.map_err(|e| OrchestratorError::Io {
+            context: format!("reading entry in {}", local_agent_work.display()),
+            source: e,
+        })?;
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if !name.starts_with("dusky") {
+            continue;
+        }
+        copy_file_and_sqlite_sidecars(&path, &target_agent_work.join(name.as_ref()))?;
+        copied = true;
+    }
+    Ok(copied)
+}
+
 pub fn migrate_local_agent_work_if_needed(repo_root: &Path) -> Result<bool> {
     migrate_local_agent_work_if_needed_with(repo_root, None)
 }
@@ -216,28 +230,7 @@ pub fn migrate_local_agent_work_if_needed_with(
             .parent()
             .map(Path::to_path_buf)
             .unwrap_or_else(|| target_log.clone());
-        fs::create_dir_all(&target_agent_work).map_err(|e| OrchestratorError::Io {
-            context: format!("creating {}", target_agent_work.display()),
-            source: e,
-        })?;
-        for entry in fs::read_dir(&local_agent_work).map_err(|e| OrchestratorError::Io {
-            context: format!("reading {}", local_agent_work.display()),
-            source: e,
-        })? {
-            let entry = entry.map_err(|e| OrchestratorError::Io {
-                context: format!("reading entry in {}", local_agent_work.display()),
-                source: e,
-            })?;
-            let path = entry.path();
-            if !path.is_file() {
-                continue;
-            }
-            let name = entry.file_name();
-            let name = name.to_string_lossy();
-            if !name.starts_with("dusky") {
-                continue;
-            }
-            copy_file_and_sqlite_sidecars(&path, &target_agent_work.join(name.as_ref()))?;
+        if copy_dusky_artifacts(&local_agent_work, &target_agent_work)? {
             migrated = true;
         }
     }
@@ -245,7 +238,6 @@ pub fn migrate_local_agent_work_if_needed_with(
     Ok(migrated)
 }
 
-/// Copy a legacy wall database from in-repo `agent-work` when `~/.dusky/dusky.db` is absent.
 pub fn migrate_wall_database_if_needed(repo_root: &Path, wall_db: &Path) -> Result<()> {
     if wall_db.is_file() {
         return Ok(());
@@ -263,12 +255,10 @@ pub fn migrate_wall_database_if_needed(repo_root: &Path, wall_db: &Path) -> Resu
     Ok(())
 }
 
-/// Project segment under Dusky home (`~/.dusky/{project}`) for `repo_root`.
 pub fn project_home_dir_for_repo(repo_root: &Path) -> PathBuf {
     project_home_dir_for_repo_with(repo_root, None)
 }
 
-/// Project segment under Dusky home with optional home override (avoids env mutation in tests).
 pub fn project_home_dir_for_repo_with(repo_root: &Path, dusky_home: Option<&Path>) -> PathBuf {
     let home = resolve_dusky_home_dir_with(dusky_home).unwrap_or_else(|| PathBuf::from("."));
     let (_, project_name) = canonical_project_identity(repo_root);
@@ -276,12 +266,10 @@ pub fn project_home_dir_for_repo_with(repo_root: &Path, dusky_home: Option<&Path
     home.join(project)
 }
 
-/// Queue log directory for a named worktree (`main` or a Git-linked worktree name).
 pub fn log_dir_for_named_worktree(repo_root: &Path, worktree_name: &str) -> PathBuf {
     log_dir_for_named_worktree_with(repo_root, worktree_name, None)
 }
 
-/// Queue log directory with optional Dusky home override.
 pub fn log_dir_for_named_worktree_with(
     repo_root: &Path,
     worktree_name: &str,
@@ -294,17 +282,10 @@ pub fn log_dir_for_named_worktree_with(
         .join("log")
 }
 
-/// In-repository queue path (`<repo>/agent-work/log`).
 pub fn in_repo_queue_log_dir(repo_root: &Path) -> PathBuf {
     repo_root.join("agent-work").join("log")
 }
 
-/// Default active directory when the caller did not pass `--dir`.
-///
-/// Uses external Dusky home (`~/.dusky/{project}/main/agent-work/log`) and
-/// copies an existing in-repo queue when the external layout is still empty.
-/// Legacy repos with only `requirements/tasks` keep that path until they adopt
-/// `agent-work/log`.
 pub fn resolve_default_active_dir_for_repo(repo_root: &Path) -> PathBuf {
     if repo_root.join("requirements/tasks").is_dir() && !repo_root.join("agent-work/log").is_dir() {
         return repo_root.join("requirements/tasks");
@@ -312,19 +293,16 @@ pub fn resolve_default_active_dir_for_repo(repo_root: &Path) -> PathBuf {
     default_active_dir_for_repo(repo_root)
 }
 
-/// External Dusky home queue path for `repo_root` (migrates local `agent-work` when empty).
 pub fn default_active_dir_for_repo(repo_root: &Path) -> PathBuf {
     default_active_dir_for_repo_with(repo_root, None)
 }
 
-/// External queue path with optional Dusky home override (for tests).
 pub fn default_active_dir_for_repo_with(repo_root: &Path, dusky_home: Option<&Path>) -> PathBuf {
     let target = default_active_dir_for_repo_unchecked(repo_root, dusky_home);
     let _ = migrate_local_agent_work_if_needed_with(repo_root, dusky_home);
     target
 }
 
-/// Resolve the wall orchestration database path (`$DUSKY_WALL_DB_PATH` or `{dusky_home}/dusky.db`).
 pub fn resolve_wall_database_path() -> Option<PathBuf> {
     if let Ok(raw) = std::env::var(WALL_DB_PATH_ENV) {
         let trimmed = raw.trim();
@@ -342,7 +320,6 @@ pub fn resolve_wall_database_path() -> Option<PathBuf> {
 #[cfg(test)]
 pub(crate) static TEST_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-/// RAII restore for env vars mutated under [`TEST_ENV_LOCK`] (env parsing tests only).
 #[cfg(test)]
 pub(crate) struct EnvGuard {
     key: &'static str,

@@ -6,17 +6,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
-/// Default per-stream byte retention cap for child process output (512 KiB).
-///
-/// Each child stream (`stdout` and `stderr`) is bounded independently to this cap
-/// (at most 1 MiB combined per child process) while pipes continue draining to EOF.
-/// 512 KiB comfortably accommodates ordinary provider responses, quota JSON payloads,
-/// and Git output while keeping memory bounded under noisy or concurrent providers.
 pub const DEFAULT_MAX_CAPTURE_BYTES: usize = 512 * 1024;
 
 const PIPE_READ_CHUNK_BYTES: usize = 8 * 1024;
 
-/// Raw bytes retained from a single child stream together with discarded-byte count.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct StreamCapture {
     pub bytes: Vec<u8>,
@@ -30,7 +23,6 @@ impl StreamCapture {
     }
 }
 
-/// Bounded output collected from a completed child process.
 #[derive(Debug, Clone)]
 pub struct ProcessOutput {
     pub status: ExitStatus,
@@ -147,8 +139,6 @@ fn kill_process_group(pgid: u32) {
 #[cfg(not(unix))]
 fn kill_process_group(_pgid: u32) {}
 
-/// Drains `reader` until EOF, retaining at most `limit` raw bytes in order and
-/// counting any discarded excess bytes without allocating beyond `limit`.
 fn read_bounded_pipe<R: Read>(mut reader: R, limit: usize) -> std::io::Result<StreamCapture> {
     let mut bytes = Vec::new();
     let mut discarded_bytes = 0u64;
@@ -184,38 +174,110 @@ fn read_bounded_pipe<R: Read>(mut reader: R, limit: usize) -> std::io::Result<St
     })
 }
 
+fn build_command(spec: &CommandSpec) -> Result<(Command, Option<(Duration, Instant)>)> {
+    let mut cmd = Command::new(&spec.program);
+    cmd.args(&spec.args);
+    if let Some(ref cwd) = spec.cwd {
+        cmd.current_dir(cwd);
+    }
+    for (k, v) in &spec.envs {
+        cmd.env(k, v);
+    }
+
+    cmd.stdin(Stdio::null());
+    cmd.stdout(Stdio::piped());
+    cmd.stderr(Stdio::piped());
+
+    let deadline_info = match spec.timeout {
+        Some(timeout_duration) => {
+            let Some(deadline) = Instant::now().checked_add(timeout_duration) else {
+                return Err(OrchestratorError::StageFailed(format!(
+                    "provider timeout duration ({:?}) exceeds monotonic clock limit",
+                    timeout_duration
+                )));
+            };
+            #[cfg(unix)]
+            {
+                use std::os::unix::process::CommandExt;
+                cmd.process_group(0);
+            }
+            Some((timeout_duration, deadline))
+        }
+        None => None,
+    };
+
+    Ok((cmd, deadline_info))
+}
+
+fn wait_for_child_exit(
+    child: &mut std::process::Child,
+    child_id: u32,
+    program: &Path,
+    deadline_info: Option<(Duration, Instant)>,
+) -> Result<ExitStatus> {
+    match deadline_info {
+        Some((timeout_duration, deadline)) => loop {
+            match child.try_wait() {
+                Ok(Some(status)) => break Ok(status),
+                Ok(None) => {
+                    if Instant::now() >= deadline {
+                        kill_process_group(child_id);
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        break Err(OrchestratorError::Timeout {
+                            program: program.to_path_buf(),
+                            timeout: timeout_duration,
+                        });
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Err(e) => {
+                    kill_process_group(child_id);
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break Err(OrchestratorError::Io {
+                        context: format!("waiting on command {:?}", program),
+                        source: e,
+                    });
+                }
+            }
+        },
+        None => child.wait().map_err(|e| OrchestratorError::Io {
+            context: format!("waiting on command {:?}", program),
+            source: e,
+        }),
+    }
+}
+
+fn wait_for_pipes_to_drain(
+    child_id: u32,
+    program: &Path,
+    deadline_info: Option<(Duration, Instant)>,
+    pipes_finished: impl Fn() -> bool,
+) -> Result<()> {
+    match deadline_info {
+        Some((timeout_duration, deadline)) => loop {
+            if pipes_finished() {
+                break Ok(());
+            }
+
+            if Instant::now() >= deadline {
+                kill_process_group(child_id);
+                break Err(OrchestratorError::Timeout {
+                    program: program.to_path_buf(),
+                    timeout: timeout_duration,
+                });
+            }
+
+            std::thread::sleep(Duration::from_millis(10));
+        },
+        None => Ok(()),
+    }
+}
+
 impl ProcessRunner {
     pub fn run(spec: &CommandSpec) -> Result<ProcessOutput> {
-        let mut cmd = Command::new(&spec.program);
-        cmd.args(&spec.args);
-        if let Some(ref cwd) = spec.cwd {
-            cmd.current_dir(cwd);
-        }
-        for (k, v) in &spec.envs {
-            cmd.env(k, v);
-        }
-
-        cmd.stdin(Stdio::null());
-        cmd.stdout(Stdio::piped());
-        cmd.stderr(Stdio::piped());
-
-        let deadline_info = match spec.timeout {
-            Some(timeout_duration) => {
-                let Some(deadline) = Instant::now().checked_add(timeout_duration) else {
-                    return Err(OrchestratorError::StageFailed(format!(
-                        "provider timeout duration ({:?}) exceeds monotonic clock limit",
-                        timeout_duration
-                    )));
-                };
-                #[cfg(unix)]
-                {
-                    use std::os::unix::process::CommandExt;
-                    cmd.process_group(0);
-                }
-                Some((timeout_duration, deadline))
-            }
-            None => None,
-        };
+        let (mut cmd, deadline_info) = build_command(spec)?;
 
         let mut child = cmd.spawn().map_err(|e| OrchestratorError::Io {
             context: format!("spawning command {:?}", spec.program),
@@ -237,57 +299,11 @@ impl ProcessRunner {
                 None => Ok(StreamCapture::default()),
             });
 
-            let status = match deadline_info {
-                Some((timeout_duration, deadline)) => loop {
-                    match child.try_wait() {
-                        Ok(Some(status)) => break Ok(status),
-                        Ok(None) => {
-                            if Instant::now() >= deadline {
-                                kill_process_group(child_id);
-                                let _ = child.kill();
-                                let _ = child.wait();
-                                break Err(OrchestratorError::Timeout {
-                                    program: spec.program.clone(),
-                                    timeout: timeout_duration,
-                                });
-                            }
-                            std::thread::sleep(Duration::from_millis(10));
-                        }
-                        Err(e) => {
-                            kill_process_group(child_id);
-                            let _ = child.kill();
-                            let _ = child.wait();
-                            break Err(OrchestratorError::Io {
-                                context: format!("waiting on command {:?}", spec.program),
-                                source: e,
-                            });
-                        }
-                    }
-                },
-                None => child.wait().map_err(|e| OrchestratorError::Io {
-                    context: format!("waiting on command {:?}", spec.program),
-                    source: e,
-                }),
-            }?;
-
-            let drain_result = match deadline_info {
-                Some((timeout_duration, deadline)) => loop {
-                    if out_handle.is_finished() && err_handle.is_finished() {
-                        break Ok(());
-                    }
-
-                    if Instant::now() >= deadline {
-                        kill_process_group(child_id);
-                        break Err(OrchestratorError::Timeout {
-                            program: spec.program.clone(),
-                            timeout: timeout_duration,
-                        });
-                    }
-
-                    std::thread::sleep(Duration::from_millis(10));
-                },
-                None => Ok(()),
-            };
+            let status = wait_for_child_exit(&mut child, child_id, &spec.program, deadline_info)?;
+            let drain_result =
+                wait_for_pipes_to_drain(child_id, &spec.program, deadline_info, || {
+                    out_handle.is_finished() && err_handle.is_finished()
+                });
 
             let stdout_res = out_handle.join().map_err(|_| {
                 OrchestratorError::StageFailed(format!(
@@ -536,14 +552,12 @@ mod tests {
         assert!(plus_one.is_truncated());
         assert!(plus_one.bytes.capacity() <= 64);
 
-        // Zero-byte cap drains completely with zero heap allocation.
         let zero_cap = read_bounded_pipe(std::io::Cursor::new(b"discarded"), 0).unwrap();
         assert!(zero_cap.bytes.is_empty());
         assert_eq!(zero_cap.bytes.capacity(), 0);
         assert_eq!(zero_cap.discarded_bytes, 9);
         assert!(zero_cap.is_truncated());
 
-        // Invalid UTF-8 bytes are retained raw up to the cap without error.
         let raw_invalid = [0xFFu8, 0xFE, 0xC3, 0x28, 0x80, 0x81];
         let invalid = read_bounded_pipe(std::io::Cursor::new(raw_invalid), 4).unwrap();
         assert_eq!(invalid.bytes, vec![0xFF, 0xFE, 0xC3, 0x28]);
@@ -582,8 +596,6 @@ mod tests {
     #[test]
     #[cfg(unix)]
     fn test_t278_process_runner_bounds_noisy_streams_without_pipe_deadlock() {
-        // Emit 128 KiB (> standard 64 KiB OS pipe buffer) to BOTH stdout and stderr
-        // simultaneously, with a non-zero exit code, under both timed and untimed modes.
         let script = r#"
             head -c 131072 /dev/zero | tr '\0' 'A'
             head -c 131072 /dev/zero | tr '\0' 'E' >&2
@@ -610,7 +622,6 @@ mod tests {
             assert!(out.is_truncated());
         }
 
-        // Single-stream excess keeps the other stream complete and independent.
         let mut single = CommandSpec::new("sh");
         single
             .args([

@@ -3,7 +3,6 @@ fn test_t290_settings_api_validates_persists_and_forwards_session_mode() {
     let dir = tempfile::tempdir().unwrap();
     let db = crate::db::SqliteStore::open(dir.path().join("dusky.db")).unwrap();
 
-    // 1. Default session_mode is `build`
     let req_get = HttpRequest {
         method: HttpMethod::Get,
         path: "/api/settings".to_string(),
@@ -16,7 +15,6 @@ fn test_t290_settings_api_validates_persists_and_forwards_session_mode() {
     let initial: SettingsResponse = serde_json::from_slice(&resp_get.body).unwrap();
     assert_eq!(initial.session_mode, "build");
 
-    // 2. Update to `plan-build` succeeds and persists
     let req_ok = HttpRequest {
         method: HttpMethod::Post,
         path: "/api/settings".to_string(),
@@ -34,7 +32,6 @@ fn test_t290_settings_api_validates_persists_and_forwards_session_mode() {
     assert_eq!(saved.session_mode, "plan-build");
     assert_eq!(db.get_app_settings().unwrap().session_mode, "plan-build");
 
-    // 3. Invalid session_mode returns 400 Bad Request
     let req_bad = HttpRequest {
         method: HttpMethod::Post,
         path: "/api/settings".to_string(),
@@ -49,7 +46,6 @@ fn test_t290_settings_api_validates_persists_and_forwards_session_mode() {
     let resp_bad = HttpServer::handle_request_with_context(&req_bad, Some(&db), Some(dir.path()));
     assert_eq!(resp_bad.status, HttpStatus::BadRequest);
 
-    // 4. build_worker_command forwards --session-mode
     let cmd = HttpServer::build_worker_command(WorkerCommandParams {
         exe: Path::new("dusky"),
         repo_root: dir.path(),
@@ -72,7 +68,6 @@ fn test_t290_settings_api_validates_persists_and_forwards_session_mode() {
     let idx = args.iter().position(|a| a == "--session-mode").unwrap();
     assert_eq!(args[idx + 1], "plan-build");
 
-    // 5. Served UI includes the Flow Session Mode selector
     let resp_html = HttpServer::handle_request(&HttpRequest {
         method: HttpMethod::Get,
         path: "/".to_string(),
@@ -148,7 +143,6 @@ fn test_t293_finops_api_overview_task_detail_and_ui_overlay() {
     )
     .unwrap();
 
-    // 1. Default-deny provenance enforced on GET /api/finops
     let denied = HttpServer::handle_request_with_context(
         &HttpRequest {
             method: HttpMethod::Get,
@@ -162,7 +156,6 @@ fn test_t293_finops_api_overview_task_detail_and_ui_overlay() {
     );
     assert_eq!(denied.status, HttpStatus::Forbidden);
 
-    // 2. GET /api/finops returns workspace totals and task breakdown
     let resp_ov = HttpServer::handle_request_with_context(
         &HttpRequest {
             method: HttpMethod::Get,
@@ -183,7 +176,6 @@ fn test_t293_finops_api_overview_task_detail_and_ui_overlay() {
     assert_eq!(ov.total_cache_write_tokens, 500);
     assert!((ov.total_cost_usd - 0.06).abs() < 1e-6);
 
-    // 3. GET /api/tasks/T293/finops returns per-stage breakdown
     let resp_task = HttpServer::handle_request_with_context(
         &HttpRequest {
             method: HttpMethod::Get,
@@ -202,7 +194,6 @@ fn test_t293_finops_api_overview_task_detail_and_ui_overlay() {
     assert_eq!(detail.phases[1].phase, "implement");
     assert_eq!(detail.summary.total_tokens, 25800);
 
-    // 4. Served UI renders header icon, inspector icon, card action, and #finops-modal overlay
     let resp_html = HttpServer::handle_request(&HttpRequest {
         method: HttpMethod::Get,
         path: "/".into(),
@@ -247,7 +238,6 @@ fn test_t293_global_finops_api_aggregates_projects_and_drills_down() {
 
     std::env::set_var(crate::finops::FINOPS_DB_PATH_ENV, &global_db_path);
 
-    // Seed another project directly in ~/.dusky/finops.db
     let global_store = crate::finops::GlobalFinOpsStore::open(&global_db_path).unwrap();
     let other_usage = crate::provider::TokenUsage {
         input_tokens: Some(3000),
@@ -271,7 +261,6 @@ fn test_t293_global_finops_api_aggregates_projects_and_drills_down() {
         )
         .unwrap();
 
-    // Seed current project only in its local SQLite DB (verifying auto-sync on global query)
     let local_db = crate::db::SqliteStore::open_in_memory().unwrap();
     let cur_usage = crate::provider::TokenUsage {
         input_tokens: Some(5000),
@@ -298,7 +287,6 @@ fn test_t293_global_finops_api_aggregates_projects_and_drills_down() {
         )
         .unwrap();
 
-    // 1. GET /api/finops?scope=global syncs current project and returns both projects
     let resp_global = HttpServer::handle_request_with_context(
         &HttpRequest {
             method: HttpMethod::Get,
@@ -334,7 +322,6 @@ fn test_t293_global_finops_api_aggregates_projects_and_drills_down() {
         .expect("other-service present");
     assert!(!other_proj.is_current_project);
 
-    // 2. Drill down into other-service's task list from the current server
     let encoded_other = other_proj.project_root.replace('/', "%2F");
     let resp_other_tasks = HttpServer::handle_request_with_context(
         &HttpRequest {
@@ -353,7 +340,6 @@ fn test_t293_global_finops_api_aggregates_projects_and_drills_down() {
     assert_eq!(other_ov.tasks.len(), 1);
     assert_eq!(other_ov.tasks[0].task_code, "T77");
 
-    // 3. Drill down into other-service's T77 per-stage detail
     let resp_t77 = HttpServer::handle_request_with_context(
         &HttpRequest {
             method: HttpMethod::Get,
@@ -410,7 +396,6 @@ fn test_t291_settings_api_persists_and_forwards_mcp_all_phases() {
     let dir = tempfile::tempdir().unwrap();
     let db = crate::db::SqliteStore::open_in_memory().unwrap();
 
-    // Default is smart per-stage MCP (mcp_all_phases = false)
     let resp_get = HttpServer::handle_request_with_context(
         &HttpRequest {
             method: HttpMethod::Get,
@@ -426,7 +411,6 @@ fn test_t291_settings_api_persists_and_forwards_mcp_all_phases() {
     let initial: SettingsResponse = serde_json::from_slice(&resp_get.body).unwrap();
     assert!(!initial.mcp_all_phases);
 
-    // Opt in via POST /api/settings
     let resp_post = HttpServer::handle_request_with_context(
         &HttpRequest {
             method: HttpMethod::Post,
@@ -447,7 +431,6 @@ fn test_t291_settings_api_persists_and_forwards_mcp_all_phases() {
     assert!(updated.mcp_all_phases);
     assert!(db.get_app_settings().unwrap().mcp_all_phases);
 
-    // Worker command forwards --mcp-all-phases only when enabled
     let cmd_on = HttpServer::build_worker_command(WorkerCommandParams {
         exe: Path::new("dusky"),
         repo_root: dir.path(),
@@ -496,9 +479,29 @@ fn test_t291_settings_api_persists_and_forwards_mcp_all_phases() {
         "{args_off:?}"
     );
 
-    // Served UI renders the checkbox toggle
     let html = render_agentic_dev_ui();
     assert!(html.contains(r#"id="setting-mcp-all-phases""#));
+}
+
+fn started_task_admission(code: &str, pid: u32) -> TaskAdmission {
+    TaskAdmission::Started(StartTaskResponse {
+        status: "running".to_string(),
+        task_code: code.to_string(),
+        pid: Some(pid),
+        slot_index: Some(0),
+        message: "started".to_string(),
+        run_id: None,
+    })
+}
+
+fn setup_single_repo_fixture() -> (tempfile::TempDir, PathBuf, PathBuf, crate::db::SqliteStore) {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = tmp.path().join("repo");
+    let dir = repo.join("agent-work/log");
+    std::fs::create_dir_all(repo.join(".git")).unwrap();
+    std::fs::create_dir_all(&dir).unwrap();
+    let db = crate::db::SqliteStore::open(tmp.path().join("dusky.db")).unwrap();
+    (tmp, repo, dir, db)
 }
 
 #[test]
@@ -525,7 +528,6 @@ fn test_t296_single_slot_holds_when_active_task_is_blocked() {
         })
     };
 
-    // 1. T1 is blocked waiting for user input; T2 is queued -> T2 must NOT launch in single-slot mode
     std::fs::write(
         active_dir.join("index.json"),
         serde_json::to_string_pretty(&serde_json::json!([
@@ -540,14 +542,7 @@ fn test_t296_single_slot_holds_when_active_task_is_blocked() {
     let mut launched: Vec<String> = Vec::new();
     HttpServer::dispatch_waiting_tasks(&db, active_dir, |entry, _| {
         launched.push(entry.code.as_str().to_string());
-        Ok(TaskAdmission::Started(StartTaskResponse {
-            status: "running".to_string(),
-            task_code: entry.code.as_str().to_string(),
-            pid: Some(42000),
-            slot_index: Some(0),
-            message: "started".to_string(),
-            run_id: None,
-        }))
+        Ok(started_task_admission(entry.code.as_str(), 42000))
     });
     assert!(
         launched.is_empty(),
@@ -555,7 +550,6 @@ fn test_t296_single_slot_holds_when_active_task_is_blocked() {
     );
     assert_eq!(db.queued_tasks().unwrap(), vec!["T2".to_string()]);
 
-    // 2. Unpaused FAILED task holds single slot until resolved or paused (T318)
     std::fs::write(
         active_dir.join("index.json"),
         serde_json::to_string_pretty(&serde_json::json!([
@@ -567,21 +561,13 @@ fn test_t296_single_slot_holds_when_active_task_is_blocked() {
     .unwrap();
     HttpServer::dispatch_waiting_tasks(&db, active_dir, |entry, _| {
         launched.push(entry.code.as_str().to_string());
-        Ok(TaskAdmission::Started(StartTaskResponse {
-            status: "running".to_string(),
-            task_code: entry.code.as_str().to_string(),
-            pid: Some(42001),
-            slot_index: Some(0),
-            message: "started".to_string(),
-            run_id: None,
-        }))
+        Ok(started_task_admission(entry.code.as_str(), 42001))
     });
     assert!(
         launched.is_empty(),
         "queued T2 must not launch while unpaused T1 is FAILED: {launched:?}"
     );
 
-    // 2b. Pausing the FAILED task releases the single slot and promotes queued T2 (T318/D1)
     std::fs::write(
         active_dir.join("index.json"),
         serde_json::to_string_pretty(&serde_json::json!([
@@ -593,14 +579,7 @@ fn test_t296_single_slot_holds_when_active_task_is_blocked() {
     .unwrap();
     HttpServer::dispatch_waiting_tasks(&db, active_dir, |entry, _| {
         launched.push(entry.code.as_str().to_string());
-        Ok(TaskAdmission::Started(StartTaskResponse {
-            status: "running".to_string(),
-            task_code: entry.code.as_str().to_string(),
-            pid: Some(42002),
-            slot_index: Some(0),
-            message: "started".to_string(),
-            run_id: None,
-        }))
+        Ok(started_task_admission(entry.code.as_str(), 42002))
     });
     assert_eq!(
         launched,
@@ -609,7 +588,6 @@ fn test_t296_single_slot_holds_when_active_task_is_blocked() {
     );
     launched.clear();
 
-    // 3. Terminal COMPLETED task (even with stale userInput='waiting') never holds the single slot (T318/D2)
     std::fs::write(
         active_dir.join("index.json"),
         serde_json::to_string_pretty(&serde_json::json!([
@@ -621,14 +599,7 @@ fn test_t296_single_slot_holds_when_active_task_is_blocked() {
     .unwrap();
     HttpServer::dispatch_waiting_tasks(&db, active_dir, |entry, _| {
         launched.push(entry.code.as_str().to_string());
-        Ok(TaskAdmission::Started(StartTaskResponse {
-            status: "running".to_string(),
-            task_code: entry.code.as_str().to_string(),
-            pid: Some(42002),
-            slot_index: Some(0),
-            message: "started".to_string(),
-            run_id: None,
-        }))
+        Ok(started_task_admission(entry.code.as_str(), 42002))
     });
     assert_eq!(launched, vec!["T2".to_string()]);
 }
@@ -656,7 +627,6 @@ fn test_t297_completed_card_green_border_and_wider_settings_modal() {
 
 #[test]
 fn test_lateral_finops_modal_custom_session_select_and_docs_dialog() {
-    // 1. GET /docs serves the embedded offline User Guide HTML
     let docs_resp = HttpServer::handle_request(&HttpRequest {
         method: HttpMethod::Get,
         path: "/docs".into(),
@@ -670,8 +640,6 @@ fn test_lateral_finops_modal_custom_session_select_and_docs_dialog() {
     assert!(docs_html.contains("Zero-Proxy FinOps"));
     assert!(docs_html.contains("Smart Per-Stage MCP Policy"));
 
-    // 2. Served board UI includes lateral FinOps modal sizing, SVG refresh button,
-    //    custom CSS session-mode dropdown, and Help/Docs modal trigger + overlay.
     let ui_html = render_agentic_dev_ui();
     assert!(ui_html.contains(
         ".finops-modal-card {
@@ -767,7 +735,6 @@ fn test_lifecycle_metrics_inspector_tabs_and_custom_dropdowns() {
     let active_dir = tmp.path();
     let db = crate::db::SqliteStore::open_in_memory().expect("in-memory sqlite");
 
-    // Create a task via POST /api/tasks and verify created_at is recorded while started_at is None.
     let create_req = HttpRequest {
         method: HttpMethod::Post,
         path: "/api/tasks".into(),
@@ -779,7 +746,6 @@ fn test_lifecycle_metrics_inspector_tabs_and_custom_dropdowns() {
         HttpServer::handle_request_with_context(&create_req, Some(&db), Some(active_dir));
     assert_eq!(create_resp.status, HttpStatus::Created);
 
-    // Simulate a blocked interval in SQLite and verify accumulation.
     db.update_task_blocked_state("T1", true, "2026-12-17T06:00:00Z")
         .unwrap();
     db.update_task_blocked_state("T1", false, "2026-12-17T06:05:00Z")
@@ -790,7 +756,6 @@ fn test_lifecycle_metrics_inspector_tabs_and_custom_dropdowns() {
     assert_eq!(m.blocked_since, None);
     assert_eq!(m.blocked_duration_ms, 300_000);
 
-    // GET /api/tasks exposes created_at, backlog_duration_ms, and blocked_duration_ms.
     let list_req = HttpRequest {
         method: HttpMethod::Get,
         path: "/api/tasks".into(),
@@ -806,8 +771,6 @@ fn test_lifecycle_metrics_inspector_tabs_and_custom_dropdowns() {
     assert!(cards[0]["backlog_duration_ms"].as_u64().is_some());
     assert_eq!(cards[0]["blocked_duration_ms"].as_u64(), Some(300_000));
 
-    // Served UI checks: icon-only FinOps refresh, custom dropdowns for theme & provider,
-    // inspector lifecycle pills, requirement tab synthesis, and PASS verdicts.
     let ui_req = HttpRequest {
         method: HttpMethod::Get,
         path: "/".into(),
@@ -833,7 +796,6 @@ fn test_lifecycle_metrics_inspector_tabs_and_custom_dropdowns() {
 fn test_t301_settings_auto_decompose_and_worker_forwarding() {
     let db = crate::db::SqliteStore::open_in_memory().expect("in-memory sqlite");
 
-    // GET /api/settings defaults auto_decompose to true.
     let get_req = HttpRequest {
         method: HttpMethod::Get,
         path: "/api/settings".into(),
@@ -846,7 +808,6 @@ fn test_t301_settings_auto_decompose_and_worker_forwarding() {
     let initial: SettingsResponse = serde_json::from_slice(&get_resp.body).unwrap();
     assert!(initial.auto_decompose);
 
-    // POST /api/settings persists auto_decompose = false.
     let post_req = HttpRequest {
         method: HttpMethod::Post,
         path: "/api/settings".into(),
@@ -867,7 +828,6 @@ fn test_t301_settings_auto_decompose_and_worker_forwarding() {
     assert!(!updated.auto_decompose);
     assert!(!db.get_app_settings().unwrap().auto_decompose);
 
-    // Worker command forwards --no-auto-decompose when disabled and omits it when enabled.
     let tmp = tempfile::tempdir().unwrap();
     let cmd_disabled = HttpServer::build_worker_command(WorkerCommandParams {
         exe: Path::new("dusky"),
@@ -1233,7 +1193,6 @@ fn test_t308_multi_repo_aggregation_routing_and_worker_dispatch() {
     assert_eq!(rec_a.color_index, 0);
     assert_eq!(rec_b.color_index, 1);
 
-    // 1. Create a task in Alpha and a task in Beta via POST /api/tasks with repo_id.
     let create_a = HttpRequest {
         method: HttpMethod::Post,
         path: "/api/tasks".into(),
@@ -1286,7 +1245,6 @@ fn test_t308_multi_repo_aggregation_routing_and_worker_dispatch() {
     let beta_active = crate::dusky_home::default_active_dir_for_repo(&repo_b);
     assert!(beta_active.join("index.json").is_file());
 
-    // Unknown repo_id on POST /api/tasks returns 404.
     let create_unknown = HttpRequest {
         method: HttpMethod::Post,
         path: "/api/tasks".into(),
@@ -1306,7 +1264,6 @@ fn test_t308_multi_repo_aggregation_routing_and_worker_dispatch() {
     );
     assert_eq!(resp_unknown.status, HttpStatus::NotFound);
 
-    // 2. Aggregated GET /api/tasks returns both repos with repo metadata.
     let get_tasks = HttpRequest {
         method: HttpMethod::Get,
         path: "/api/tasks".into(),
@@ -1330,7 +1287,6 @@ fn test_t308_multi_repo_aggregation_routing_and_worker_dispatch() {
         && t["repo_color_index"] == 1
         && t["slug"] == "beta-init"));
 
-    // 3. Unselecting Beta hides Beta tasks cleanly.
     db.update_repository(&rec_b.id, None, Some(false)).unwrap();
     let resp_filtered = HttpServer::handle_request_with_execution_context(
         &get_tasks,
@@ -1343,7 +1299,6 @@ fn test_t308_multi_repo_aggregation_routing_and_worker_dispatch() {
     assert_eq!(filtered.len(), 1);
     assert_eq!(filtered[0]["repo_id"], rec_a.id);
 
-    // Unselecting Alpha returns an empty board.
     db.update_repository(&rec_a.id, None, Some(false)).unwrap();
     let resp_empty = HttpServer::handle_request_with_execution_context(
         &get_tasks,
@@ -1355,7 +1310,6 @@ fn test_t308_multi_repo_aggregation_routing_and_worker_dispatch() {
     let empty: Vec<serde_json::Value> = serde_json::from_slice(&resp_empty.body).unwrap();
     assert!(empty.is_empty());
 
-    // 4. ?repo=<repo_id> disambiguates overlapping T1 across Alpha and Beta.
     let alpha_task_dir = active_dir_a.join("T1-alpha-init");
     let beta_active = crate::dusky_home::default_active_dir_for_repo(&repo_b);
     let beta_task_dir = beta_active.join("T1-beta-init");
@@ -1397,7 +1351,6 @@ fn test_t308_multi_repo_aggregation_routing_and_worker_dispatch() {
     );
     assert_eq!(art_missing_resp.status, HttpStatus::NotFound);
 
-    // 5. Worker dispatch passes Beta's repo_root and active_dir cleanly.
     let beta_active_dir = crate::dusky_home::default_active_dir_for_repo(&repo_b);
     let cmd = HttpServer::build_worker_command(WorkerCommandParams {
         exe: Path::new("/usr/local/bin/dusky"),
@@ -1427,7 +1380,6 @@ fn test_t308_multi_repo_aggregation_routing_and_worker_dispatch() {
 #[test]
 fn test_t309_repositories_modal_pastel_accents_and_simplified_new_task_ui() {
     let html = render_agentic_dev_ui();
-    // 1. Top-bar Repositories button and modal
     assert!(html.contains(r#"id="repos-btn""#));
     assert!(html.contains(r#"id="repos-modal""#));
     assert!(html.contains(r#"id="add-repo-form""#));
@@ -1435,7 +1387,6 @@ fn test_t309_repositories_modal_pastel_accents_and_simplified_new_task_ui() {
     assert!(html.contains("function openReposModal()"));
     assert!(html.contains("function toggleRepositorySelected("));
 
-    // 2. 7-colour pastel palette and card accents
     for idx in 0..7 {
         assert!(
             html.contains(&format!("--repo-pastel-{idx}:")),
@@ -1449,7 +1400,6 @@ fn test_t309_repositories_modal_pastel_accents_and_simplified_new_task_ui() {
     assert!(html.contains("class=\"repo-badge\""));
     assert!(html.contains("function taskApiUrl("));
 
-    // 3. Streamlined + New Task modal: Title required, no manual slug or scope dropdown, conditional repo picker
     assert!(!html.contains(r#"id="task-slug""#));
     assert!(!html.contains(r#"id="task-scope""#));
     assert!(!html.contains(r#"id="task-scope-dropdown""#));
@@ -1466,7 +1416,6 @@ fn test_t309_repositories_modal_pastel_accents_and_simplified_new_task_ui() {
     assert!(html.contains(r#"id="task-repo-dropdown""#));
     assert!(html.contains("function syncNewTaskRepoPicker()"));
 
-    // 4. Embedded user guide documents multi-repository management
     assert!(EMBEDDED_USER_GUIDE_HTML.contains("Multi-Repository Management"));
 }
 
@@ -1490,7 +1439,6 @@ fn test_t311_global_slot_cap_enforced_across_repositories_and_retries() {
     std::fs::write(dir_b.join("index.json"), "[]").unwrap();
 
     let db = crate::db::SqliteStore::open_in_memory().expect("in-memory sqlite");
-    // Ensure parallelism = 1
     let mut settings = db.get_app_settings().unwrap_or_default();
     settings.parallelism = 1;
     db.update_app_settings(&settings).unwrap();
@@ -1502,7 +1450,6 @@ fn test_t311_global_slot_cap_enforced_across_repositories_and_retries() {
         .register_repository("Beta", repo_b.to_str().unwrap(), true)
         .expect("register beta");
 
-    // Create T1 in Alpha and T1 in Beta
     for (rid, title) in [(&rec_a.id, "Alpha Task"), (&rec_b.id, "Beta Task")] {
         let create_req = HttpRequest {
             method: HttpMethod::Post,
@@ -1524,12 +1471,10 @@ fn test_t311_global_slot_cap_enforced_across_repositories_and_retries() {
         assert_eq!(resp.status, HttpStatus::Created);
     }
 
-    // Occupy slot-0 in Alpha with a live PID (current test process PID)
     let slots_a = crate::slot::SlotManager::slots_dir(&dir_a);
     crate::slot::SlotManager::acquire_slot(&slots_a, 1, "T1", std::process::id(), None)
         .expect("acquire slot in alpha");
 
-    // GET /api/slots and GET /api/settings report 1 active slot globally even when querying from Beta
     let slots_req = HttpRequest {
         method: HttpMethod::Get,
         path: "/api/slots".into(),
@@ -1548,7 +1493,6 @@ fn test_t311_global_slot_cap_enforced_across_repositories_and_retries() {
     assert_eq!(active_slots.len(), 1);
     assert_eq!(active_slots[0]["task_code"], "T1");
 
-    // Attempt 1 AND Attempt 2 to start T1 in Beta MUST queue (never spawn a 2nd worker)
     let mut launch_attempts = 0usize;
     let tasks_b = crate::queue::TaskQueue::load_index(&dir_b.join("index.json")).unwrap();
     for attempt in 1..=2 {
@@ -1582,7 +1526,6 @@ fn test_t311_global_slot_cap_enforced_across_repositories_and_retries() {
         "must never spawn while global slot is occupied"
     );
 
-    // Release Alpha's slot -> Beta can now acquire slot 0 cleanly
     crate::slot::SlotManager::release_slot_for_task(&slots_a, "T1").unwrap();
     let after_release = HttpServer::admit_indexed_task_with_launcher(
         &tasks_b[0],
@@ -1630,7 +1573,6 @@ fn test_t312_multi_repo_task_scope_spec_prompt_and_add_dir() {
         .register_repository("Web App", repo_b.to_str().unwrap(), true)
         .expect("register web");
 
-    // 1. Create a cross-repo task scoped to [rec_a, rec_b] (with duplicate rec_a deduplicated)
     let create_req = HttpRequest {
         method: HttpMethod::Post,
         path: "/api/tasks".into(),
@@ -1657,7 +1599,6 @@ fn test_t312_multi_repo_task_scope_spec_prompt_and_add_dir() {
     assert_eq!(scoped[0]["name"], "API Service");
     assert_eq!(scoped[1]["name"], "Web App");
 
-    // 2. requirement-spec.md in primary host repo includes Authorised Repository Scope with both paths
     let spec_text =
         std::fs::read_to_string(dir_a.join("T1-sync-checkout-contract/requirement-spec.md"))
             .unwrap();
@@ -1665,7 +1606,6 @@ fn test_t312_multi_repo_task_scope_spec_prompt_and_add_dir() {
     assert!(spec_text.contains(&rec_a.path));
     assert!(spec_text.contains(&rec_b.path));
 
-    // 3. PromptBuilder::append_repository_scope embeds both folders and multi-repo commit guidance
     let mut stage_prompt = String::from("Base prompt");
     crate::prompts::PromptBuilder::append_repository_scope(
         &mut stage_prompt,
@@ -1677,7 +1617,6 @@ fn test_t312_multi_repo_task_scope_spec_prompt_and_add_dir() {
     assert!(stage_prompt.contains(&rec_b.path));
     assert!(stage_prompt.contains("commit changes cleanly in each modified scoped repository"));
 
-    // 4. Visibility: unticking primary (API Service) while Web App remains selected still shows T1!
     db.update_repository(&rec_a.id, None, Some(false)).unwrap();
     let get_tasks = HttpRequest {
         method: HttpMethod::Get,
@@ -1697,7 +1636,6 @@ fn test_t312_multi_repo_task_scope_spec_prompt_and_add_dir() {
     assert_eq!(board_tasks.len(), 1);
     assert_eq!(board_tasks[0]["scoped_repos"].as_array().unwrap().len(), 2);
 
-    // 5. Claude worker launch forwards secondary repo via --add-dir in provider_args
     let tasks_a = crate::queue::TaskQueue::load_index(&dir_a.join("index.json")).unwrap();
     let mut captured_provider_args: Option<String> = None;
     let admit = HttpServer::admit_indexed_task_with_launcher(
@@ -1877,7 +1815,6 @@ fn test_cross_repo_artifacts_logs_prompt_and_queue_isolation() {
     std::fs::create_dir_all(dir_a.join("T1-alpha-service")).unwrap();
     std::fs::create_dir_all(dir_b.join("T1-beta-portal")).unwrap();
 
-    // Both repositories have a task coded "T1" with distinct artefacts.
     std::fs::write(
         dir_a.join("index.json"),
         serde_json::to_string_pretty(&serde_json::json!({
@@ -1935,7 +1872,6 @@ fn test_cross_repo_artifacts_logs_prompt_and_queue_isolation() {
         .register_repository("Beta", repo_b.to_str().unwrap(), true)
         .unwrap();
 
-    // 1. Fetch T1 artefacts for Repo A, then Repo B: Repo B must never see Alpha's design/diagrams.
     let req_a = HttpRequest {
         method: HttpMethod::Get,
         path: "/api/tasks/T1/artifacts".into(),
@@ -1981,7 +1917,6 @@ fn test_cross_repo_artifacts_logs_prompt_and_queue_isolation() {
     assert!(!names_b.contains(&"design-T1.md".to_string()));
     assert!(!names_b.contains(&"arch-diagram.mmd".to_string()));
 
-    // 2. PromptBuilder prepends Working Directory & strict cross-repo prohibition at the very top.
     let mut prompt = String::from("Stage instructions for design.");
     crate::prompts::PromptBuilder::append_repository_scope(
         &mut prompt,
@@ -1996,7 +1931,6 @@ fn test_cross_repo_artifacts_logs_prompt_and_queue_isolation() {
     assert!(prompt.contains("Do NOT read, reference, or reuse design documents, diagrams, or code from any other repository on disk"));
     assert!(prompt.ends_with("Stage instructions for design."));
 
-    // 3. Execution queue preserves repo_id for secondary repository tasks.
     db.enqueue_task_for_repo("T1", Some(&rec_b.id)).unwrap();
     let queued = db.queued_tasks_with_repos().unwrap();
     assert_eq!(queued, vec![("T1".to_string(), Some(rec_b.id.clone()))]);
@@ -2015,7 +1949,6 @@ fn test_scheduled_tasks_lifecycle_bootstrap_and_min_interval() {
         .register_repository("SchedRepo", repo.to_str().unwrap(), true)
         .unwrap();
 
-    // 1. Reject interval < 15 minutes.
     let bad_req = HttpRequest {
         method: HttpMethod::Post,
         path: "/api/schedules".into(),
@@ -2037,7 +1970,6 @@ fn test_scheduled_tasks_lifecycle_bootstrap_and_min_interval() {
     let bad_body = String::from_utf8_lossy(&bad_resp.body);
     assert!(bad_body.contains("at least 15 minutes"), "body: {bad_body}");
 
-    // 2. Create a valid daily schedule -> persisted in SQLite AND synced to scheduled.json.
     let create_req = HttpRequest {
         method: HttpMethod::Post,
         path: "/api/schedules".into(),
@@ -2078,7 +2010,6 @@ fn test_scheduled_tasks_lifecycle_bootstrap_and_min_interval() {
     assert_eq!(parsed_json.schedules.len(), 1);
     assert_eq!(parsed_json.schedules[0].id, created.id);
 
-    // 3. Bootstrap into a brand-new wiped SQLite DB from scheduled.json.
     let fresh_db = crate::db::SqliteStore::open(tmp.path().join("fresh.db")).unwrap();
     fresh_db
         .register_repository("SchedRepo", repo.to_str().unwrap(), true)
@@ -2103,7 +2034,6 @@ fn test_scheduled_tasks_lifecycle_bootstrap_and_min_interval() {
     assert_eq!(restored[0].id, created.id);
     assert_eq!(restored[0].title, "Improve Unit Tests");
 
-    // 4. Trigger Run Now -> mints T1 folder, requirement-spec.md, index.json entry, and enqueues T1.
     let run_req = HttpRequest {
         method: HttpMethod::Post,
         path: format!("/api/schedules/{}/run", created.id),
@@ -2132,7 +2062,6 @@ fn test_scheduled_tasks_lifecycle_bootstrap_and_min_interval() {
     assert_eq!(tasks[0].code.as_str(), "T1");
     assert_eq!(fresh_db.queued_tasks().unwrap(), vec!["T1".to_string()]);
 
-    // 5. Pause schedule -> disabled in SQLite and scheduled.json.
     let toggle_req = HttpRequest {
         method: HttpMethod::Post,
         path: format!("/api/schedules/{}/toggle", created.id),
@@ -2168,7 +2097,6 @@ fn test_scheduled_tasks_lifecycle_bootstrap_and_min_interval() {
     );
     assert_eq!(resume_resp.status, HttpStatus::Ok);
 
-    // 6. Overlap guard: automatic trigger while T1 is still open skips minting a duplicate.
     let skipped = HttpServer::mint_task_from_schedule(
         &fresh_db,
         &run_out.schedule,
@@ -2184,7 +2112,6 @@ fn test_scheduled_tasks_lifecycle_bootstrap_and_min_interval() {
         crate::queue::TaskQueue::load_index(&active_dir.join("index.json")).unwrap();
     assert_eq!(tasks_after_skip.len(), 1);
 
-    // 7. Delete schedule -> removed from SQLite and scheduled.json updated cleanly.
     let del_req = HttpRequest {
         method: HttpMethod::Delete,
         path: format!("/api/schedules/{}", created.id),
@@ -2203,7 +2130,6 @@ fn test_scheduled_tasks_lifecycle_bootstrap_and_min_interval() {
         serde_json::from_str(&std::fs::read_to_string(&scheduled_json_path).unwrap()).unwrap();
     assert!(after_del.schedules.is_empty());
 
-    // 8. UI renders the Scheduled tab, 15-min floor, and Schedules manager modal.
     let html = render_agentic_dev_ui();
     assert!(html.contains(r#"id="tab-new-task-scheduled""#));
     assert!(html.contains(r#"id="schedule-config-group""#));
@@ -2294,8 +2220,6 @@ fn test_t319_unified_admission_policy_mixed_and_two_repo_isolation() {
         })
     };
 
-    // Repo A has an active, unpaused FAILED blocker (T1) alongside queued T2 (scoped) and T3 (unscoped).
-    // Repo B is clean with queued T10 (scoped).
     std::fs::write(
         dir_a.join("index.json"),
         serde_json::to_string_pretty(&serde_json::json!([
@@ -2316,7 +2240,6 @@ fn test_t319_unified_admission_policy_mixed_and_two_repo_isolation() {
     )
     .unwrap();
 
-    // 1. Both repo-scoped T2 and unscoped T3 in Repo A are deferred by Repo A's blocker.
     db.enqueue_task_for_repo("T2", Some(&rec_a.id)).unwrap();
     db.enqueue_task_for_repo("T3", None).unwrap();
     let mut launched: Vec<(String, PathBuf)> = Vec::new();
@@ -2327,14 +2250,7 @@ fn test_t319_unified_admission_policy_mixed_and_two_repo_isolation() {
         None,
         |entry, _, target_dir, _, _| {
             launched.push((entry.code.as_str().to_string(), target_dir.to_path_buf()));
-            Ok(TaskAdmission::Started(StartTaskResponse {
-                status: "running".into(),
-                task_code: entry.code.as_str().to_string(),
-                pid: Some(43001),
-                slot_index: Some(0),
-                message: "started".into(),
-                run_id: None,
-            }))
+            Ok(started_task_admission(entry.code.as_str(), 43001))
         },
     );
     assert!(
@@ -2342,8 +2258,6 @@ fn test_t319_unified_admission_policy_mixed_and_two_repo_isolation() {
         "both scoped and unscoped Repo A tasks must be deferred by Repo A blocker: {launched:?}"
     );
 
-    // 2. Adding Repo B tasks (T10, T11): Repo A's blocker must NOT stall Repo B,
-    //    and parallelism=1 caps launches at 1 (T10 only, not T11).
     db.enqueue_task_for_repo("T10", Some(&rec_b.id)).unwrap();
     db.enqueue_task_for_repo("T11", Some(&rec_b.id)).unwrap();
     HttpServer::dispatch_queued_pairs_with_admit(
@@ -2353,14 +2267,7 @@ fn test_t319_unified_admission_policy_mixed_and_two_repo_isolation() {
         None,
         |entry, _, target_dir, _, _| {
             launched.push((entry.code.as_str().to_string(), target_dir.to_path_buf()));
-            Ok(TaskAdmission::Started(StartTaskResponse {
-                status: "running".into(),
-                task_code: entry.code.as_str().to_string(),
-                pid: Some(43002),
-                slot_index: Some(0),
-                message: "started".into(),
-                run_id: None,
-            }))
+            Ok(started_task_admission(entry.code.as_str(), 43002))
         },
     );
     assert_eq!(launched.len(), 1);
@@ -2371,8 +2278,6 @@ fn test_t319_unified_admission_policy_mixed_and_two_repo_isolation() {
     );
     launched.clear();
 
-    // 3. Cross-repository global slot cap: when Repo B holds an active slot at parallelism=1,
-    //    even after pausing Repo A's blocker, no task may launch in either repo.
     std::fs::write(
         dir_a.join("index.json"),
         serde_json::to_string_pretty(&serde_json::json!([
@@ -2393,14 +2298,7 @@ fn test_t319_unified_admission_policy_mixed_and_two_repo_isolation() {
         None,
         |entry, _, target_dir, _, _| {
             launched.push((entry.code.as_str().to_string(), target_dir.to_path_buf()));
-            Ok(TaskAdmission::Started(StartTaskResponse {
-                status: "running".into(),
-                task_code: entry.code.as_str().to_string(),
-                pid: Some(43003),
-                slot_index: Some(0),
-                message: "started".into(),
-                run_id: None,
-            }))
+            Ok(started_task_admission(entry.code.as_str(), 43003))
         },
     );
     assert!(
@@ -2408,7 +2306,6 @@ fn test_t319_unified_admission_policy_mixed_and_two_repo_isolation() {
         "global slot cap must bind across repositories while Repo B holds slot 0: {launched:?}"
     );
 
-    // 4. Release Repo B's slot -> Repo A's paused blocker no longer holds, so FIFO head T2 (scoped) launches!
     crate::slot::SlotManager::release_slot_for_task(&slots_b, "T10").unwrap();
     HttpServer::dispatch_queued_pairs_with_admit(
         &db,
@@ -2417,14 +2314,7 @@ fn test_t319_unified_admission_policy_mixed_and_two_repo_isolation() {
         None,
         |entry, _, target_dir, _, _| {
             launched.push((entry.code.as_str().to_string(), target_dir.to_path_buf()));
-            Ok(TaskAdmission::Started(StartTaskResponse {
-                status: "running".into(),
-                task_code: entry.code.as_str().to_string(),
-                pid: Some(43004),
-                slot_index: Some(0),
-                message: "started".into(),
-                run_id: None,
-            }))
+            Ok(started_task_admission(entry.code.as_str(), 43004))
         },
     );
     assert_eq!(launched.len(), 1);
@@ -2435,15 +2325,9 @@ fn test_t319_unified_admission_policy_mixed_and_two_repo_isolation() {
     );
 }
 
-/// Edge case 1 (T322): eligible task behind a blocked queue head still dispatches.
 #[test]
 fn test_t322_dependency_ready_bypasses_blocked_head() {
-    let tmp = tempfile::tempdir().unwrap();
-    let repo = tmp.path().join("repo");
-    let dir = repo.join("agent-work/log");
-    std::fs::create_dir_all(repo.join(".git")).unwrap();
-    std::fs::create_dir_all(&dir).unwrap();
-    let db = crate::db::SqliteStore::open(tmp.path().join("dusky.db")).unwrap();
+    let (_tmp, repo, dir, db) = setup_single_repo_fixture();
     let mut settings = db.get_app_settings().unwrap();
     settings.parallelism = 1;
     db.update_app_settings(&settings).unwrap();
@@ -2508,14 +2392,7 @@ fn test_t322_dependency_ready_bypasses_blocked_head() {
                 return Err(HttpResponse::error(HttpStatus::BadRequest, reason));
             }
             launched.push(entry.code.as_str().to_string());
-            Ok(TaskAdmission::Started(StartTaskResponse {
-                status: "running".into(),
-                task_code: entry.code.as_str().to_string(),
-                pid: Some(44_001),
-                slot_index: Some(0),
-                message: "started".into(),
-                run_id: None,
-            }))
+            Ok(started_task_admission(entry.code.as_str(), 44_001))
         },
     );
     assert_eq!(
@@ -2530,15 +2407,9 @@ fn test_t322_dependency_ready_bypasses_blocked_head() {
     );
 }
 
-/// Edge case 2 (T322): `parallelism > 1` still honours the global slot cap.
 #[test]
 fn test_t322_parallelism_two_global_cap_binds_third_launch() {
-    let tmp = tempfile::tempdir().unwrap();
-    let repo = tmp.path().join("repo");
-    let dir = repo.join("agent-work/log");
-    std::fs::create_dir_all(repo.join(".git")).unwrap();
-    std::fs::create_dir_all(&dir).unwrap();
-    let db = crate::db::SqliteStore::open(tmp.path().join("dusky.db")).unwrap();
+    let (_tmp, repo, dir, db) = setup_single_repo_fixture();
     let mut settings = db.get_app_settings().unwrap();
     settings.parallelism = 2;
     db.update_app_settings(&settings).unwrap();
@@ -2592,14 +2463,7 @@ fn test_t322_parallelism_two_global_cap_binds_third_launch() {
     let mut launched = Vec::new();
     HttpServer::dispatch_queued_pairs_with_admit(&db, &dir, &repo, None, |entry, _, _, _, _| {
         launched.push(entry.code.as_str().to_string());
-        Ok(TaskAdmission::Started(StartTaskResponse {
-            status: "running".into(),
-            task_code: entry.code.as_str().to_string(),
-            pid: Some(44_002),
-            slot_index: Some(0),
-            message: "started".into(),
-            run_id: None,
-        }))
+        Ok(started_task_admission(entry.code.as_str(), 44_002))
     });
     assert!(
             launched.is_empty(),
@@ -2609,15 +2473,9 @@ fn test_t322_parallelism_two_global_cap_binds_third_launch() {
     crate::slot::SlotManager::release_slot_for_task(&slots, "HOLD1").unwrap();
 }
 
-/// Edge case 5 (T322): back-to-back dispatch waves admit one task at a time at parallelism=1.
 #[test]
 fn test_t322_rapid_completion_requeue_without_double_admission() {
-    let tmp = tempfile::tempdir().unwrap();
-    let repo = tmp.path().join("repo");
-    let dir = repo.join("agent-work/log");
-    std::fs::create_dir_all(repo.join(".git")).unwrap();
-    std::fs::create_dir_all(&dir).unwrap();
-    let db = crate::db::SqliteStore::open(tmp.path().join("dusky.db")).unwrap();
+    let (_tmp, repo, dir, db) = setup_single_repo_fixture();
     let mut settings = db.get_app_settings().unwrap();
     settings.parallelism = 1;
     db.update_app_settings(&settings).unwrap();
@@ -2668,14 +2526,7 @@ fn test_t322_rapid_completion_requeue_without_double_admission() {
         .unwrap();
         max_in_flight =
             max_in_flight.max(crate::slot::SlotManager::inspect_slots(&slots).occupied_count);
-        Ok(TaskAdmission::Started(StartTaskResponse {
-            status: "running".into(),
-            task_code: entry.code.as_str().to_string(),
-            pid: Some(44_003),
-            slot_index: Some(0),
-            message: "started".into(),
-            run_id: None,
-        }))
+        Ok(started_task_admission(entry.code.as_str(), 44_003))
     });
     assert_eq!(launched, vec!["T1".to_string()]);
     crate::slot::SlotManager::release_slot_for_task(&slots, "T1").unwrap();
@@ -2694,14 +2545,7 @@ fn test_t322_rapid_completion_requeue_without_double_admission() {
         .unwrap();
         max_in_flight =
             max_in_flight.max(crate::slot::SlotManager::inspect_slots(&slots).occupied_count);
-        Ok(TaskAdmission::Started(StartTaskResponse {
-            status: "running".into(),
-            task_code: entry.code.as_str().to_string(),
-            pid: Some(44_004),
-            slot_index: Some(0),
-            message: "started".into(),
-            run_id: None,
-        }))
+        Ok(started_task_admission(entry.code.as_str(), 44_004))
     });
     assert_eq!(launched, vec!["T2".to_string()]);
     assert!(
@@ -2710,15 +2554,9 @@ fn test_t322_rapid_completion_requeue_without_double_admission() {
     );
 }
 
-/// Edge case 6 (T322): corrupted index during dispatch fails closed; next tick recovers.
 #[test]
 fn test_t322_partial_index_fails_closed_then_recovers() {
-    let tmp = tempfile::tempdir().unwrap();
-    let repo = tmp.path().join("repo");
-    let dir = repo.join("agent-work/log");
-    std::fs::create_dir_all(repo.join(".git")).unwrap();
-    std::fs::create_dir_all(&dir).unwrap();
-    let db = crate::db::SqliteStore::open(tmp.path().join("dusky.db")).unwrap();
+    let (_tmp, repo, dir, db) = setup_single_repo_fixture();
 
     let good = serde_json::to_string_pretty(&serde_json::json!([{
         "code": "T1",
@@ -2739,28 +2577,14 @@ fn test_t322_partial_index_fails_closed_then_recovers() {
     let mut launched = Vec::new();
     HttpServer::dispatch_queued_pairs_with_admit(&db, &dir, &repo, None, |entry, _, _, _, _| {
         launched.push(entry.code.as_str().to_string());
-        Ok(TaskAdmission::Started(StartTaskResponse {
-            status: "running".into(),
-            task_code: entry.code.as_str().to_string(),
-            pid: Some(44_005),
-            slot_index: Some(0),
-            message: "started".into(),
-            run_id: None,
-        }))
+        Ok(started_task_admission(entry.code.as_str(), 44_005))
     });
     assert!(launched.is_empty(), "corrupt index must not admit tasks");
 
     std::fs::write(dir.join("index.json"), good).unwrap();
     HttpServer::dispatch_queued_pairs_with_admit(&db, &dir, &repo, None, |entry, _, _, _, _| {
         launched.push(entry.code.as_str().to_string());
-        Ok(TaskAdmission::Started(StartTaskResponse {
-            status: "running".into(),
-            task_code: entry.code.as_str().to_string(),
-            pid: Some(44_006),
-            slot_index: Some(0),
-            message: "started".into(),
-            run_id: None,
-        }))
+        Ok(started_task_admission(entry.code.as_str(), 44_006))
     });
     assert_eq!(launched, vec!["T1".to_string()]);
 }

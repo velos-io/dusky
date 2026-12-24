@@ -1,3 +1,4 @@
+use crate::config::{normalize_path, to_absolute_path};
 use crate::error::{OrchestratorError, Result};
 use crate::model::StageKind;
 use crate::provider::ProviderKind;
@@ -7,30 +8,18 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-/// Effective per-stage MCP attachment policy computed by `McpConfigResolver::stage_mcp_mode`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StageMcpMode {
-    /// Omit all MCP servers for this stage (instant boot on `git-commit`, `requirement`, `review`
-    /// under the default smart policy).
     None,
-    /// Attach configured non-Playwright MCP servers only.
     NonPlaywright,
-    /// Attach all configured MCP servers including Playwright (UI `research` and `verify`).
     All,
 }
 
-/// Stage-scoped MCP configuration handle returned by `McpConfigResolver::prepare_stage_mcp_file`.
 #[derive(Debug)]
 pub enum StageMcpConfig {
-    /// Smart per-stage policy disabled all MCP servers for this stage (`requirement`, `review`,
-    /// or `git-commit` when `--mcp-all-phases` is not set).
     DisabledForStage,
-    /// Filtering removed all MCP servers (e.g. `.mcp.json` only configured Playwright);
-    /// omit `--mcp-config` for this stage to avoid unnecessary MCP startup.
     Omitted,
-    /// Use the unmodified source MCP file path.
     Original(PathBuf),
-    /// Isolated `0600` temporary JSON file with Playwright servers excluded; deleted on drop.
     FilteredTemp(tempfile::NamedTempFile),
 }
 
@@ -55,8 +44,6 @@ impl StageMcpConfig {
     }
 }
 
-/// Pure helper for resolving MCP configuration path, building discrete argument vectors,
-/// and safely merging provider settings.
 pub struct McpConfigResolver;
 
 fn read_and_validate_json(
@@ -94,48 +81,99 @@ fn read_and_validate_json(
     Ok(obj.clone())
 }
 
-use crate::config::{normalize_path, to_absolute_path};
+fn resolve_explicit_mcp_file(explicit: &Path, repo_root: &Path) -> Result<PathBuf> {
+    let caller_candidate = normalize_path(&to_absolute_path(explicit));
+    let repo_candidate = normalize_path(&to_absolute_path(&repo_root.join(explicit)));
+
+    let resolved = if explicit.is_absolute() {
+        if !caller_candidate.exists() {
+            return Err(OrchestratorError::InvalidMcpConfig {
+                path: explicit.to_path_buf(),
+                reason: "file not found".to_string(),
+            });
+        }
+        caller_candidate
+    } else if caller_candidate.is_file() {
+        caller_candidate
+    } else if repo_candidate.is_file() {
+        repo_candidate
+    } else {
+        return Err(OrchestratorError::InvalidMcpConfig {
+            path: explicit.to_path_buf(),
+            reason: "file not found".to_string(),
+        });
+    };
+
+    if resolved.is_dir() {
+        return Err(OrchestratorError::InvalidMcpConfig {
+            path: explicit.to_path_buf(),
+            reason: "path is a directory, expected a regular file".to_string(),
+        });
+    }
+    Ok(resolved)
+}
+
+fn write_staged_json_file(
+    staging_path: &Path,
+    target_path: &Path,
+    json_value: &serde_json::Value,
+    existing_perms: Option<&fs::Permissions>,
+) -> std::io::Result<()> {
+    let mut pretty = serde_json::to_string_pretty(json_value).map_err(std::io::Error::other)?;
+    pretty.push('\n');
+
+    let mut open_options = OpenOptions::new();
+    open_options.write(true).create_new(true);
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        open_options.mode(0o600);
+    }
+
+    let mut file = open_options.open(staging_path)?;
+    file.write_all(pretty.as_bytes())?;
+    file.sync_all()?;
+    drop(file);
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let target_mode = existing_perms
+            .map(|perms| perms.mode() & 0o7777)
+            .unwrap_or(0o600);
+        fs::set_permissions(staging_path, fs::Permissions::from_mode(target_mode))?;
+    }
+
+    #[cfg(not(unix))]
+    {
+        if let Some(perms) = existing_perms {
+            fs::set_permissions(staging_path, perms.clone())?;
+        }
+    }
+
+    fs::rename(staging_path, target_path)?;
+    Ok(())
+}
+
+fn contains_playwright_keyword(text: &str) -> bool {
+    text.to_ascii_lowercase().contains("playwright")
+}
+
+fn has_non_empty_mcp_servers(map: &serde_json::Map<String, serde_json::Value>) -> bool {
+    map.get("mcpServers")
+        .and_then(|v| v.as_object())
+        .is_some_and(|m| !m.is_empty())
+}
 
 impl McpConfigResolver {
-    /// Discovers MCP configuration path by checking:
-    /// 1. Explicit override
-    /// 2. `.mcp.json` in workspace/repo root
-    /// 3. `~/.mcp.json`
     pub fn resolve_mcp_file(
         explicit_file: Option<&Path>,
         repo_root: &Path,
         home_dir: Option<&Path>,
     ) -> Result<Option<PathBuf>> {
         if let Some(explicit) = explicit_file {
-            let caller_candidate = normalize_path(&to_absolute_path(explicit));
-            let repo_candidate = normalize_path(&to_absolute_path(&repo_root.join(explicit)));
-
-            let resolved = if explicit.is_absolute() {
-                if !caller_candidate.exists() {
-                    return Err(OrchestratorError::InvalidMcpConfig {
-                        path: explicit.to_path_buf(),
-                        reason: "file not found".to_string(),
-                    });
-                }
-                caller_candidate
-            } else if caller_candidate.is_file() {
-                caller_candidate
-            } else if repo_candidate.is_file() {
-                repo_candidate
-            } else {
-                return Err(OrchestratorError::InvalidMcpConfig {
-                    path: explicit.to_path_buf(),
-                    reason: "file not found".to_string(),
-                });
-            };
-
-            if resolved.is_dir() {
-                return Err(OrchestratorError::InvalidMcpConfig {
-                    path: explicit.to_path_buf(),
-                    reason: "path is a directory, expected a regular file".to_string(),
-                });
-            }
-            return Ok(Some(resolved));
+            return resolve_explicit_mcp_file(explicit, repo_root).map(Some);
         }
 
         let repo_mcp = normalize_path(&to_absolute_path(&repo_root.join(".mcp.json")));
@@ -153,10 +191,6 @@ impl McpConfigResolver {
         Ok(None)
     }
 
-    /// Appends Claude MCP arguments to an argument vector as distinct elements:
-    /// `["--mcp-config", "<path>"]`.
-    ///
-    /// This fixes the bug where shell joined both into a single element.
     pub fn append_claude_args(args: &mut Vec<OsString>, mcp_file: Option<&Path>) {
         if let Some(path) = mcp_file {
             args.push(OsString::from("--mcp-config"));
@@ -164,12 +198,10 @@ impl McpConfigResolver {
         }
     }
 
-    /// Appends Cursor trust flags if needed.
     pub fn append_cursor_args(args: &mut Vec<OsString>) {
         args.push(OsString::from("--trust"));
     }
 
-    /// Returns the target settings file path for providers that persist MCP configuration in workspace files.
     pub fn target_settings_path(repo_root: &Path, provider: ProviderKind) -> Option<PathBuf> {
         match provider {
             ProviderKind::Gemini => Some(repo_root.join(".gemini").join("settings.json")),
@@ -178,7 +210,6 @@ impl McpConfigResolver {
         }
     }
 
-    /// Pure dictionary merge for destination and source JSON maps.
     pub fn merge_settings_objects(
         dest_map: &mut serde_json::Map<String, serde_json::Value>,
         source_map: &serde_json::Map<String, serde_json::Value>,
@@ -213,7 +244,6 @@ impl McpConfigResolver {
         }
     }
 
-    /// Atomically publishes formatted JSON content to `target_path` via a sibling staging file.
     pub fn publish_atomic_json(target_path: &Path, json_value: &serde_json::Value) -> Result<()> {
         static SEQ: AtomicU64 = AtomicU64::new(0);
         let parent = target_path.parent().unwrap_or_else(|| Path::new("."));
@@ -232,48 +262,12 @@ impl McpConfigResolver {
 
         let existing_perms = fs::metadata(target_path).ok().map(|m| m.permissions());
 
-        let write_result = (|| -> std::io::Result<()> {
-            let mut pretty =
-                serde_json::to_string_pretty(json_value).map_err(std::io::Error::other)?;
-            pretty.push('\n');
-
-            let mut open_options = OpenOptions::new();
-            open_options.write(true).create_new(true);
-
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::OpenOptionsExt;
-                open_options.mode(0o600);
-            }
-
-            let mut file = open_options.open(&staging_path)?;
-            file.write_all(pretty.as_bytes())?;
-            file.sync_all()?;
-            drop(file);
-
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                let target_mode = if let Some(ref perms) = existing_perms {
-                    perms.mode() & 0o7777
-                } else {
-                    0o600
-                };
-                fs::set_permissions(&staging_path, fs::Permissions::from_mode(target_mode))?;
-            }
-
-            #[cfg(not(unix))]
-            {
-                if let Some(ref perms) = existing_perms {
-                    fs::set_permissions(&staging_path, perms.clone())?;
-                }
-            }
-
-            fs::rename(&staging_path, target_path)?;
-            Ok(())
-        })();
-
-        if let Err(err) = write_result {
+        if let Err(err) = write_staged_json_file(
+            &staging_path,
+            target_path,
+            json_value,
+            existing_perms.as_ref(),
+        ) {
             let _ = fs::remove_file(&staging_path);
             return Err(OrchestratorError::Io {
                 context: format!("publishing settings to {}", target_path.display()),
@@ -284,37 +278,35 @@ impl McpConfigResolver {
         Ok(())
     }
 
-    /// Returns `true` when an `mcpServers` entry represents a Playwright MCP server
-    /// (matched case-insensitively by server key, `command`, `args`, or `url`).
     pub fn is_playwright_mcp_server(name: &str, value: &serde_json::Value) -> bool {
-        if name.to_ascii_lowercase().contains("playwright") {
+        if contains_playwright_keyword(name) {
             return true;
         }
         let Some(obj) = value.as_object() else {
             return false;
         };
-        if let Some(cmd) = obj.get("command").and_then(|v| v.as_str()) {
-            if cmd.to_ascii_lowercase().contains("playwright") {
-                return true;
-            }
+        if obj
+            .get("command")
+            .and_then(|v| v.as_str())
+            .is_some_and(contains_playwright_keyword)
+        {
+            return true;
         }
-        if let Some(url) = obj.get("url").and_then(|v| v.as_str()) {
-            if url.to_ascii_lowercase().contains("playwright") {
-                return true;
-            }
+        if obj
+            .get("url")
+            .and_then(|v| v.as_str())
+            .is_some_and(contains_playwright_keyword)
+        {
+            return true;
         }
-        if let Some(args) = obj.get("args").and_then(|v| v.as_array()) {
-            if args.iter().any(|item| {
-                item.as_str()
-                    .is_some_and(|s| s.to_ascii_lowercase().contains("playwright"))
-            }) {
-                return true;
-            }
-        }
-        false
+        obj.get("args")
+            .and_then(|v| v.as_array())
+            .is_some_and(|args| {
+                args.iter()
+                    .any(|item| item.as_str().is_some_and(contains_playwright_keyword))
+            })
     }
 
-    /// Deterministically checks whether a task specification involves UI or browser work.
     pub fn is_ui_task(spec_content: &str) -> bool {
         let lower = spec_content.to_ascii_lowercase();
         const OPT_OUT: [&str; 4] = ["ui: false", "playwright: false", "no-playwright", "[no-ui]"];
@@ -352,20 +344,10 @@ impl McpConfigResolver {
         UI_SIGNALS.iter().any(|s| lower.contains(s))
     }
 
-    /// Playwright MCP is attached on demand only for `research` and `verify` stages of UI tasks.
     pub fn should_attach_playwright_mcp(stage: StageKind, is_ui: bool) -> bool {
         is_ui && matches!(stage, StageKind::Research | StageKind::Verify)
     }
 
-    /// Computes the effective per-stage MCP attachment mode.
-    ///
-    /// - Under the default smart policy (`mcp_all_phases = false`):
-    ///   - `git-commit`, `requirement`, `review`, `task` -> `StageMcpMode::None` (zero MCP servers).
-    ///   - `design`, `implement` -> `StageMcpMode::NonPlaywright`.
-    ///   - `research`, `verify` -> `StageMcpMode::All` for UI tasks, `StageMcpMode::NonPlaywright` otherwise.
-    /// - When opted in (`mcp_all_phases = true`):
-    ///   - `research`, `verify` -> `StageMcpMode::All` for UI tasks, `StageMcpMode::NonPlaywright` otherwise.
-    ///   - All other stages -> `StageMcpMode::NonPlaywright`.
     pub fn stage_mcp_mode(stage: StageKind, is_ui: bool, mcp_all_phases: bool) -> StageMcpMode {
         if Self::should_attach_playwright_mcp(stage, is_ui) {
             return StageMcpMode::All;
@@ -385,7 +367,6 @@ impl McpConfigResolver {
         }
     }
 
-    /// Returns `(filtered_map, had_playwright)` without mutating the source map.
     pub fn filter_mcp_servers(
         source_map: &serde_json::Map<String, serde_json::Value>,
         include_playwright: bool,
@@ -412,14 +393,12 @@ impl McpConfigResolver {
         (out, had_playwright)
     }
 
-    /// Returns `true` if `source_path` parses as JSON containing at least one Playwright MCP entry.
     pub fn file_has_playwright_mcp(source_path: &Path) -> bool {
         read_and_validate_json(source_path, true)
             .map(|map| Self::filter_mcp_servers(&map, false).1)
             .unwrap_or(false)
     }
 
-    /// Prepares a stage-scoped MCP configuration using the legacy all-phases Playwright-only filter.
     pub fn prepare_stage_mcp_file(
         source_path: &Path,
         stage: StageKind,
@@ -428,9 +407,6 @@ impl McpConfigResolver {
         Self::prepare_stage_mcp_file_with_policy(source_path, stage, is_ui, true)
     }
 
-    /// Prepares a stage-scoped MCP configuration honouring the smart per-stage MCP policy
-    /// (default `mcp_all_phases = false`) or all-phases opt-in (`mcp_all_phases = true`)
-    /// without ever mutating `source_path`.
     pub fn prepare_stage_mcp_file_with_policy(
         source_path: &Path,
         stage: StageKind,
@@ -464,9 +440,6 @@ impl McpConfigResolver {
         Ok(StageMcpConfig::FilteredTemp(tmp))
     }
 
-    /// Builds an isolated `0600` temporary settings file merging `base_settings` (if present)
-    /// with `source_mcp_path` filtered by `include_playwright`. Returns `Ok(None)` when
-    /// neither `source_mcp_path` nor `base_settings` contains Playwright entries.
     pub fn prepare_isolated_stage_settings(
         base_settings: Option<&Path>,
         source_mcp_path: &Path,
@@ -497,8 +470,6 @@ impl McpConfigResolver {
         Ok(Some(tmp))
     }
 
-    /// Strips Playwright MCP servers from a standalone provider settings file into a `0600`
-    /// temporary file when Playwright entries are present. Returns `Ok(None)` if unchanged.
     pub fn strip_playwright_from_settings_file(
         base_settings: &Path,
     ) -> Result<Option<tempfile::NamedTempFile>> {
@@ -514,8 +485,6 @@ impl McpConfigResolver {
         Ok(Some(tmp))
     }
 
-    /// Strips all `mcpServers` entries from a provider settings file into a `0600`
-    /// temporary file when any MCP servers are configured. Returns `Ok(None)` if none exist.
     pub fn strip_all_mcp_from_settings_file(
         base_settings: &Path,
     ) -> Result<Option<tempfile::NamedTempFile>> {
@@ -523,11 +492,7 @@ impl McpConfigResolver {
             return Ok(None);
         }
         let mut base_map = read_and_validate_json(base_settings, false)?;
-        let has_servers = base_map
-            .get("mcpServers")
-            .and_then(|v| v.as_object())
-            .is_some_and(|m| !m.is_empty());
-        if !has_servers {
+        if !has_non_empty_mcp_servers(&base_map) {
             return Ok(None);
         }
         base_map.insert(
@@ -538,9 +503,6 @@ impl McpConfigResolver {
         Ok(Some(tmp))
     }
 
-    /// Atomically clears `mcpServers` in a workspace provider settings file (e.g. `.qwen/settings.json`)
-    /// while preserving all other keys. Returns `Ok(true)` if the file was updated, `Ok(false)` if
-    /// absent or already empty.
     pub fn clear_provider_mcp_servers(repo_root: &Path, provider: ProviderKind) -> Result<bool> {
         let Some(target) = Self::target_settings_path(repo_root, provider) else {
             return Ok(false);
@@ -549,11 +511,7 @@ impl McpConfigResolver {
             return Ok(false);
         }
         let mut dest_map = read_and_validate_json(&target, false)?;
-        let had_servers = dest_map
-            .get("mcpServers")
-            .and_then(|v| v.as_object())
-            .is_some_and(|m| !m.is_empty());
-        if !had_servers {
+        if !has_non_empty_mcp_servers(&dest_map) {
             return Ok(false);
         }
         dest_map.insert(
@@ -564,16 +522,10 @@ impl McpConfigResolver {
         Ok(true)
     }
 
-    /// Reads and validates source and destination settings, merges MCP server entries preserving
-    /// existing configurations, and publishes the result atomically (skipping writes when unchanged).
     pub fn merge_provider_settings(dest_path: &Path, source_path: &Path) -> Result<()> {
         Self::merge_provider_settings_filtered(dest_path, source_path, true)
     }
 
-    /// Merges MCP entries from `source_path` into `dest_path`, optionally excluding Playwright MCP
-    /// servers (including any pre-existing Playwright entries in `dest_path`) so global workspace
-    /// settings are not polluted by default. Skips writing when `dest_path` already exists with
-    /// identical JSON content.
     pub fn merge_provider_settings_filtered(
         dest_path: &Path,
         source_path: &Path,
@@ -606,7 +558,6 @@ impl McpConfigResolver {
         Ok(())
     }
 
-    /// Prepares provider settings for the specified provider if it requires workspace configuration files.
     pub fn prepare_provider_settings(
         repo_root: &Path,
         provider: ProviderKind,
@@ -615,7 +566,6 @@ impl McpConfigResolver {
         Self::prepare_provider_settings_filtered(repo_root, provider, source_path, true)
     }
 
-    /// Prepares provider workspace settings with explicit Playwright inclusion control.
     pub fn prepare_provider_settings_filtered(
         repo_root: &Path,
         provider: ProviderKind,
@@ -752,17 +702,10 @@ mod tests {
         let result_content = fs::read_to_string(&gemini_settings).unwrap();
         let parsed: serde_json::Value = serde_json::from_str(&result_content).unwrap();
 
-        // 1. Unrelated keys preserved
         assert_eq!(parsed["theme"], "sentinel");
         assert_eq!(parsed["security"]["sentinel"], true);
-
-        // 2. Unconflicted server preserved
         assert_eq!(parsed["mcpServers"]["existing"]["command"], "keep-me");
-
-        // 3. Conflicted server overridden by source
         assert_eq!(parsed["mcpServers"]["shared"]["command"], "new-cmd");
-
-        // 4. New server added
         assert_eq!(parsed["mcpServers"]["incoming"]["command"], "new-server");
     }
 
@@ -869,7 +812,6 @@ mod tests {
             other => panic!("expected JsonParse, got: {:?}", other),
         }
 
-        // Verify destination file was not touched
         assert_eq!(fs::read_to_string(&gemini_settings).unwrap(), initial_dest);
     }
 
@@ -899,7 +841,6 @@ mod tests {
             other => panic!("expected JsonParse, got: {:?}", other),
         }
 
-        // Verify destination file was not touched
         assert_eq!(fs::read_to_string(&gemini_settings).unwrap(), initial_dest);
     }
 
@@ -973,7 +914,6 @@ mod tests {
         let target = target_dir.join("settings.json");
         fs::write(&target, "initial").unwrap();
 
-        // Make directory read-only so staging file creation fails
         let mut perms = fs::metadata(&target_dir).unwrap().permissions();
         perms.set_mode(0o555);
         fs::set_permissions(&target_dir, perms).unwrap();
@@ -981,15 +921,12 @@ mod tests {
         let val = serde_json::json!({"test": true});
         let res = McpConfigResolver::publish_atomic_json(&target, &val);
 
-        // Restore permissions for cleanup
         let mut restore = fs::metadata(&target_dir).unwrap().permissions();
         restore.set_mode(0o755);
         fs::set_permissions(&target_dir, restore).unwrap();
 
         assert!(res.is_err());
-        // Verify target file is still "initial"
         assert_eq!(fs::read_to_string(&target).unwrap(), "initial");
-        // Verify no staging files exist in directory
         let entries: Vec<_> = fs::read_dir(&target_dir)
             .unwrap()
             .map(|e| e.unwrap().file_name())
@@ -1242,7 +1179,6 @@ mod tests {
 "#;
         fs::write(&source, original_json).unwrap();
 
-        // UI detection honours opt-out, opt-in, and domain keywords
         assert!(!McpConfigResolver::is_ui_task(
             "Refactor SQLite retry lock in dusky-core."
         ));
@@ -1254,7 +1190,6 @@ mod tests {
         ));
         assert!(McpConfigResolver::is_ui_task("ui: true\nBackend helper."));
 
-        // Non-UI tasks exclude Playwright even on research/verify
         for stage in [
             StageKind::Requirement,
             StageKind::Research,
@@ -1286,7 +1221,6 @@ mod tests {
             assert!(!servers.contains_key("browser-runner"));
         }
 
-        // UI tasks attach Playwright ONLY on research and verify
         for stage in [StageKind::Research, StageKind::Verify] {
             let cfg = McpConfigResolver::prepare_stage_mcp_file(&source, stage, true).unwrap();
             assert!(!cfg.playwright_excluded());
@@ -1307,7 +1241,6 @@ mod tests {
             );
         }
 
-        // Playwright-only .mcp.json yields Omitted on non-eligible stages
         let pw_only = tmp.path().join("pw-only.mcp.json");
         fs::write(
             &pw_only,
@@ -1320,7 +1253,6 @@ mod tests {
         assert!(omitted.path().is_none());
         assert!(omitted.playwright_excluded());
 
-        // Source .mcp.json remained byte-for-byte immutable
         assert_eq!(fs::read_to_string(&source).unwrap(), original_json);
     }
 
@@ -1349,7 +1281,6 @@ mod tests {
         assert!(servers.contains_key("context7"));
         assert!(!servers.contains_key("playwright"));
 
-        // Second identical merge skips rewriting (preserves inode/content)
         let before = fs::read_to_string(&target).unwrap();
         McpConfigResolver::prepare_provider_settings_filtered(
             repo_root,
@@ -1360,7 +1291,6 @@ mod tests {
         .unwrap();
         assert_eq!(fs::read_to_string(&target).unwrap(), before);
 
-        // Isolated stage settings includes Playwright without mutating .gemini/settings.json
         let isolated =
             McpConfigResolver::prepare_isolated_stage_settings(Some(&target), &source, true)
                 .unwrap()
@@ -1405,7 +1335,6 @@ mod tests {
         assert!(servers.contains_key("context7"));
         assert!(servers.contains_key("existing"));
 
-        // Standalone custom settings file with Playwright is stripped into a temp file
         let custom = repo_root.join("custom-agy.json");
         fs::write(
             &custom,
@@ -1431,8 +1360,6 @@ mod tests {
         )
         .unwrap();
 
-        // Default smart policy (`mcp_all_phases = false`):
-        // requirement, review, git-commit -> StageMcpMode::None (zero MCP servers)
         for stage in [StageKind::Requirement, StageKind::Review, StageKind::Commit] {
             assert_eq!(
                 McpConfigResolver::stage_mcp_mode(stage, true, false),
@@ -1446,7 +1373,6 @@ mod tests {
             assert!(cfg.path().is_none());
         }
 
-        // design & implement -> NonPlaywright
         for stage in [StageKind::Design, StageKind::Implement] {
             assert_eq!(
                 McpConfigResolver::stage_mcp_mode(stage, true, false),
@@ -1464,7 +1390,6 @@ mod tests {
             assert!(parsed["mcpServers"].get("context7").is_some());
         }
 
-        // research & verify -> All for UI tasks, NonPlaywright for non-UI tasks
         for stage in [StageKind::Research, StageKind::Verify] {
             assert_eq!(
                 McpConfigResolver::stage_mcp_mode(stage, true, false),
@@ -1476,7 +1401,6 @@ mod tests {
             );
         }
 
-        // Opt-in `--mcp-all-phases` (`mcp_all_phases = true`): requirement/review/git-commit load non-Playwright MCP
         for stage in [StageKind::Requirement, StageKind::Review, StageKind::Commit] {
             assert_eq!(
                 McpConfigResolver::stage_mcp_mode(stage, true, true),
@@ -1491,7 +1415,6 @@ mod tests {
             assert!(parsed["mcpServers"].get("context7").is_some());
         }
 
-        // strip_all_mcp_from_settings_file clears all servers into private temp file
         let custom = dir.path().join("agy-settings.json");
         fs::write(
             &custom,
@@ -1533,7 +1456,6 @@ mod tests {
             serde_json::from_str(&fs::read_to_string(&qwen_settings).unwrap()).unwrap();
         assert!(with_mcp["mcpServers"].get("context7").is_some());
 
-        // StageMcpMode::None clears mcpServers while preserving model & theme
         assert!(McpConfigResolver::clear_provider_mcp_servers(repo, ProviderKind::Local).unwrap());
         let cleared: serde_json::Value =
             serde_json::from_str(&fs::read_to_string(&qwen_settings).unwrap()).unwrap();
@@ -1541,7 +1463,6 @@ mod tests {
         assert_eq!(cleared["theme"], "dark");
         assert_eq!(cleared["mcpServers"].as_object().unwrap().len(), 0);
 
-        // Idempotent second clear returns false
         assert!(!McpConfigResolver::clear_provider_mcp_servers(repo, ProviderKind::Local).unwrap());
     }
 }

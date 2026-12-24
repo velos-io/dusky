@@ -86,9 +86,6 @@ fn without_inline_comment(value: &str) -> &str {
 }
 
 impl StatusLog {
-    /// Sanitise a raw verdict string by stripping Markdown emphasis, quotes, and
-    /// surrounding/trailing punctuation so `**PASS**.` or `` `fail` `` always
-    /// stores a clean canonical YAML literal (`pass`, `fail`, `no_change`, etc.).
     pub fn sanitize_verdict(raw: &str) -> String {
         const STRIP_CHARS: &[char] = &[
             '*', '_', '`', '~', '"', '\'', '.', ',', ';', ':', '!', '?', '(', ')', '[', ']', '{',
@@ -282,7 +279,6 @@ impl StatusLog {
             .and_then(|r| r.commit.as_deref())
     }
 
-    /// Persist or clear the verified workspace tree fingerprint on the `verify` stage record.
     pub fn set_verified_tree_hash(&mut self, fingerprint: Option<&str>) {
         let record = self.stages.entry(StageKind::Verify).or_default();
         match fingerprint.map(str::trim).filter(|s| !s.is_empty()) {
@@ -297,8 +293,6 @@ impl StatusLog {
         }
     }
 
-    /// Returns the recorded `verified_tree_hash` only when the `verify` stage is
-    /// `Complete` with a passing verdict.
     pub fn get_verified_tree_hash(&self) -> Option<&str> {
         let record = self.stages.get(&StageKind::Verify)?;
         if record.status != StageStatus::Complete {
@@ -342,7 +336,6 @@ impl StatusLog {
         }
     }
 
-    /// Canonical mandatory SDLC pipeline stages in sequential order.
     pub const SDLC_STAGES: [StageKind; 6] = [
         StageKind::Requirement,
         StageKind::Design,
@@ -352,7 +345,6 @@ impl StatusLog {
         StageKind::Commit,
     ];
 
-    /// All SDLC pipeline stages in sequential order, including optional `research` and `observation`.
     pub const ALL_STAGES: [StageKind; 8] = [
         StageKind::Requirement,
         StageKind::Research,
@@ -364,11 +356,6 @@ impl StatusLog {
         StageKind::Commit,
     ];
 
-    /// Resets the specified target stage and all subsequent SDLC pipeline stages
-    /// back to Pending, clearing previous verdicts, commits, and completion timestamps.
-    /// Optional `research` and `observation` are included only when targeted directly
-    /// or already present in the log.
-    /// Returns the vector of reset stage kinds in sequential order.
     pub fn rollback_from_stage(&mut self, target_stage: StageKind) -> Vec<StageKind> {
         let start_idx = Self::ALL_STAGES
             .iter()
@@ -397,8 +384,6 @@ impl StatusLog {
     }
 }
 
-// The execution claim serialises cooperating writers. Stage beside the checkpoint
-// so each reader opens either the previous file or the complete replacement.
 fn publish_checkpoint(
     path: &Path,
     write: impl FnOnce(&mut File) -> io::Result<()>,
@@ -826,17 +811,14 @@ git-commit:
             ]
         );
 
-        // Requirement is before Implement and should remain complete
         assert_eq!(log.get_stage_status(StageKind::Requirement), "complete");
         assert_eq!(log.get_stage_status(StageKind::Design), "complete");
 
-        // Implement and downstream should now be pending
         assert_eq!(log.get_stage_status(StageKind::Implement), "pending");
         assert_eq!(log.get_stage_status(StageKind::Verify), "pending");
         assert_eq!(log.get_stage_status(StageKind::Review), "pending");
         assert_eq!(log.get_stage_status(StageKind::Commit), "pending");
 
-        // Verdicts and commits should be cleared
         assert_eq!(log.get_stage_verdict(StageKind::Verify), None);
         assert_eq!(log.get_stage_verdict(StageKind::Review), None);
         assert_eq!(log.get_stage_commit(), None);
@@ -844,14 +826,12 @@ git-commit:
 
     #[test]
     fn test_t288_research_stage_roundtrip_and_rollback_preserves_legacy_logs() {
-        // Legacy log without research keeps research absent on rollback from requirement
         let legacy = "requirement:\n  status: complete\ndesign:\n  status: complete\nimplement:\n  status: complete\n";
         let mut legacy_log = StatusLog::parse(legacy);
         let legacy_reset = legacy_log.rollback_from_stage(StageKind::Requirement);
         assert!(!legacy_reset.contains(&StageKind::Research));
         assert!(legacy_log.get_stage_record(StageKind::Research).is_none());
 
-        // Log with research serialises between requirement and design, and resets cleanly
         let with_research = "requirement:\n  status: complete\nresearch:\n  status: complete\n  completed: \"2026-12-16T10:00:00Z\"\ndesign:\n  status: complete\n";
         let mut log = StatusLog::parse(with_research);
         assert_eq!(log.get_stage_status(StageKind::Research), "complete");
@@ -892,12 +872,10 @@ git-commit:
             Some("sha256:abcdef0123456789")
         );
 
-        // Failed verify must not expose verified_tree_hash
         let mut failed_log = reparsed.clone();
         failed_log.set_stage_status(StageKind::Verify, "failed", Some("fail"), None, None);
         assert_eq!(failed_log.get_verified_tree_hash(), None);
 
-        // Rollback from verify clears verified_tree_hash cleanly
         let mut rolled = reparsed;
         rolled.rollback_from_stage(StageKind::Verify);
         assert_eq!(rolled.get_verified_tree_hash(), None);
@@ -920,12 +898,10 @@ git-commit:
         );
         assert_eq!(StatusLog::sanitize_verdict("no_change"), "no_change");
 
-        // Malformed YAML with markdown emphasis parses cleanly to canonical "pass"
         let parsed =
             StatusLog::parse("verify:\n  status: \"complete\"\n  verdict: \"**PASS**.\"\n");
         assert_eq!(parsed.get_stage_verdict(StageKind::Verify), Some("pass"));
 
-        // set_stage_status also sanitises before serialization
         let mut log = StatusLog::default();
         log.set_stage_status(StageKind::Verify, "complete", Some("**PASS**."), None, None);
         let yaml = log.serialize();

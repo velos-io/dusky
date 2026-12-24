@@ -7,22 +7,35 @@ use std::time::{Duration, Instant};
 
 use crate::error::{OrchestratorError, Result};
 
-/// Default timeout for lightweight process inspection commands (`ps`).
 pub const DEFAULT_PS_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// Default timeout for read-only Git queries (`status`, `diff`, `rev-parse`, `ls-files`, `show-ref`).
 pub const DEFAULT_GIT_READ_TIMEOUT: Duration = Duration::from_secs(15);
 
-/// Default timeout for mutating Git operations (`worktree`, `rebase`, `merge`, `branch`).
 pub const DEFAULT_GIT_MUTATION_TIMEOUT: Duration = Duration::from_secs(60);
 
 const POLL_INTERVAL: Duration = Duration::from_millis(10);
 
-/// Execute a subprocess with `stdin` closed (`/dev/null`), concurrent stdout/stderr draining
-/// (preventing pipe-buffer deadlocks), and a strict wall-clock timeout.
-///
-/// If the child does not exit within `timeout`, it is killed and reaped before returning
-/// [`OrchestratorError::Timeout`].
+fn spawn_pipe_reader<R: Read + Send + 'static>(mut pipe: Option<R>) -> thread::JoinHandle<Vec<u8>> {
+    thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(ref mut stream) = pipe {
+            let _ = stream.read_to_end(&mut buf);
+        }
+        buf
+    })
+}
+
+fn terminate_and_drain(
+    child: &mut std::process::Child,
+    stdout_handle: thread::JoinHandle<Vec<u8>>,
+    stderr_handle: thread::JoinHandle<Vec<u8>>,
+) {
+    let _ = child.kill();
+    let _ = child.wait();
+    let _ = stdout_handle.join();
+    let _ = stderr_handle.join();
+}
+
 pub fn run_command_with_timeout<I, S>(
     program: &str,
     args: I,
@@ -36,7 +49,6 @@ where
     run_command_with_env_and_timeout(program, args, cwd, &[], timeout)
 }
 
-/// Execute a subprocess with optional extra environment variables and a strict wall-clock timeout.
 pub fn run_command_with_env_and_timeout<I, S>(
     program: &str,
     args: I,
@@ -68,24 +80,8 @@ where
         source,
     })?;
 
-    let mut child_stdout = child.stdout.take();
-    let mut child_stderr = child.stderr.take();
-
-    let stdout_handle = thread::spawn(move || {
-        let mut buf = Vec::new();
-        if let Some(ref mut pipe) = child_stdout {
-            let _ = pipe.read_to_end(&mut buf);
-        }
-        buf
-    });
-
-    let stderr_handle = thread::spawn(move || {
-        let mut buf = Vec::new();
-        if let Some(ref mut pipe) = child_stderr {
-            let _ = pipe.read_to_end(&mut buf);
-        }
-        buf
-    });
+    let stdout_handle = spawn_pipe_reader(child.stdout.take());
+    let stderr_handle = spawn_pipe_reader(child.stderr.take());
 
     let deadline = Instant::now() + timeout;
     let status = loop {
@@ -93,10 +89,7 @@ where
             Ok(Some(status)) => break status,
             Ok(None) => {
                 if Instant::now() >= deadline {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    let _ = stdout_handle.join();
-                    let _ = stderr_handle.join();
+                    terminate_and_drain(&mut child, stdout_handle, stderr_handle);
                     return Err(OrchestratorError::Timeout {
                         program: PathBuf::from(program),
                         timeout,
@@ -106,10 +99,7 @@ where
                 thread::sleep(remaining.min(POLL_INTERVAL));
             }
             Err(source) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                let _ = stdout_handle.join();
-                let _ = stderr_handle.join();
+                terminate_and_drain(&mut child, stdout_handle, stderr_handle);
                 return Err(OrchestratorError::Io {
                     context: format!("waiting for '{program}'"),
                     source,
@@ -128,7 +118,6 @@ where
     })
 }
 
-/// Choose an appropriate bounded timeout for a Git subcommand based on its first argument.
 pub fn git_timeout_for_args(args: &[&str]) -> Duration {
     match args.first().copied() {
         Some(
@@ -138,7 +127,6 @@ pub fn git_timeout_for_args(args: &[&str]) -> Duration {
     }
 }
 
-/// Execute `git` with `GIT_TERMINAL_PROMPT=0`, closed stdin, and a bounded timeout.
 pub fn run_git_bounded<I, S>(repo_root: &Path, args: I, timeout: Duration) -> Result<Output>
 where
     I: IntoIterator<Item = S>,

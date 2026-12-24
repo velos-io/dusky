@@ -1,5 +1,3 @@
-//! Scheduled task template persistence (`scheduled.json`), bootstrap, and periodic minting.
-
 use super::engine::HttpServer;
 use super::http::*;
 use super::workspace::resolve_repo_active_dir;
@@ -24,7 +22,6 @@ impl HttpServer {
         }
     }
 
-    /// Resolve the host active directory, repo root, optional repo ID, and scoped repo paths for a schedule.
     #[allow(clippy::type_complexity)]
     fn resolve_schedule_target_context(
         store: &crate::db::SqliteStore,
@@ -73,7 +70,31 @@ impl HttpServer {
         ))
     }
 
-    /// Synchronise all SQLite `scheduled_tasks` into `<active_dir>/scheduled.json` per host repository.
+    fn seed_existing_scheduled_json_dirs(
+        store: &crate::db::SqliteStore,
+        default_active_dir: Option<&Path>,
+        default_repo_root: Option<&Path>,
+        by_dir: &mut std::collections::BTreeMap<PathBuf, Vec<crate::db::ScheduledTaskRecord>>,
+    ) {
+        if let Some(dir) = default_active_dir {
+            if dir.join("scheduled.json").is_file() {
+                by_dir.entry(dir.to_path_buf()).or_default();
+            }
+        }
+        if let Ok(repos) = store.list_repositories() {
+            for repo in repos {
+                let repo_dir = resolve_repo_active_dir(
+                    Path::new(&repo.path),
+                    default_repo_root,
+                    default_active_dir,
+                );
+                if repo_dir.join("scheduled.json").is_file() {
+                    by_dir.entry(repo_dir).or_default();
+                }
+            }
+        }
+    }
+
     pub(crate) fn sync_scheduled_json_files(
         store: &crate::db::SqliteStore,
         default_active_dir: Option<&Path>,
@@ -85,24 +106,12 @@ impl HttpServer {
         let mut by_dir: std::collections::BTreeMap<PathBuf, Vec<crate::db::ScheduledTaskRecord>> =
             std::collections::BTreeMap::new();
 
-        // Pre-populate any existing scheduled.json directories so deletions write an empty list.
-        if let Some(dir) = default_active_dir {
-            if dir.join("scheduled.json").is_file() {
-                by_dir.entry(dir.to_path_buf()).or_default();
-            }
-        }
-        if let Ok(repos) = store.list_repositories() {
-            for repo in repos {
-                let rd = resolve_repo_active_dir(
-                    Path::new(&repo.path),
-                    default_repo_root,
-                    default_active_dir,
-                );
-                if rd.join("scheduled.json").is_file() {
-                    by_dir.entry(rd).or_default();
-                }
-            }
-        }
+        Self::seed_existing_scheduled_json_dirs(
+            store,
+            default_active_dir,
+            default_repo_root,
+            &mut by_dir,
+        );
 
         for sched in all_schedules {
             if let Ok((dir, _, _, _)) = Self::resolve_schedule_target_context(
@@ -120,7 +129,6 @@ impl HttpServer {
         }
     }
 
-    /// Bootstrap missing schedules into SQLite from `<active_dir>/scheduled.json` across all known repositories.
     pub(crate) fn bootstrap_all_scheduled_json(
         store: &crate::db::SqliteStore,
         default_active_dir: Option<&Path>,
@@ -154,8 +162,21 @@ impl HttpServer {
         imported
     }
 
-    /// Mint a concrete task (`T<n>` folder, `requirement-spec.md`, `index.json` entry) from a schedule template,
-    /// advancing `next_run_at` and optionally enqueueing it in `execution_queue`.
+    fn has_open_previous_scheduled_task(index_path: &Path, prev_code: &str) -> bool {
+        if !index_path.is_file() {
+            return false;
+        }
+        let Ok(existing) = crate::queue::TaskQueue::load_existing_index(index_path) else {
+            return false;
+        };
+        existing.iter().any(|t| {
+            t.code.as_str() == prev_code
+                && !t.archived
+                && t.deleted_at.is_none()
+                && t.status.lifecycle() != crate::model::TaskStatus::Completed
+        })
+    }
+
     pub(crate) fn mint_task_from_schedule(
         store: &crate::db::SqliteStore,
         schedule: &crate::db::ScheduledTaskRecord,
@@ -176,40 +197,28 @@ impl HttpServer {
         let next_run_iso = crate::db::compute_next_run_iso(now_iso, &schedule.schedule);
         let index_path = target_dir.join("index.json");
 
-        // Overlap guard: skip automatic trigger if the previously minted task is still open.
         if !force_run && schedule.skip_if_active {
-            if let Some(ref prev_code) = schedule.last_task_code {
-                if index_path.is_file() {
-                    if let Ok(existing) = crate::queue::TaskQueue::load_existing_index(&index_path)
-                    {
-                        let still_open = existing.iter().any(|t| {
-                            t.code.as_str() == prev_code.as_str()
-                                && !t.archived
-                                && t.deleted_at.is_none()
-                                && t.status.lifecycle() != crate::model::TaskStatus::Completed
-                        });
-                        if still_open {
-                            let _ = store.record_scheduled_task_run(
-                                &schedule.id,
-                                None,
-                                now_iso,
-                                &next_run_iso,
-                                false,
-                            );
-                            let updated = store
-                                .get_scheduled_task(&schedule.id)
-                                .ok()
-                                .flatten()
-                                .unwrap_or_else(|| schedule.clone());
-                            return Ok(RunScheduleNowResponse {
-                                minted: false,
-                                task_code: None,
-                                slug: None,
-                                queued: false,
-                                schedule: updated,
-                            });
-                        }
-                    }
+            if let Some(prev_code) = schedule.last_task_code.as_deref() {
+                if Self::has_open_previous_scheduled_task(&index_path, prev_code) {
+                    let _ = store.record_scheduled_task_run(
+                        &schedule.id,
+                        None,
+                        now_iso,
+                        &next_run_iso,
+                        false,
+                    );
+                    let updated = store
+                        .get_scheduled_task(&schedule.id)
+                        .ok()
+                        .flatten()
+                        .unwrap_or_else(|| schedule.clone());
+                    return Ok(RunScheduleNowResponse {
+                        minted: false,
+                        task_code: None,
+                        slug: None,
+                        queued: false,
+                        schedule: updated,
+                    });
                 }
             }
         }
@@ -323,7 +332,6 @@ impl HttpServer {
         })
     }
 
-    /// Evaluate due scheduled tasks and mint fresh concrete tasks for each due template.
     pub(crate) fn tick_scheduled_tasks(
         db: Option<&crate::db::SqliteStore>,
         default_active_dir: Option<&Path>,

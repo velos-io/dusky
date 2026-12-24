@@ -1,5 +1,3 @@
-//! Top-level CLI entry after parse/validation (T351).
-
 use super::bootstrap::{
     apply_shared_cli_config, load_agent_config, maybe_migrate_in_repo_agent_work, prepare_runtime,
 };

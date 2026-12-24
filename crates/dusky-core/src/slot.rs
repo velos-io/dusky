@@ -4,7 +4,6 @@ use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use thiserror::Error;
 
-/// Errors arising from execution slot allocation and concurrency control.
 #[derive(Debug, Error)]
 pub enum SlotError {
     #[error("All execution slots busy ({active}/{limit})")]
@@ -20,7 +19,6 @@ pub enum SlotError {
     Serialization(#[from] serde_json::Error),
 }
 
-/// Metadata recorded within a filesystem semaphore lock file.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExecutionSlotInfo {
     pub slot_index: usize,
@@ -29,12 +27,10 @@ pub struct ExecutionSlotInfo {
     pub acquired_at: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token: Option<String>,
-    /// Canonical checkout path for mutual exclusion (main repo root or worktree path).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worktree_key: Option<String>,
 }
 
-/// RAII guard for cross-process slot coordination using an advisory descriptor lock.
 pub struct SlotDirectoryGuard {
     #[allow(dead_code)]
     _lock: crate::file_lock::FileLockGuard,
@@ -60,10 +56,6 @@ impl SlotDirectoryGuard {
     }
 }
 
-/// Check whether an operating system process identifier is currently running.
-///
-/// Reports unreaped zombies as alive. Use only to recover slot files from
-/// previous server instances; intra-instance release must go through `reaper`.
 #[cfg(unix)]
 pub fn is_pid_alive(pid: u32) -> bool {
     crate::unix_pid::UnixPid::new(pid)
@@ -76,41 +68,31 @@ pub fn is_pid_alive(_pid: u32) -> bool {
     true
 }
 
-/// Snapshot of execution slot occupancy after reaping definitively dead owners.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct SlotOccupancy {
-    /// Live, parseable execution slots (`pid != 0`).
     pub active: Vec<ExecutionSlotInfo>,
-    /// Total occupied slots, including in-flight/unparseable lock reservations
-    /// that must count against capacity (T98).
     pub occupied_count: usize,
 }
 
-/// Slot semaphore manager coordinating concurrent task execution slots.
 pub struct SlotManager;
 
 impl SlotManager {
-    /// Directory name used for semaphore lock files.
     pub const SLOTS_DIR_NAME: &'static str = ".slots";
 
-    /// Resolve the slots directory path within an active task storage directory.
     pub fn slots_dir(active_dir: &Path) -> PathBuf {
         active_dir.join(Self::SLOTS_DIR_NAME)
     }
 
-    /// Read and validate an individual slot file, returning the metadata if valid.
     pub fn read_slot_file(path: &Path) -> Option<ExecutionSlotInfo> {
         let content = fs::read_to_string(path).ok()?;
         serde_json::from_str::<ExecutionSlotInfo>(&content).ok()
     }
 
-    /// Internal implementation of stale slot cleaning, run under coordinator lock.
-    fn clean_stale_slots_inner(slots_dir: &Path) -> Vec<ExecutionSlotInfo> {
-        if !slots_dir.is_dir() {
-            return Vec::new();
-        }
+    fn is_slot_lock_filename(name: &str) -> bool {
+        name.starts_with("slot-") && name.ends_with(".lock")
+    }
 
-        // Clean any abandoned scratch files
+    fn remove_abandoned_scratch_files(slots_dir: &Path) {
         if let Ok(entries) = fs::read_dir(slots_dir) {
             for entry in entries.flatten() {
                 let path = entry.path();
@@ -121,43 +103,52 @@ impl SlotManager {
                 }
             }
         }
+    }
+
+    fn in_flight_slot_placeholder(name: &str) -> Option<ExecutionSlotInfo> {
+        let slot_index = name
+            .trim_start_matches("slot-")
+            .trim_end_matches(".lock")
+            .parse::<usize>()
+            .ok()?;
+        if slot_index == usize::MAX {
+            return None;
+        }
+        Some(ExecutionSlotInfo {
+            slot_index,
+            task_code: "unknown".to_string(),
+            pid: 0,
+            acquired_at: String::new(),
+            token: None,
+            worktree_key: None,
+        })
+    }
+
+    fn clean_stale_slots_inner(slots_dir: &Path) -> Vec<ExecutionSlotInfo> {
+        if !slots_dir.is_dir() {
+            return Vec::new();
+        }
+
+        Self::remove_abandoned_scratch_files(slots_dir);
 
         let mut active = Vec::new();
         if let Ok(entries) = fs::read_dir(slots_dir) {
             for entry in entries.flatten() {
                 let path = entry.path();
-                let name = match path.file_name().and_then(|s| s.to_str()) {
-                    Some(n) => n,
-                    None => continue,
+                let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
+                    continue;
                 };
-                if name.starts_with("slot-") && name.ends_with(".lock") {
-                    if let Some(info) = Self::read_slot_file(&path) {
-                        if is_pid_alive(info.pid) {
-                            active.push(info);
-                        } else {
-                            // Definitively dead owner: reap stale slot file
-                            let _ = fs::remove_file(&path);
-                        }
+                if !Self::is_slot_lock_filename(name) {
+                    continue;
+                }
+                if let Some(info) = Self::read_slot_file(&path) {
+                    if is_pid_alive(info.pid) {
+                        active.push(info);
                     } else {
-                        // Unparseable / in-flight lock file:
-                        // Do NOT remove on sight (AC 1, AC 4).
-                        // Treat as occupied capacity to prevent races.
-                        let slot_idx = name
-                            .trim_start_matches("slot-")
-                            .trim_end_matches(".lock")
-                            .parse::<usize>()
-                            .unwrap_or(usize::MAX);
-                        if slot_idx != usize::MAX {
-                            active.push(ExecutionSlotInfo {
-                                slot_index: slot_idx,
-                                task_code: "unknown".to_string(),
-                                pid: 0,
-                                acquired_at: String::new(),
-                                token: None,
-                                worktree_key: None,
-                            });
-                        }
+                        let _ = fs::remove_file(&path);
                     }
+                } else if let Some(placeholder) = Self::in_flight_slot_placeholder(name) {
+                    active.push(placeholder);
                 }
             }
         }
@@ -165,9 +156,6 @@ impl SlotManager {
         active
     }
 
-    /// Inspect all slot lock files under coordinator guard, remove dead owners,
-    /// and return both live execution slots and total occupied slot count
-    /// (including in-flight/unparseable reservations).
     pub fn inspect_slots(slots_dir: &Path) -> SlotOccupancy {
         if !slots_dir.is_dir() {
             return SlotOccupancy::default();
@@ -182,25 +170,18 @@ impl SlotManager {
         }
     }
 
-    /// Count all currently occupied slots after reaping definitively dead owners,
-    /// including in-flight/unparseable reservations (matching [`Self::acquire_slot`]).
     pub fn occupied_slot_count(slots_dir: &Path) -> usize {
         Self::inspect_slots(slots_dir).occupied_count
     }
 
-    /// Inspect all slot lock files under coordinator guard, remove dead owners,
-    /// and return the currently active execution slots.
     pub fn clean_stale_slots(slots_dir: &Path) -> Vec<ExecutionSlotInfo> {
         Self::inspect_slots(slots_dir).active
     }
 
-    /// List currently active execution slots after cleaning stale ones.
     pub fn list_active_slots(slots_dir: &Path) -> Vec<ExecutionSlotInfo> {
         Self::clean_stale_slots(slots_dir)
     }
 
-    /// Acquire an execution slot for `task_code` mapped to `pid` within `0..max_parallelism`.
-    /// Returns a live slot that holds `worktree_key`, if any.
     pub fn find_worktree_key_blocker(
         slots_dir: &Path,
         worktree_key: &str,
@@ -208,6 +189,56 @@ impl SlotManager {
         Self::list_active_slots(slots_dir)
             .into_iter()
             .find(|slot| slot.worktree_key.as_deref() == Some(worktree_key))
+    }
+
+    fn ensure_task_not_running(
+        active: &[ExecutionSlotInfo],
+        task_code: &str,
+    ) -> Result<(), SlotError> {
+        if let Some(existing) = active
+            .iter()
+            .find(|s| s.task_code == task_code && s.pid != 0)
+        {
+            if is_pid_alive(existing.pid) {
+                return Err(SlotError::TaskAlreadyRunning(task_code.to_string()));
+            }
+        }
+        Ok(())
+    }
+
+    fn publish_slot_atomically(
+        slots_dir: &Path,
+        slot_path: &Path,
+        info: &ExecutionSlotInfo,
+        timestamp_nanos: u128,
+    ) -> Result<bool, SlotError> {
+        let scratch_filename = format!(
+            ".slot-{}.scratch.{}.{}",
+            info.slot_index, info.pid, timestamp_nanos
+        );
+        let scratch_path = slots_dir.join(&scratch_filename);
+
+        let mut scratch_file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&scratch_path)?;
+
+        let json = serde_json::to_string_pretty(info)?;
+        scratch_file.write_all(json.as_bytes())?;
+        scratch_file.flush()?;
+
+        #[cfg(unix)]
+        let publish_res = fs::hard_link(&scratch_path, slot_path);
+        #[cfg(not(unix))]
+        let publish_res = fs::rename(&scratch_path, slot_path);
+
+        let _ = fs::remove_file(&scratch_path);
+
+        match publish_res {
+            Ok(()) => Ok(true),
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => Ok(false),
+            Err(e) => Err(SlotError::Io(e)),
+        }
     }
 
     pub fn acquire_slot(
@@ -224,15 +255,7 @@ impl SlotManager {
         let _guard = SlotDirectoryGuard::acquire(slots_dir)?;
         let active = Self::clean_stale_slots_inner(slots_dir);
 
-        // Check if task is already running in an active slot
-        if let Some(existing) = active
-            .iter()
-            .find(|s| s.task_code == task_code && s.pid != 0)
-        {
-            if is_pid_alive(existing.pid) {
-                return Err(SlotError::TaskAlreadyRunning(task_code.to_string()));
-            }
-        }
+        Self::ensure_task_not_running(&active, task_code)?;
 
         if active.len() >= max_parallelism {
             return Err(SlotError::AllSlotsBusy {
@@ -250,21 +273,14 @@ impl SlotManager {
             .unwrap_or(0);
         let token = format!("{pid}-{timestamp_nanos}-{task_code}");
 
-        // Search for the lowest unoccupied slot index in 0..max_parallelism
         for slot_index in 0..max_parallelism {
             if active.iter().any(|s| s.slot_index == slot_index) {
                 continue;
             }
-            let slot_filename = format!("slot-{slot_index}.lock");
-            let slot_path = slots_dir.join(&slot_filename);
-
+            let slot_path = slots_dir.join(format!("slot-{slot_index}.lock"));
             if slot_path.exists() {
                 continue;
             }
-
-            // Prepare complete metadata in scratch file first
-            let scratch_filename = format!(".slot-{slot_index}.scratch.{pid}.{timestamp_nanos}");
-            let scratch_path = slots_dir.join(&scratch_filename);
 
             let info = ExecutionSlotInfo {
                 slot_index,
@@ -275,29 +291,8 @@ impl SlotManager {
                 worktree_key: worktree_key.map(str::to_string),
             };
 
-            let mut scratch_file = OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&scratch_path)?;
-
-            let json = serde_json::to_string_pretty(&info)?;
-            scratch_file.write_all(json.as_bytes())?;
-            scratch_file.flush()?;
-
-            // Atomic publication with no replacement of an existing slot
-            #[cfg(unix)]
-            let publish_res = fs::hard_link(&scratch_path, &slot_path);
-            #[cfg(not(unix))]
-            let publish_res = fs::rename(&scratch_path, &slot_path);
-
-            let _ = fs::remove_file(&scratch_path);
-
-            match publish_res {
-                Ok(()) => return Ok(info),
-                Err(e) if e.kind() == ErrorKind::AlreadyExists => {
-                    continue;
-                }
-                Err(e) => return Err(SlotError::Io(e)),
+            if Self::publish_slot_atomically(slots_dir, &slot_path, &info, timestamp_nanos)? {
+                return Ok(info);
             }
         }
 
@@ -307,12 +302,10 @@ impl SlotManager {
         })
     }
 
-    /// Release the execution slot held by `task_code`, unlinking the semaphore lock file.
     pub fn release_slot_for_task(slots_dir: &Path, task_code: &str) -> Option<ExecutionSlotInfo> {
         Self::release_slot_with_token(slots_dir, task_code, None)
     }
 
-    /// Release the execution slot held by `task_code`, verifying the optional owner token.
     pub fn release_slot_with_token(
         slots_dir: &Path,
         task_code: &str,
@@ -327,22 +320,21 @@ impl SlotManager {
         if let Ok(entries) = fs::read_dir(slots_dir) {
             for entry in entries.flatten() {
                 let path = entry.path();
-                let name = match path.file_name().and_then(|s| s.to_str()) {
-                    Some(n) => n,
-                    None => continue,
+                let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
+                    continue;
                 };
-                if name.starts_with("slot-") && name.ends_with(".lock") {
-                    if let Some(info) = Self::read_slot_file(&path) {
-                        if info.task_code == task_code {
-                            if let Some(token) = expected_token {
-                                if info.token.as_deref() != Some(token) {
-                                    // Token mismatch: do not unlink replacement reservation
-                                    return None;
-                                }
+                if !Self::is_slot_lock_filename(name) {
+                    continue;
+                }
+                if let Some(info) = Self::read_slot_file(&path) {
+                    if info.task_code == task_code {
+                        if let Some(token) = expected_token {
+                            if info.token.as_deref() != Some(token) {
+                                return None;
                             }
-                            let _ = fs::remove_file(&path);
-                            return Some(info);
                         }
+                        let _ = fs::remove_file(&path);
+                        return Some(info);
                     }
                 }
             }
@@ -363,38 +355,32 @@ mod tests {
 
         let current_pid = std::process::id();
 
-        // Acquire slot 0
         let slot0 = SlotManager::acquire_slot(&slots_dir, 2, "T1", current_pid, None)
             .expect("acquire slot 0");
         assert_eq!(slot0.slot_index, 0);
         assert_eq!(slot0.task_code, "T1");
 
-        // Acquire slot 1
         let slot1 = SlotManager::acquire_slot(&slots_dir, 2, "T2", current_pid, None)
             .expect("acquire slot 1");
         assert_eq!(slot1.slot_index, 1);
         assert_eq!(slot1.task_code, "T2");
 
-        // Attempting a third task exceeds parallelism limit of 2
         let err = SlotManager::acquire_slot(&slots_dir, 2, "T3", current_pid, None);
         assert!(matches!(err, Err(SlotError::AllSlotsBusy { limit: 2, .. })));
 
-        // Active slots list
         let active = SlotManager::list_active_slots(&slots_dir);
         assert_eq!(active.len(), 2);
         assert_eq!(active[0].task_code, "T1");
         assert_eq!(active[1].task_code, "T2");
 
-        // Release T1
         let released = SlotManager::release_slot_for_task(&slots_dir, "T1");
         assert!(released.is_some());
         assert_eq!(released.unwrap().task_code, "T1");
 
-        // Now T3 can acquire a slot
         let slot_t3 = SlotManager::acquire_slot(&slots_dir, 2, "T3", current_pid, None)
             .expect("acquire slot for T3");
         assert_eq!(slot_t3.task_code, "T3");
-        assert_eq!(slot_t3.slot_index, 0); // Re-used freed slot 0
+        assert_eq!(slot_t3.slot_index, 0);
     }
 
     #[test]
@@ -403,7 +389,6 @@ mod tests {
         let slots_dir = tmp.path().join(".slots");
         fs::create_dir_all(&slots_dir).unwrap();
 
-        // Create a slot with an inactive PID (e.g. 99999999)
         let stale_info = ExecutionSlotInfo {
             slot_index: 0,
             task_code: "T_DEAD".to_string(),
@@ -419,7 +404,6 @@ mod tests {
         )
         .unwrap();
 
-        // Cleaning stale slots should reap it
         let active = SlotManager::clean_stale_slots(&slots_dir);
         assert!(active.is_empty());
         assert!(!stale_path.exists());
@@ -434,8 +418,6 @@ mod tests {
         let pid = child.id();
         std::thread::sleep(std::time::Duration::from_millis(200));
 
-        // While unreaped, the exited child is a zombie and kill(pid, 0)
-        // still succeeds (T80 G4 / AC-7).
         assert!(
             is_pid_alive(pid),
             "is_pid_alive is zombie-blind and reports an unreaped exited child as alive"
@@ -456,7 +438,6 @@ mod tests {
 
         let pid = std::process::id();
 
-        // 1. Writer A starts preparing slot-0 (simulating partial / unparseable or in-flight reservation)
         let slot0_path = slots_dir.join("slot-0.lock");
         let _empty_file = OpenOptions::new()
             .write(true)
@@ -464,15 +445,12 @@ mod tests {
             .open(&slot0_path)
             .unwrap();
 
-        // 2. Concurrent inspection calls list_active_slots / clean_stale_slots
         let _active = SlotManager::list_active_slots(&slots_dir);
-        // The in-flight reservation must NOT have been unlinked!
         assert!(
             slot0_path.exists(),
             "Inspection must not erase in-flight slot reservation!"
         );
 
-        // 3. A second acquisition (Writer B) at capacity 1 must be rejected (cannot claim slot 0)
         let res_b = SlotManager::acquire_slot(&slots_dir, 1, "T2", pid, None);
         assert!(
             res_b.is_err(),
@@ -487,22 +465,18 @@ mod tests {
 
         let pid = std::process::id();
 
-        // Initial acquisition
         let slot_old = SlotManager::acquire_slot(&slots_dir, 1, "T1", pid, None).unwrap();
         let old_token = slot_old.token.clone().unwrap();
 
-        // Simulate that slot was released and re-acquired with a fresh token
         SlotManager::release_slot_for_task(&slots_dir, "T1");
         let slot_new = SlotManager::acquire_slot(&slots_dir, 1, "T1", pid, None).unwrap();
         let new_token = slot_new.token.clone().unwrap();
         assert_ne!(old_token, new_token);
 
-        // Attempting to release with the OLD stale token must fail and NOT unlink the replacement
         let released = SlotManager::release_slot_with_token(&slots_dir, "T1", Some(&old_token));
         assert!(released.is_none());
         assert!(slots_dir.join("slot-0.lock").exists());
 
-        // Releasing with the matching token succeeds
         let released_valid =
             SlotManager::release_slot_with_token(&slots_dir, "T1", Some(&new_token));
         assert!(released_valid.is_some());

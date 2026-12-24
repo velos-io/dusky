@@ -1,5 +1,3 @@
-//! Repository/worktree path resolution, board task DTOs, and task workspace scaffolding.
-
 use super::http::{HttpResponse, HttpStatus};
 use serde::{Deserialize, Serialize};
 use std::io::{Read, Write};
@@ -23,7 +21,6 @@ pub(super) struct BoardTask {
     pub(super) blocked_duration_ms: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) backlog_duration_ms: Option<u64>,
-    /// Why a queued task is not executing yet (computed at board read time).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) queue_hold_reason: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -174,9 +171,6 @@ pub(super) fn collect_worktree_board_tasks_for_repo(
     Ok(board)
 }
 
-/// Returns the strict UTC acquisition timestamp for `task` only when `active_slots`
-/// contains a single live reservation for `task.code` matching `task.pid`, the task is
-/// active (not paused or queued), and `acquired_at` is a valid strict UTC timestamp.
 pub(super) fn sole_live_slot_acquired_at_unix_secs(
     active_slots: &[crate::slot::ExecutionSlotInfo],
     task: &crate::model::TaskEntry,
@@ -203,7 +197,6 @@ pub(super) fn javascript_asset(source: &'static str) -> HttpResponse {
     ));
     response
 }
-/// Helper to resolve a task directory matching a code (e.g. "T1" -> ".../T1-slug").
 pub(super) fn find_task_dir(active_dir: &Path, code: &str) -> Option<PathBuf> {
     let entries = std::fs::read_dir(active_dir).ok()?;
     for entry in entries.flatten() {
@@ -219,7 +212,6 @@ pub(super) fn find_task_dir(active_dir: &Path, code: &str) -> Option<PathBuf> {
     None
 }
 
-/// Active queue first, then recycle-bin workspace under `<log>/.bin/`.
 pub(super) fn find_task_dir_in_queue_or_bin(log_dir: &Path, code: &str) -> Option<PathBuf> {
     if let Some(path) = find_task_dir(log_dir, code) {
         return Some(path);
@@ -507,9 +499,6 @@ fn ensure_scaffold_file(
     }
 }
 
-/// Resolve (or create) the worker-compatible task workspace directory and ensure
-/// both required startup inputs (`requirement-spec.md` and `status.log`) are usable
-/// regular UTF-8 files without overwriting existing content.
 pub(crate) fn prepare_task_workspace(
     active_dir: &Path,
     entry: &crate::model::TaskEntry,

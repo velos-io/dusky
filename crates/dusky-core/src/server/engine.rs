@@ -1,5 +1,3 @@
-//! Core `HttpServer` lifecycle, request routing facade, and `serve_loop`.
-
 use super::coordinator::ExecutionCoordinator;
 use super::http::*;
 use super::policy::{
@@ -23,8 +21,8 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use std::time::Duration;
 
-/// Bound between serve-loop checks that dispatch queued tasks into freed slots (T80 AC-2).
 pub(crate) const QUEUE_DISPATCH_INTERVAL: Duration = Duration::from_millis(250);
+const ACCEPTED_STREAM_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub struct WebExecutionContext {
     pub repo_root: PathBuf,
@@ -40,7 +38,6 @@ impl WebExecutionContext {
     }
 }
 
-/// Metadata returned when a worker process is spawned and assigned an execution slot.
 #[derive(Debug, Clone)]
 pub(super) struct LaunchedWorker {
     pub(super) pid: Option<u32>,
@@ -48,7 +45,6 @@ pub(super) struct LaunchedWorker {
     pub(super) slot_acquired_at: Option<String>,
 }
 
-/// Parameters for constructing a worker command.
 #[derive(Debug, Clone)]
 pub struct WorkerCommandParams<'a> {
     pub exe: &'a Path,
@@ -66,7 +62,6 @@ pub struct WorkerCommandParams<'a> {
     pub auto_decompose: bool,
 }
 
-/// Standalone HTTP Server for Dusky Web Mode.
 pub struct HttpServer {
     listener: TcpListener,
     config: ServerConfig,
@@ -84,13 +79,18 @@ struct ActiveWorker {
     shutdown_stream: std::net::TcpStream,
 }
 
+struct ScopedTaskContext {
+    repo_root: Option<PathBuf>,
+    active_dir: Option<PathBuf>,
+    worker_db_path: Option<PathBuf>,
+    task_db: Option<crate::db::SqliteStore>,
+}
+
 impl HttpServer {
-    /// Bind the HTTP server to the provided configuration.
     pub fn bind(config: ServerConfig) -> Result<Self> {
         Self::bind_with_trusted_origins(config, TrustedOrigins::default(), None)
     }
 
-    /// Bind an HTTP server with additional public origins for web requests.
     pub fn bind_with_trusted_origins(
         config: ServerConfig,
         trusted_origins: TrustedOrigins,
@@ -127,123 +127,97 @@ impl HttpServer {
         })
     }
 
-    /// Attach the execution context containing repository root and active directory.
+    fn migrate_index_if_present(db: &crate::db::SqliteStore, dir: &Path) {
+        let index_file = dir.join("index.json");
+        if index_file.is_file() {
+            let _ = db.migrate_tasks_from_index(&index_file);
+        }
+    }
+
     pub fn with_execution_context(mut self, ctx: WebExecutionContext) -> Self {
         if let Some(ref db) = self.db {
-            let index_file = ctx.active_dir.join("index.json");
-            if index_file.is_file() {
-                let _ = db.migrate_tasks_from_index(&index_file);
-            }
+            Self::migrate_index_if_present(db, &ctx.active_dir);
         }
         self.active_dir = Some(ctx.active_dir);
         self.repo_root = Some(ctx.repo_root);
         self
     }
 
-    /// Set or update the execution context.
     pub fn set_execution_context(&mut self, ctx: WebExecutionContext) {
         if let Some(ref db) = self.db {
-            let index_file = ctx.active_dir.join("index.json");
-            if index_file.is_file() {
-                let _ = db.migrate_tasks_from_index(&index_file);
-            }
+            Self::migrate_index_if_present(db, &ctx.active_dir);
         }
         self.active_dir = Some(ctx.active_dir);
         self.repo_root = Some(ctx.repo_root);
     }
 
-    /// Forward an explicit database selection to workers even when the server cannot open it.
     pub fn set_worker_database_path(&mut self, path: Option<PathBuf>) {
         self.worker_db_path = path;
     }
 
-    /// Attach the configured repository root path for worker execution.
     pub fn with_repo_root(mut self, repo_root: impl Into<PathBuf>) -> Self {
         self.repo_root = Some(repo_root.into());
         self
     }
 
-    /// Set or update the configured repository root path.
     pub fn set_repo_root(&mut self, repo_root: impl Into<PathBuf>) {
         self.repo_root = Some(repo_root.into());
     }
 
-    /// Access the configured repository root path if set.
     pub fn repo_root(&self) -> Option<&Path> {
         self.repo_root.as_deref()
     }
 
-    /// Attach a SQLite database store for persistence and telemetry.
     pub fn with_db(mut self, db: crate::db::SqliteStore) -> Self {
         if let Some(ref dir) = self.active_dir {
-            let index_file = dir.join("index.json");
-            if index_file.is_file() {
-                let _ = db.migrate_tasks_from_index(&index_file);
-            }
+            Self::migrate_index_if_present(&db, dir);
         }
         self.db = Some(db);
         self
     }
 
-    /// Set or update the SQLite database store.
     pub fn set_db(&mut self, db: crate::db::SqliteStore) {
         if let Some(ref dir) = self.active_dir {
-            let index_file = dir.join("index.json");
-            if index_file.is_file() {
-                let _ = db.migrate_tasks_from_index(&index_file);
-            }
+            Self::migrate_index_if_present(&db, dir);
         }
         self.db = Some(db);
     }
 
-    /// Access the SQLite database store if configured.
     pub fn db(&self) -> Option<&crate::db::SqliteStore> {
         self.db.as_ref()
     }
 
-    /// Attach the active task directory path for task queue mutations.
     pub fn with_active_dir(mut self, dir: impl Into<PathBuf>) -> Self {
         let path = dir.into();
         if let Some(ref db) = self.db {
-            let index_file = path.join("index.json");
-            if index_file.is_file() {
-                let _ = db.migrate_tasks_from_index(&index_file);
-            }
+            Self::migrate_index_if_present(db, &path);
         }
         self.active_dir = Some(path);
         self
     }
 
-    /// Set or update the active task directory.
     pub fn set_active_dir(&mut self, dir: impl Into<PathBuf>) {
         let path = dir.into();
         if let Some(ref db) = self.db {
-            let index_file = path.join("index.json");
-            if index_file.is_file() {
-                let _ = db.migrate_tasks_from_index(&index_file);
-            }
+            Self::migrate_index_if_present(db, &path);
         }
         self.active_dir = Some(path);
     }
 
-    /// Access the active task directory if configured.
     pub fn active_dir(&self) -> Option<&Path> {
         self.active_dir.as_deref()
     }
 
-    /// Retrieve the local bound address and port.
     pub fn local_addr(&self) -> Result<SocketAddr> {
         self.listener.local_addr().map_err(|e| {
             OrchestratorError::Server(format!("Failed to read local server address: {e}"))
         })
     }
 
-    /// Access the bound server configuration.
     pub fn config(&self) -> &ServerConfig {
         &self.config
     }
 
-    /// Borrow this server instance's execution coordinator.
     pub fn coordinator(&self) -> &ExecutionCoordinator {
         &self.coordinator
     }
@@ -263,7 +237,6 @@ impl HttpServer {
         }
     }
 
-    /// Panic-free identifier extraction; malformed shapes yield an empty identifier.
     pub(super) fn route_segment<'a>(path: &'a str, prefix: &str, suffix: &str) -> &'a str {
         Self::route_segment_opt(path, prefix, suffix).unwrap_or("")
     }
@@ -311,7 +284,6 @@ impl HttpServer {
             return Some(root.to_path_buf());
         }
         let dir = active_dir?;
-        // Default active_dir layout is `<repo_root>/agent-work/log`.
         if dir.file_name().and_then(|n| n.to_str()) == Some("log") {
             if let Some(parent) = dir.parent() {
                 if parent.file_name().and_then(|n| n.to_str()) == Some("agent-work") {
@@ -324,8 +296,6 @@ impl HttpServer {
         Some(dir.to_path_buf())
     }
 
-    /// True when `path` names a recognised task or run action but carries no
-    /// identifier (for example `/api/tasks/logs` or `/api/tasks//stream`).
     pub(super) fn is_malformed_action_route(path: &str) -> bool {
         const TASK_ACTIONS: [&str; 18] = [
             "/provider",
@@ -413,6 +383,28 @@ impl HttpServer {
         )
     }
 
+    fn controls_execution_route(method: &HttpMethod, path: &str) -> bool {
+        (*method == HttpMethod::Post
+            && (path == "/api/settings"
+                || path == "/api/tasks/archive-completed"
+                || path == "/api/bin/empty"
+                || path.ends_with("/start")
+                || path.ends_with("/resume")
+                || path.ends_with("/pause")
+                || path.ends_with("/rerun")
+                || path.ends_with("/verdict")
+                || path.ends_with("/delete")
+                || path.ends_with("/restore")
+                || path.ends_with("/archive")
+                || path.ends_with("/unarchive")))
+            || *method == HttpMethod::Delete
+            || (*method == HttpMethod::Get
+                && matches!(
+                    path,
+                    "/api/tasks" | "/api/settings" | "/api/slots" | "/api/bin"
+                ))
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(super) fn handle_external_request_with_wake(
         req: &HttpRequest,
@@ -439,27 +431,70 @@ impl HttpServer {
                 }
             }
         }
-        let controls_execution = req.method == HttpMethod::Post
-            && (req.path == "/api/settings"
-                || req.path == "/api/tasks/archive-completed"
-                || req.path == "/api/bin/empty"
-                || req.path.ends_with("/start")
-                || req.path.ends_with("/resume")
-                || req.path.ends_with("/pause")
-                || req.path.ends_with("/rerun")
-                || req.path.ends_with("/verdict")
-                || req.path.ends_with("/delete")
-                || req.path.ends_with("/restore")
-                || req.path.ends_with("/archive")
-                || req.path.ends_with("/unarchive"))
-            || req.method == HttpMethod::Delete
-            || (req.method == HttpMethod::Get
-                && matches!(
-                    req.path.as_str(),
-                    "/api/tasks" | "/api/settings" | "/api/slots" | "/api/bin"
-                ));
-        let _control = controls_execution.then(|| ExecutionCoordinator::default_shared().lock());
+        let _control = Self::controls_execution_route(&req.method, &req.path)
+            .then(|| ExecutionCoordinator::default_shared().lock());
         Self::handle_request_unlocked(req, db, active_dir, repo_root, worker_db_path, queue_wake)
+    }
+
+    fn resolve_scoped_task_context(
+        req: &HttpRequest,
+        db: Option<&crate::db::SqliteStore>,
+        active_dir: Option<&Path>,
+        repo_root: Option<&Path>,
+    ) -> std::result::Result<ScopedTaskContext, HttpResponse> {
+        let mut scoped = ScopedTaskContext {
+            repo_root: None,
+            active_dir: None,
+            worker_db_path: None,
+            task_db: None,
+        };
+        if !req.path.starts_with("/api/tasks/") {
+            return Ok(scoped);
+        }
+        let Some(repo_id) = Self::query_param(req.query.as_deref(), "repo")
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+        else {
+            return Ok(scoped);
+        };
+        let Some(store) = db else {
+            return Err(HttpResponse::error(
+                HttpStatus::ServiceUnavailable,
+                "Database store not configured",
+            ));
+        };
+        match store.get_repository(&repo_id) {
+            Ok(Some(repo)) => {
+                let target_repo_root = PathBuf::from(&repo.path);
+                let target_active_dir =
+                    resolve_repo_active_dir(&target_repo_root, repo_root, active_dir);
+                let is_secondary_dir = active_dir.is_some_and(|default_dir| {
+                    let target_canon = std::fs::canonicalize(&target_active_dir)
+                        .unwrap_or_else(|_| target_active_dir.clone());
+                    let default_canon = std::fs::canonicalize(default_dir)
+                        .unwrap_or_else(|_| default_dir.to_path_buf());
+                    target_canon != default_canon
+                });
+                if is_secondary_dir {
+                    let local_db = target_active_dir.join("dusky.db");
+                    if target_active_dir.is_dir() {
+                        scoped.task_db = crate::db::SqliteStore::open(&local_db).ok();
+                    }
+                    scoped.worker_db_path = Some(local_db);
+                }
+                scoped.repo_root = Some(target_repo_root);
+                scoped.active_dir = Some(target_active_dir);
+                Ok(scoped)
+            }
+            Ok(None) => Err(HttpResponse::error(
+                HttpStatus::NotFound,
+                "Repository not found",
+            )),
+            Err(e) => Err(HttpResponse::error(
+                HttpStatus::InternalServerError,
+                format!("Failed to resolve repository: {}", e),
+            )),
+        }
     }
 
     fn handle_request_unlocked(
@@ -470,59 +505,14 @@ impl HttpServer {
         worker_db_path: Option<&Path>,
         queue_wake: Option<&Arc<AtomicBool>>,
     ) -> HttpResponse {
-        // Resolve optional `?repo=<repo_id>` override for task-scoped routes so every
-        // `/api/tasks/:code/...` endpoint and worker dispatch targets that repository cleanly.
-        let mut scoped_repo_root_buf: Option<std::path::PathBuf> = None;
-        let mut scoped_active_dir_buf: Option<std::path::PathBuf> = None;
-        let mut scoped_worker_db_buf: Option<std::path::PathBuf> = None;
-        let mut scoped_task_db_buf: Option<crate::db::SqliteStore> = None;
-        if req.path.starts_with("/api/tasks/") {
-            if let Some(repo_id) = Self::query_param(req.query.as_deref(), "repo")
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty())
-            {
-                let Some(store) = db else {
-                    return HttpResponse::error(
-                        HttpStatus::ServiceUnavailable,
-                        "Database store not configured",
-                    );
-                };
-                match store.get_repository(&repo_id) {
-                    Ok(Some(repo)) => {
-                        let r_root = std::path::PathBuf::from(&repo.path);
-                        let r_dir = resolve_repo_active_dir(&r_root, repo_root, active_dir);
-                        let is_secondary_dir = active_dir.is_some_and(|def_dir| {
-                            let a = std::fs::canonicalize(&r_dir).unwrap_or_else(|_| r_dir.clone());
-                            let b = std::fs::canonicalize(def_dir)
-                                .unwrap_or_else(|_| def_dir.to_path_buf());
-                            a != b
-                        });
-                        if is_secondary_dir {
-                            let local_db = r_dir.join("dusky.db");
-                            if r_dir.is_dir() {
-                                scoped_task_db_buf = crate::db::SqliteStore::open(&local_db).ok();
-                            }
-                            scoped_worker_db_buf = Some(local_db);
-                        }
-                        scoped_repo_root_buf = Some(r_root);
-                        scoped_active_dir_buf = Some(r_dir);
-                    }
-                    Ok(None) => {
-                        return HttpResponse::error(HttpStatus::NotFound, "Repository not found");
-                    }
-                    Err(e) => {
-                        return HttpResponse::error(
-                            HttpStatus::InternalServerError,
-                            format!("Failed to resolve repository: {}", e),
-                        );
-                    }
-                }
-            }
-        }
-        let active_dir = scoped_active_dir_buf.as_deref().or(active_dir);
-        let repo_root = scoped_repo_root_buf.as_deref().or(repo_root);
-        let worker_db_path = scoped_worker_db_buf.as_deref().or(worker_db_path);
-        let task_db = scoped_task_db_buf.as_ref().or(db);
+        let scoped = match Self::resolve_scoped_task_context(req, db, active_dir, repo_root) {
+            Ok(scoped) => scoped,
+            Err(resp) => return resp,
+        };
+        let active_dir = scoped.active_dir.as_deref().or(active_dir);
+        let repo_root = scoped.repo_root.as_deref().or(repo_root);
+        let worker_db_path = scoped.worker_db_path.as_deref().or(worker_db_path);
+        let task_db = scoped.task_db.as_ref().or(db);
 
         if let Some(resp) = Self::handle_system_routes(req, db, active_dir, repo_root, queue_wake) {
             return resp;
@@ -544,7 +534,6 @@ impl HttpServer {
         HttpResponse::not_found(&req.path)
     }
 
-    /// Dispatch an incoming `HttpRequest` with optional DB context.
     pub fn handle_request_with_db(
         req: &HttpRequest,
         db: Option<&crate::db::SqliteStore>,
@@ -552,12 +541,29 @@ impl HttpServer {
         Self::handle_request_with_context(req, db, None)
     }
 
-    /// Dispatch an incoming `HttpRequest` without DB or active_dir context.
     pub fn handle_request(req: &HttpRequest) -> HttpResponse {
         Self::handle_request_with_context(req, None, None)
     }
 
-    /// Execute the HTTP server connection loop.
+    fn reclaim_finished_workers(workers: &mut Vec<ActiveWorker>) {
+        workers.retain_mut(|w| !w.thread.is_finished());
+    }
+
+    fn configure_accepted_stream(stream: &std::net::TcpStream) {
+        let _ = stream.set_nonblocking(false);
+        let _ = stream.set_read_timeout(Some(ACCEPTED_STREAM_TIMEOUT));
+        let _ = stream.set_write_timeout(Some(ACCEPTED_STREAM_TIMEOUT));
+    }
+
+    fn shutdown_and_join_workers(workers: Vec<ActiveWorker>) {
+        for worker in &workers {
+            let _ = worker.shutdown_stream.shutdown(std::net::Shutdown::Both);
+        }
+        for worker in workers {
+            let _ = worker.thread.join();
+        }
+    }
+
     pub fn serve_loop(&self, stop_signal: Arc<AtomicBool>, oneshot: bool) -> Result<()> {
         let mut last_dispatch = std::time::Instant::now() - Duration::from_secs(1);
         let mut last_schedule_tick = std::time::Instant::now() - Duration::from_secs(30);
@@ -581,8 +587,7 @@ impl HttpServer {
         }
 
         while !stop_signal.load(Ordering::Relaxed) {
-            // Reclaim completed workers
-            workers.retain_mut(|w| !w.thread.is_finished());
+            Self::reclaim_finished_workers(&mut workers);
 
             if !oneshot && last_schedule_tick.elapsed() >= Duration::from_secs(30) {
                 Self::tick_scheduled_tasks(
@@ -611,26 +616,19 @@ impl HttpServer {
 
             match self.listener.accept() {
                 Ok((mut stream, peer_addr)) => {
-                    // Check stop signal immediately after accept
                     if stop_signal.load(Ordering::Relaxed) {
                         let _ = stream.shutdown(std::net::Shutdown::Both);
                         break;
                     }
 
-                    // Reclaim completed workers before admission check
-                    workers.retain_mut(|w| !w.thread.is_finished());
+                    Self::reclaim_finished_workers(&mut workers);
 
-                    // Check connection worker capacity
                     if !oneshot && workers.len() >= max_workers {
                         let _ = stream.shutdown(std::net::Shutdown::Both);
                         continue;
                     }
 
-                    // Accepted sockets can inherit nonblocking mode on macOS. Responses
-                    // containing bundled assets must finish writing before the socket closes.
-                    let _ = stream.set_nonblocking(false);
-                    let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
-                    let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
+                    Self::configure_accepted_stream(&stream);
                     let db = self.db.clone();
                     let active_dir = self.active_dir.clone();
                     let repo_root = self.repo_root.clone();
@@ -708,13 +706,7 @@ impl HttpServer {
             }
         }
 
-        // Shutdown cleanup: interrupt active workers and join
-        for worker in &workers {
-            let _ = worker.shutdown_stream.shutdown(std::net::Shutdown::Both);
-        }
-        for worker in workers {
-            let _ = worker.thread.join();
-        }
+        Self::shutdown_and_join_workers(workers);
 
         Ok(())
     }

@@ -1,5 +1,3 @@
-//! Orchestrator runtime: inbox, provider invocation, and flow stage execution (T349).
-
 use crate::commands::run_telegram_notify;
 use crate::commands::ProcessRunnerTelegramTransport;
 use crate::runner::{CommandSpec, ProcessRunner};
@@ -25,14 +23,12 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-/// State of task completion publication to the authoritative index.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IndexSyncState {
     Pending,
     Done,
 }
 
-/// Result of a `process_file` attempt that did not fail.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Outcome {
     Ran,
@@ -79,8 +75,22 @@ pub(crate) enum AgyCacheLookup {
     Miss,
 }
 
-/// Strictly in-memory per-run cache for live `agy` model selection.
-/// Never persisted across separate runs; immediately invalidated on any rate-limit signal.
+struct LocalWorkspaceMcpGuard {
+    repo_root: PathBuf,
+    mcp_path: PathBuf,
+}
+
+impl Drop for LocalWorkspaceMcpGuard {
+    fn drop(&mut self) {
+        let _ = McpConfigResolver::prepare_provider_settings_filtered(
+            &self.repo_root,
+            ProviderKind::Local,
+            &self.mcp_path,
+            false,
+        );
+    }
+}
+
 #[derive(Debug)]
 pub(crate) struct AgyModelRunCache {
     ttl: Duration,
@@ -1112,58 +1122,8 @@ impl<'a> OrchestratorRuntime<'a> {
             }
         }
 
-        // For `Local` (qwen), MCP servers are read from `.qwen/settings.json`; temporarily
-        // attach Playwright for UI research/verify stages and restore the filtered workspace file
-        // on drop so non-UI stages remain Playwright-free.
-        struct LocalWorkspaceMcpGuard {
-            repo_root: PathBuf,
-            mcp_path: PathBuf,
-        }
-        impl Drop for LocalWorkspaceMcpGuard {
-            fn drop(&mut self) {
-                let _ = McpConfigResolver::prepare_provider_settings_filtered(
-                    &self.repo_root,
-                    ProviderKind::Local,
-                    &self.mcp_path,
-                    false,
-                );
-            }
-        }
-        let _local_mcp_guard = match (provider, stage, self.mcp_file.as_deref()) {
-            (ProviderKind::Local, Some(stage_kind), Some(mcp_path)) => {
-                let mode =
-                    McpConfigResolver::stage_mcp_mode(stage_kind, is_ui_task, mcp_all_phases);
-                if mode == dusky_core::StageMcpMode::None {
-                    if McpConfigResolver::clear_provider_mcp_servers(
-                        &self.config.repo_root,
-                        ProviderKind::Local,
-                    )? {
-                        Some(LocalWorkspaceMcpGuard {
-                            repo_root: self.config.repo_root.clone(),
-                            mcp_path: mcp_path.to_path_buf(),
-                        })
-                    } else {
-                        None
-                    }
-                } else if mode == dusky_core::StageMcpMode::All
-                    && McpConfigResolver::file_has_playwright_mcp(mcp_path)
-                {
-                    McpConfigResolver::prepare_provider_settings_filtered(
-                        &self.config.repo_root,
-                        ProviderKind::Local,
-                        mcp_path,
-                        true,
-                    )?;
-                    Some(LocalWorkspaceMcpGuard {
-                        repo_root: self.config.repo_root.clone(),
-                        mcp_path: mcp_path.to_path_buf(),
-                    })
-                } else {
-                    None
-                }
-            }
-            _ => None,
-        };
+        let _local_mcp_guard =
+            self.prepare_local_workspace_mcp_guard(provider, stage, is_ui_task)?;
 
         ProviderInvocation::validate_settings(provider, &self.config)?;
         let session_req = capture_flow_json.then_some(SessionLaunchRequest {
@@ -1233,6 +1193,48 @@ impl<'a> OrchestratorRuntime<'a> {
         }
 
         Ok(())
+    }
+
+    fn prepare_local_workspace_mcp_guard(
+        &self,
+        provider: ProviderKind,
+        stage: Option<StageKind>,
+        is_ui_task: bool,
+    ) -> Result<Option<LocalWorkspaceMcpGuard>> {
+        let (ProviderKind::Local, Some(stage_kind), Some(mcp_path)) =
+            (provider, stage, self.mcp_file.as_deref())
+        else {
+            return Ok(None);
+        };
+        let mode =
+            McpConfigResolver::stage_mcp_mode(stage_kind, is_ui_task, self.config.mcp_all_phases);
+        if mode == dusky_core::StageMcpMode::None {
+            if McpConfigResolver::clear_provider_mcp_servers(
+                &self.config.repo_root,
+                ProviderKind::Local,
+            )? {
+                return Ok(Some(LocalWorkspaceMcpGuard {
+                    repo_root: self.config.repo_root.clone(),
+                    mcp_path: mcp_path.to_path_buf(),
+                }));
+            }
+            return Ok(None);
+        }
+        if mode == dusky_core::StageMcpMode::All
+            && McpConfigResolver::file_has_playwright_mcp(mcp_path)
+        {
+            McpConfigResolver::prepare_provider_settings_filtered(
+                &self.config.repo_root,
+                ProviderKind::Local,
+                mcp_path,
+                true,
+            )?;
+            return Ok(Some(LocalWorkspaceMcpGuard {
+                repo_root: self.config.repo_root.clone(),
+                mcp_path: mcp_path.to_path_buf(),
+            }));
+        }
+        Ok(None)
     }
 
     fn run_with_fallback(&self, label: &str, prompt: &str, work_dir: &Path) -> Result<()> {
@@ -1306,6 +1308,32 @@ impl<'a> OrchestratorRuntime<'a> {
         format!("{:08x}", (hash ^ (hash >> 32)) as u32)
     }
 
+    fn is_direct_child_of_active_dir(&self, file: &Path) -> bool {
+        if let Ok(file_canonical) = fs::canonicalize(file) {
+            if let Ok(active_canonical) = fs::canonicalize(&self.config.active_dir) {
+                return file_canonical.parent() == Some(active_canonical.as_path());
+            }
+        }
+        file.parent() == Some(&self.config.active_dir)
+    }
+
+    fn migrate_legacy_work_dir_if_matching(
+        &self,
+        canonical_file: &Path,
+        canonical_base: &str,
+        isolated_dir: &Path,
+    ) {
+        let legacy_dir = self.config.active_dir.join(".done").join(canonical_base);
+        if isolated_dir.exists() || !legacy_dir.is_dir() {
+            return;
+        }
+        if let Some(recorded_path) = Self::get_state_path(&legacy_dir) {
+            if recorded_path == canonical_file.to_string_lossy() {
+                let _ = fs::rename(&legacy_dir, isolated_dir);
+            }
+        }
+    }
+
     fn task_work_dir(&self, file: &Path) -> PathBuf {
         if file.file_name().and_then(|s| s.to_str()) == Some("requirement-spec.md") {
             if let Some(parent) = file.parent() {
@@ -1319,42 +1347,17 @@ impl<'a> OrchestratorRuntime<'a> {
         }
         let base = Self::task_base_from_file(file);
 
-        // Files directly within active_dir (such as _adhoc.md or loose inbox files)
-        // have unambiguous names within that active queue directory.
-        let is_in_active_dir = if let Ok(file_canonical) = fs::canonicalize(file) {
-            if let Ok(active_canonical) = fs::canonicalize(&self.config.active_dir) {
-                file_canonical.parent() == Some(active_canonical.as_path())
-            } else {
-                file.parent() == Some(&self.config.active_dir)
-            }
-        } else {
-            file.parent() == Some(&self.config.active_dir)
-        };
-
-        if is_in_active_dir {
+        if self.is_direct_child_of_active_dir(file) {
             return self.config.active_dir.join(".done").join(base);
         }
 
-        // For explicit files located outside active_dir, isolate their work directory
-        // using the canonical stem and a stable digest of their canonical path.
         let canonical = fs::canonicalize(file).unwrap_or_else(|_| file.to_path_buf());
         let canonical_base = Self::task_base_from_file(&canonical);
         let hash = Self::path_identity_hash(&canonical);
         let isolated_base = format!("{}-{}", canonical_base, hash);
         let isolated_dir = self.config.active_dir.join(".done").join(&isolated_base);
 
-        // Migration of existing basename-only state:
-        // If the isolated directory does not exist, check whether the legacy basename-only
-        // directory exists. Only migrate if its recorded PATH matches the current canonical path.
-        // Ambiguous evidence without matching PATH provenance is never borrowed.
-        let legacy_dir = self.config.active_dir.join(".done").join(&canonical_base);
-        if !isolated_dir.exists() && legacy_dir.is_dir() {
-            if let Some(recorded_path) = Self::get_state_path(&legacy_dir) {
-                if recorded_path == canonical.to_string_lossy() {
-                    let _ = fs::rename(&legacy_dir, &isolated_dir);
-                }
-            }
-        }
+        self.migrate_legacy_work_dir_if_matching(&canonical, &canonical_base, &isolated_dir);
 
         isolated_dir
     }
@@ -1567,7 +1570,6 @@ impl<'a> OrchestratorRuntime<'a> {
         "new".to_string()
     }
 
-    /// Index entry for the task behind `file`, if any (read-only, no index lock).
     fn indexed_status(&self, file: &Path) -> Option<TaskStatus> {
         let base = Self::task_base_from_file(file);
         let code_str = base.split_once('-').map(|(c, _)| c).unwrap_or(&base);
@@ -1606,8 +1608,6 @@ impl<'a> OrchestratorRuntime<'a> {
         Ok(())
     }
 
-    /// Claims the task, then executes it. The claim is acquired before any execution artefact
-    /// is truncated or written and before any provider runs.
     pub(crate) fn process_file(
         &self,
         mode: &str,
@@ -1644,40 +1644,14 @@ impl<'a> OrchestratorRuntime<'a> {
         };
         self.log_recovery(&base, &claim);
 
-        // Re-read completion state under ownership: the candidate snapshot may be stale.
         if entry == EntryPoint::Inbox && self.indexed_status(file) == Some(TaskStatus::Completed) {
             self.sink.write_line(&format!("already complete: {}", base));
             return Ok(Outcome::SkippedComplete);
         }
 
-        // Reconcile completed execution whose index publication previously failed or was interrupted.
         if !adhoc && !ephemeral && self.is_execution_complete_for_spec(&work_dir, file) {
             if self.indexed_status(file) == Some(TaskStatus::Pending) {
-                let notify_subject = notify_subject_override.unwrap_or(&base);
-                self.sink
-                    .write_line(&format!("reconciling completion for {}", base));
-                self.sync_completion(file, &base)?;
-                let prev_notes = Self::get_state_notes(&work_dir);
-                let notes = if prev_notes.is_empty() {
-                    "reconciled"
-                } else {
-                    &prev_notes
-                };
-                self.set_state_file_with_sync(
-                    &work_dir,
-                    &base,
-                    "done",
-                    notes,
-                    Some(IndexSyncState::Done),
-                    Some(file),
-                );
-                self.run_hook(
-                    self.config.hook_post.as_deref(),
-                    "post",
-                    notify_subject,
-                    "done",
-                    Some(&work_dir),
-                );
+                self.reconcile_pending_completion(&work_dir, file, &base, notify_subject_override)?;
                 return Ok(Outcome::Ran);
             }
             if entry == EntryPoint::Inbox {
@@ -1697,6 +1671,41 @@ impl<'a> OrchestratorRuntime<'a> {
         Ok(Outcome::Ran)
     }
 
+    fn reconcile_pending_completion(
+        &self,
+        work_dir: &Path,
+        file: &Path,
+        base: &str,
+        notify_subject_override: Option<&str>,
+    ) -> Result<()> {
+        let notify_subject = notify_subject_override.unwrap_or(base);
+        self.sink
+            .write_line(&format!("reconciling completion for {}", base));
+        self.sync_completion(file, base)?;
+        let prev_notes = Self::get_state_notes(work_dir);
+        let notes = if prev_notes.is_empty() {
+            "reconciled"
+        } else {
+            &prev_notes
+        };
+        self.set_state_file_with_sync(
+            work_dir,
+            base,
+            "done",
+            notes,
+            Some(IndexSyncState::Done),
+            Some(file),
+        );
+        self.run_hook(
+            self.config.hook_post.as_deref(),
+            "post",
+            notify_subject,
+            "done",
+            Some(work_dir),
+        );
+        Ok(())
+    }
+
     fn log_recovery(&self, base: &str, claim: &TaskClaim) {
         if let Some(old) = claim.recovered_from() {
             self.sink.write_line(&format!(
@@ -1710,7 +1719,6 @@ impl<'a> OrchestratorRuntime<'a> {
         }
     }
 
-    /// Execution body. Requires proof of ownership.
     fn process_file_claimed(
         &self,
         _claim: &TaskClaim,
@@ -2039,35 +2047,37 @@ impl<'a> OrchestratorRuntime<'a> {
         )))
     }
 
-    fn is_genuine_task_spec(active_dir: &Path, file: &Path, task: &TaskEntry) -> bool {
-        let exec_canonical = match fs::canonicalize(file) {
-            Ok(c) => c,
-            Err(_) => return false,
+    fn is_within_task_dir(active_dir: &Path, exec_canonical: &Path, task_code: &str) -> bool {
+        let Some(task_dir) = FlowEngine::find_task_dir(active_dir, task_code) else {
+            return false;
         };
+        fs::canonicalize(&task_dir)
+            .map(|canonical_dir| exec_canonical.starts_with(&canonical_dir))
+            .unwrap_or(false)
+    }
 
-        // Candidate 1: files within the task's directory
-        if let Some(td) = FlowEngine::find_task_dir(active_dir, task.code.as_str()) {
-            if let Ok(td_canonical) = fs::canonicalize(&td) {
-                if exec_canonical.starts_with(&td_canonical) {
-                    return true;
-                }
-            }
-        }
-
-        // Candidate 2: direct file matching {code}-{slug}.md or {code}.md in active_dir
+    fn matches_direct_task_spec_file(
+        active_dir: &Path,
+        exec_canonical: &Path,
+        task: &TaskEntry,
+    ) -> bool {
         let candidates = [
             active_dir.join(format!("{}-{}.md", task.code, task.slug)),
             active_dir.join(format!("{}.md", task.code)),
         ];
-        for c in &candidates {
-            if let Ok(cand_canonical) = fs::canonicalize(c) {
-                if exec_canonical == cand_canonical {
-                    return true;
-                }
-            }
-        }
+        candidates.iter().any(|candidate| {
+            fs::canonicalize(candidate)
+                .map(|canonical_candidate| exec_canonical == canonical_candidate)
+                .unwrap_or(false)
+        })
+    }
 
-        false
+    fn is_genuine_task_spec(active_dir: &Path, file: &Path, task: &TaskEntry) -> bool {
+        let Ok(exec_canonical) = fs::canonicalize(file) else {
+            return false;
+        };
+        Self::is_within_task_dir(active_dir, &exec_canonical, task.code.as_str())
+            || Self::matches_direct_task_spec_file(active_dir, &exec_canonical, task)
     }
 
     fn sync_completion(&self, file: &Path, base: &str) -> Result<()> {
@@ -2226,19 +2236,12 @@ impl<'a> OrchestratorRuntime<'a> {
         }
         let work_dir = self.task_work_dir(file);
         if self.is_execution_complete_for_spec(&work_dir, file) {
-            // Reconcile if the authoritative index still lists this task as pending.
-            if self.indexed_status(file) == Some(TaskStatus::Pending) {
-                return true;
-            }
-            return false;
+            return self.indexed_status(file) == Some(TaskStatus::Pending);
         }
-        let st = Self::get_state_status(&work_dir);
-        if st == "skipped" {
+        let state_status = Self::get_state_status(&work_dir);
+        if state_status == "skipped" {
             if Self::get_state_notes(&work_dir) == "arbiter deferred" {
-                if self.is_deferred_for_spec(&work_dir, file) {
-                    return false;
-                }
-                return true;
+                return !self.is_deferred_for_spec(&work_dir, file);
             }
             return false;
         }

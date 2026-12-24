@@ -1,5 +1,3 @@
-//! Advisory `flock(2)` exclusive locks shared across dusky-core.
-
 use std::fs::File;
 use std::io::{ErrorKind, Result};
 use std::time::{Duration, Instant};
@@ -8,14 +6,12 @@ const LOCK_EX: i32 = 2;
 const LOCK_NB: i32 = 4;
 const LOCK_UN: i32 = 8;
 
-/// RAII exclusive advisory lock on an open file descriptor (same inode = same lock domain).
 #[derive(Debug)]
 pub struct FileLockGuard {
     file: File,
 }
 
 impl FileLockGuard {
-    /// Attempt a single non-blocking exclusive `flock` on `file`.
     #[cfg(unix)]
     fn try_acquire_once(file: &File) -> Result<bool> {
         use std::os::unix::io::AsRawFd;
@@ -44,7 +40,6 @@ impl FileLockGuard {
         Ok(true)
     }
 
-    /// Poll until the exclusive lock is acquired or `timeout` elapses.
     pub fn acquire_exclusive(
         file: File,
         timeout: Duration,

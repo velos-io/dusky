@@ -1,5 +1,3 @@
-//! Task eligibility, global/worktree slot admission, and FIFO queue dispatching.
-
 use super::coordinator::ExecutionCoordinator;
 use super::engine::{HttpServer, LaunchedWorker, WorkerCommandParams};
 use super::http::*;
@@ -9,7 +7,188 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
+struct WorkerProviderOptions {
+    settings_path: Option<String>,
+    provider_args: Option<String>,
+    session_mode: Option<String>,
+    mcp_all_phases: bool,
+    observation_mode: Option<String>,
+    auto_decompose: bool,
+}
+
 impl HttpServer {
+    fn resolve_task_provider(code: &str, db: Option<&crate::db::SqliteStore>) -> String {
+        let raw_provider = db
+            .and_then(|store| store.get_task_cli_override(code).ok().flatten())
+            .or_else(|| {
+                db.and_then(|store| store.get_app_settings().ok())
+                    .map(|s| s.provider)
+            })
+            .unwrap_or_else(|| "gemini".into());
+        crate::provider::ProviderKind::from_str_relaxed(&raw_provider)
+            .map(|k| k.canonical_name().to_string())
+            .unwrap_or_else(|_| raw_provider.trim().to_ascii_lowercase())
+    }
+
+    fn resolve_worker_binary() -> PathBuf {
+        std::env::var("DUSKY_BIN")
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| {
+                let current = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("dusky"));
+                if cfg!(test) || current.to_string_lossy().contains("/deps/") {
+                    PathBuf::from("true")
+                } else {
+                    current
+                }
+            })
+    }
+
+    fn lookup_provider_map_value<'a>(
+        map: &'a std::collections::BTreeMap<String, String>,
+        provider: &str,
+    ) -> Option<&'a str> {
+        map.get(provider)
+            .or_else(|| {
+                map.iter()
+                    .find(|(k, _)| {
+                        crate::provider::ProviderKind::from_str_relaxed(k)
+                            .map(|pk| pk.canonical_name() == provider)
+                            .unwrap_or(false)
+                    })
+                    .map(|(_, v)| v)
+            })
+            .map(String::as_str)
+    }
+
+    fn load_worker_provider_options(
+        db: Option<&crate::db::SqliteStore>,
+        provider: &str,
+        entry: &crate::model::TaskEntry,
+        repo_root: &Path,
+    ) -> WorkerProviderOptions {
+        let mut options = WorkerProviderOptions {
+            settings_path: None,
+            provider_args: None,
+            session_mode: None,
+            mcp_all_phases: false,
+            observation_mode: None,
+            auto_decompose: crate::db::default_auto_decompose(),
+        };
+        if let Some(store) = db {
+            if let Ok(app_settings) = store.get_app_settings() {
+                options.session_mode = Some(app_settings.session_mode.clone());
+                options.mcp_all_phases = app_settings.mcp_all_phases;
+                options.observation_mode = Some(app_settings.observation_mode.clone());
+                options.auto_decompose = app_settings.auto_decompose;
+                options.settings_path =
+                    Self::lookup_provider_map_value(&app_settings.provider_settings, provider)
+                        .map(str::to_string);
+                options.provider_args =
+                    Self::lookup_provider_map_value(&app_settings.provider_args, provider)
+                        .map(str::to_string);
+            }
+        }
+
+        if provider == "claude" && entry.target_repos.len() > 1 {
+            let primary_canon =
+                std::fs::canonicalize(repo_root).unwrap_or_else(|_| repo_root.to_path_buf());
+            let mut extra_dirs: Vec<String> = Vec::new();
+            for raw_path in &entry.target_repos {
+                let trimmed = raw_path.trim();
+                let path = Path::new(trimmed);
+                if trimmed.is_empty() || !path.is_dir() {
+                    continue;
+                }
+                let path_canon = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+                if path_canon != primary_canon {
+                    let escaped = trimmed.replace('"', "\\\"");
+                    extra_dirs.push(format!("--add-dir \"{escaped}\""));
+                }
+            }
+            if !extra_dirs.is_empty() {
+                let joined = extra_dirs.join(" ");
+                options.provider_args = Some(match options.provider_args {
+                    Some(existing) if !existing.trim().is_empty() => format!("{existing} {joined}"),
+                    _ => joined,
+                });
+            }
+        }
+
+        options
+    }
+
+    fn enqueue_deferred_task(
+        store: &crate::db::SqliteStore,
+        code: &str,
+        repo_root: &Path,
+    ) -> std::result::Result<TaskAdmission, HttpResponse> {
+        let repo_canon =
+            std::fs::canonicalize(repo_root).unwrap_or_else(|_| repo_root.to_path_buf());
+        let matched_repo_id = store
+            .list_repositories()
+            .ok()
+            .and_then(|repos| {
+                repos.into_iter().find(|r| {
+                    let repo_path =
+                        std::fs::canonicalize(&r.path).unwrap_or_else(|_| PathBuf::from(&r.path));
+                    repo_path == repo_canon
+                })
+            })
+            .map(|r| r.id);
+        if store
+            .enqueue_task_for_repo(code, matched_repo_id.as_deref())
+            .is_err()
+        {
+            return Err(HttpResponse::error(
+                HttpStatus::InternalServerError,
+                "Failed to queue task",
+            ));
+        }
+        Ok(TaskAdmission::Queued(StartTaskResponse {
+            status: "queued".into(),
+            task_code: code.into(),
+            pid: None,
+            slot_index: None,
+            message: format!("Task {code} queued; it will start when an execution slot is free"),
+            run_id: None,
+        }))
+    }
+
+    fn is_task_terminal_for_queue(entry: &crate::model::TaskEntry) -> bool {
+        entry.archived
+            || entry.deleted_at.is_some()
+            || entry.status.lifecycle() == crate::model::TaskStatus::Completed
+    }
+
+    fn resolve_queued_task_target(
+        store: &crate::db::SqliteStore,
+        repo_id: Option<&str>,
+        default_dir: &Path,
+        default_repo: &Path,
+        worker_db_path: Option<&Path>,
+    ) -> Option<(PathBuf, PathBuf, Option<PathBuf>)> {
+        match repo_id {
+            Some(rid) => match store.get_repository(rid) {
+                Ok(Some(repo)) => {
+                    let repo_path = PathBuf::from(&repo.path);
+                    let active_dir =
+                        resolve_repo_active_dir(&repo_path, Some(default_repo), Some(default_dir));
+                    let resolved_worker_db = if active_dir != default_dir {
+                        Some(active_dir.join("dusky.db"))
+                    } else {
+                        worker_db_path.map(Path::to_path_buf)
+                    };
+                    Some((active_dir, repo_path, resolved_worker_db))
+                }
+                _ => None,
+            },
+            None => Some((
+                default_dir.to_path_buf(),
+                default_repo.to_path_buf(),
+                worker_db_path.map(Path::to_path_buf),
+            )),
+        }
+    }
     #[cfg(test)]
     pub(super) fn is_task_eligible(
         code: &str,
@@ -60,16 +239,7 @@ impl HttpServer {
             ));
         }
 
-        let raw_provider = db
-            .and_then(|store| store.get_task_cli_override(code).ok().flatten())
-            .or_else(|| {
-                db.and_then(|store| store.get_app_settings().ok())
-                    .map(|s| s.provider)
-            })
-            .unwrap_or_else(|| "gemini".into());
-        let provider = crate::provider::ProviderKind::from_str_relaxed(&raw_provider)
-            .map(|k| k.canonical_name().to_string())
-            .unwrap_or_else(|_| raw_provider.trim().to_ascii_lowercase());
+        let provider = Self::resolve_task_provider(code, db);
         if !is_provider_accessible(&provider) {
             return Err(format!("Selected agent CLI '{provider}' is not accessible"));
         }
@@ -77,7 +247,6 @@ impl HttpServer {
         Ok(())
     }
 
-    /// Build the command for launching a worker runner with explicit repository and queue paths.
     pub fn build_worker_command(params: WorkerCommandParams<'_>) -> std::process::Command {
         let mut cmd = std::process::Command::new(params.exe);
         cmd.arg("--repo-root")
@@ -148,7 +317,6 @@ impl HttpServer {
         explicit_path.or_else(|| store.and_then(crate::db::SqliteStore::path))
     }
 
-    /// Launch or queue a supervised task execution runner for a given task code.
     pub(super) fn dispatch_task_runner_with_wake(
         code: &str,
         dir: &Path,
@@ -445,16 +613,7 @@ impl HttpServer {
             ));
         }
 
-        let raw_provider = db
-            .and_then(|store| store.get_task_cli_override(code).ok().flatten())
-            .or_else(|| {
-                db.and_then(|store| store.get_app_settings().ok())
-                    .map(|s| s.provider)
-            })
-            .unwrap_or_else(|| "gemini".into());
-        let provider = crate::provider::ProviderKind::from_str_relaxed(&raw_provider)
-            .map(|k| k.canonical_name().to_string())
-            .unwrap_or_else(|_| raw_provider.trim().to_ascii_lowercase());
+        let provider = Self::resolve_task_provider(code, db);
         if !is_provider_accessible(&provider) {
             return Err(HttpResponse::json(
                 HttpStatus::BadRequest,
@@ -523,42 +682,9 @@ impl HttpServer {
                     "Queue requires database storage",
                 ));
             };
-            let repo_canon =
-                std::fs::canonicalize(repo_root).unwrap_or_else(|_| repo_root.to_path_buf());
-            let matched_repo_id = store
-                .list_repositories()
-                .ok()
-                .and_then(|repos| {
-                    repos.into_iter().find(|r| {
-                        let rp = std::fs::canonicalize(&r.path)
-                            .unwrap_or_else(|_| PathBuf::from(&r.path));
-                        rp == repo_canon
-                    })
-                })
-                .map(|r| r.id);
-            if store
-                .enqueue_task_for_repo(code, matched_repo_id.as_deref())
-                .is_err()
-            {
-                return Err(HttpResponse::error(
-                    HttpStatus::InternalServerError,
-                    "Failed to queue task",
-                ));
-            }
-            let response = StartTaskResponse {
-                status: "queued".into(),
-                task_code: code.into(),
-                pid: None,
-                slot_index: None,
-                message: format!(
-                    "Task {code} queued; it will start when an execution slot is free"
-                ),
-                run_id: None,
-            };
-            return Ok(TaskAdmission::Queued(response));
+            return Self::enqueue_deferred_task(store, code, repo_root);
         }
 
-        // Prepare and validate the worker-compatible task workspace before constructing or spawning a runner.
         if let Err(err_msg) = prepare_task_workspace(dir, entry) {
             return Err(HttpResponse::error(
                 HttpStatus::InternalServerError,
@@ -566,16 +692,7 @@ impl HttpServer {
             ));
         }
 
-        let exe = std::env::var("DUSKY_BIN")
-            .map(PathBuf::from)
-            .unwrap_or_else(|_| {
-                let cur = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("dusky"));
-                if cfg!(test) || cur.to_string_lossy().contains("/deps/") {
-                    PathBuf::from("true")
-                } else {
-                    cur
-                }
-            });
+        let exe = Self::resolve_worker_binary();
 
         let allocated_run_id = format!(
             "run-{}-{}",
@@ -587,72 +704,7 @@ impl HttpServer {
         );
 
         let db_path = Self::worker_database_path(db, worker_db_path);
-        let mut settings_buf = None;
-        let mut provider_args_buf = None;
-        let mut session_mode_buf = None;
-        let mut mcp_all_phases_flag = false;
-        let mut observation_mode_buf = None;
-        let mut auto_decompose_flag = crate::db::default_auto_decompose();
-        if let Some(store) = db {
-            if let Ok(app_settings) = store.get_app_settings() {
-                session_mode_buf = Some(app_settings.session_mode.clone());
-                mcp_all_phases_flag = app_settings.mcp_all_phases;
-                observation_mode_buf = Some(app_settings.observation_mode.clone());
-                auto_decompose_flag = app_settings.auto_decompose;
-                if let Some(settings_path) =
-                    app_settings.provider_settings.get(&provider).or_else(|| {
-                        app_settings
-                            .provider_settings
-                            .iter()
-                            .find(|(k, _)| {
-                                crate::provider::ProviderKind::from_str_relaxed(k)
-                                    .map(|pk| pk.canonical_name() == provider)
-                                    .unwrap_or(false)
-                            })
-                            .map(|(_, v)| v)
-                    })
-                {
-                    settings_buf = Some(settings_path.clone());
-                }
-                if let Some(extra_args) = app_settings.provider_args.get(&provider).or_else(|| {
-                    app_settings
-                        .provider_args
-                        .iter()
-                        .find(|(k, _)| {
-                            crate::provider::ProviderKind::from_str_relaxed(k)
-                                .map(|pk| pk.canonical_name() == provider)
-                                .unwrap_or(false)
-                        })
-                        .map(|(_, v)| v)
-                }) {
-                    provider_args_buf = Some(extra_args.clone());
-                }
-            }
-        }
-
-        if provider == "claude" && entry.target_repos.len() > 1 {
-            let primary_canon =
-                std::fs::canonicalize(repo_root).unwrap_or_else(|_| repo_root.to_path_buf());
-            let mut extra_dirs: Vec<String> = Vec::new();
-            for raw_path in &entry.target_repos {
-                let p = Path::new(raw_path.trim());
-                if raw_path.trim().is_empty() || !p.is_dir() {
-                    continue;
-                }
-                let p_canon = std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
-                if p_canon != primary_canon {
-                    let escaped = raw_path.trim().replace('"', "\\\"");
-                    extra_dirs.push(format!("--add-dir \"{escaped}\""));
-                }
-            }
-            if !extra_dirs.is_empty() {
-                let joined = extra_dirs.join(" ");
-                provider_args_buf = Some(match provider_args_buf {
-                    Some(existing) if !existing.trim().is_empty() => format!("{existing} {joined}"),
-                    _ => joined,
-                });
-            }
-        }
+        let provider_options = Self::load_worker_provider_options(db, &provider, entry, repo_root);
 
         if entry.paused {
             let _ =
@@ -671,12 +723,12 @@ impl HttpServer {
                 provider: &provider,
                 db_path,
                 run_id: Some(&allocated_run_id),
-                settings_path: settings_buf.as_deref(),
-                provider_args: provider_args_buf.as_deref(),
-                session_mode: session_mode_buf.as_deref(),
-                mcp_all_phases: mcp_all_phases_flag,
-                observation_mode: observation_mode_buf.as_deref(),
-                auto_decompose: auto_decompose_flag,
+                settings_path: provider_options.settings_path.as_deref(),
+                provider_args: provider_options.provider_args.as_deref(),
+                session_mode: provider_options.session_mode.as_deref(),
+                mcp_all_phases: provider_options.mcp_all_phases,
+                observation_mode: provider_options.observation_mode.as_deref(),
+                auto_decompose: provider_options.auto_decompose,
             },
             &slots_dir,
             parallelism_limit.saturating_sub(other_repos_occupied),
@@ -741,7 +793,6 @@ impl HttpServer {
         crate::diagnostics::emit(&format!("dusky: queue dispatch defer: {summary}"));
     }
 
-    /// Best-effort explanation for why a task remains queued (FR-6 board/API surfacing).
     pub(super) fn explain_queue_hold(
         entry: &crate::model::TaskEntry,
         tasks: &[crate::model::TaskEntry],
@@ -805,13 +856,6 @@ impl HttpServer {
         Some("Queued; waiting for an execution slot".to_string())
     }
 
-    /// Unified queue dispatcher for repo-scoped, unscoped, and mixed `execution_queue` entries.
-    ///
-    /// Enforces a single admission policy across all entries at a given `parallelism`:
-    /// - Cross-repository global slot cap (`inspect_global_slots`) binds across all repositories.
-    /// - At `parallelism == 1`, `find_single_slot_blocker` is evaluated per target repository
-    ///   directory so a blocked task in repository A defers repository A's queued tasks without
-    ///   stalling repository B.
     pub(super) fn dispatch_queued_pairs_with_admit(
         store: &crate::db::SqliteStore,
         default_dir: &Path,
@@ -854,29 +898,15 @@ impl HttpServer {
             if !Self::is_start_task_code(&code) {
                 continue;
             }
-            let (target_dir, target_repo, target_wdb) = match rid_opt.as_deref() {
-                Some(rid) => match store.get_repository(rid) {
-                    Ok(Some(r)) => {
-                        let rr = PathBuf::from(&r.path);
-                        let rd =
-                            resolve_repo_active_dir(&rr, Some(default_repo), Some(default_dir));
-                        let wdb = if rd != default_dir {
-                            Some(rd.join("dusky.db"))
-                        } else {
-                            worker_db_path.map(Path::to_path_buf)
-                        };
-                        (rd, rr, wdb)
-                    }
-                    _ => {
-                        let _ = store.dequeue_task(&code);
-                        continue;
-                    }
-                },
-                None => (
-                    default_dir.to_path_buf(),
-                    default_repo.to_path_buf(),
-                    worker_db_path.map(Path::to_path_buf),
-                ),
+            let Some((target_dir, target_repo, target_wdb)) = Self::resolve_queued_task_target(
+                store,
+                rid_opt.as_deref(),
+                default_dir,
+                default_repo,
+                worker_db_path,
+            ) else {
+                let _ = store.dequeue_task(&code);
+                continue;
             };
             let idx_path = target_dir.join("index.json");
             if !idx_path.is_file() {
@@ -889,10 +919,7 @@ impl HttpServer {
                 let _ = store.dequeue_task(&code);
                 continue;
             };
-            if entry.archived
-                || entry.deleted_at.is_some()
-                || entry.status.lifecycle() == crate::model::TaskStatus::Completed
-            {
+            if Self::is_task_terminal_for_queue(entry) {
                 let _ = store.dequeue_task(&code);
                 continue;
             }
@@ -985,8 +1012,6 @@ impl HttpServer {
         );
     }
 
-    /// Returns the first active, non-terminal, unpaused task holding the single execution slot
-    /// for `active_dir` when `limit == 1`.
     fn find_single_slot_blocker<'a>(
         limit: usize,
         tasks: &'a [crate::model::TaskEntry],
@@ -1000,9 +1025,6 @@ impl HttpServer {
             .find(|t| Self::is_task_holding_single_slot_blocked(t, active_dir))
     }
 
-    /// Returns `true` when an active, non-terminal, unpaused task is blocked on user input,
-    /// gate failure, execution failure, or timeout — holding the single execution slot
-    /// until the operator resolves, pauses, completes, archives, or deletes it.
     fn is_task_holding_single_slot_blocked(
         entry: &crate::model::TaskEntry,
         active_dir: &Path,
@@ -1043,7 +1065,6 @@ impl HttpServer {
             &[crate::model::TaskEntry],
         ) -> std::result::Result<TaskAdmission, HttpResponse>,
     ) {
-        // Serialise selection and launch with cancellation, Start, Resume, Settings and reaper release.
         let _control = super::coordinator::ExecutionCoordinator::default_shared().lock();
         let Ok(queue) = store.queued_tasks() else {
             return;
@@ -1079,8 +1100,6 @@ impl HttpServer {
             if !Self::is_start_task_code(&code) {
                 continue;
             }
-            // Reject special files before reading, then require a complete snapshot.
-            // If the path disappears between operations, the read still fails closed.
             if !index_path.is_file() {
                 break;
             }
@@ -1091,10 +1110,7 @@ impl HttpServer {
                 let _ = store.dequeue_task(&code);
                 continue;
             };
-            if entry.archived
-                || entry.deleted_at.is_some()
-                || entry.status.lifecycle() == crate::model::TaskStatus::Completed
-            {
+            if Self::is_task_terminal_for_queue(entry) {
                 let _ = store.dequeue_task(&code);
                 continue;
             }

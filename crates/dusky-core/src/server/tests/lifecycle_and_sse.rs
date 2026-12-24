@@ -54,7 +54,6 @@ fn test_t277_read_http_request_rejects_malformed_header_names_before_reading_bod
         assert_eq!(stream.byte_offset, 0);
     }
 
-    // Fragmented valid-header control with OWS around value.
     let mut valid_stream = ChunkedStreamMock::new(vec![
         b"POST /api/tasks HTTP/1.1\r\n",
         b"cOnTeNt-LeNgTh:\t2 \r\n",
@@ -101,7 +100,6 @@ fn test_t277_malformed_header_colon_whitespace_rejected_before_task_creation() {
         assert!(db.query_tasks().unwrap().is_empty());
     }
 
-    // Valid control with permitted OWS around Content-Length value succeeds.
     let dir = tempfile::tempdir().unwrap();
     let index = dir.path().join("index.json");
     std::fs::write(&index, "[]").unwrap();
@@ -152,7 +150,6 @@ fn test_t276_read_http_request_rejects_malformed_request_lines_before_body_read(
         assert_eq!(stream.byte_offset, 0);
     }
 
-    // Fragmented valid HTTP/1.1 request split across request line and body.
     let mut valid_stream = ChunkedStreamMock::new(vec![
         b"POST /api/ta",
         b"sks?mode=fast HTTP/1.1\r\nHost: localhost\r\nContent-Length: 2\r\n\r\n",
@@ -201,7 +198,6 @@ fn test_t276_malformed_request_line_rejected_before_task_creation() {
         assert!(db.query_tasks().unwrap().is_empty());
     }
 
-    // Valid HTTP/1.1 control succeeds.
     let dir = tempfile::tempdir().unwrap();
     let index = dir.path().join("index.json");
     std::fs::write(&index, "[]").unwrap();
@@ -225,7 +221,6 @@ fn test_t276_malformed_request_line_rejected_before_task_creation() {
 
 #[test]
 fn test_read_fragmented_http_request_utf8_split() {
-    // Multi-byte character 'é' is 0xC3 0xA9 in UTF-8
     let mut stream = ChunkedStreamMock::new(vec![
         b"POST /api/tasks HTTP/1.1\r\nContent-Length: 16\r\n\r\n{\"name\":\"caf\xc3",
         b"\xa9\"}",
@@ -239,7 +234,6 @@ fn test_read_fragmented_http_request_utf8_split() {
 
 #[test]
 fn test_read_http_request_header_limit_exceeded() {
-    // 65 KiB of dummy headers without delimiter
     let large_header = vec![b'X'; 65 * 1024];
     let mut stream = ChunkedStreamMock::new(vec![&large_header]);
 
@@ -389,7 +383,6 @@ git-commit:
         )
         .unwrap();
 
-    // 1. Acquire execution claim on task_dir simulating active worker
     let clock = crate::traits::SystemClock::new();
     let held_claim =
         match crate::claim::acquire(&task_dir, crate::claim::EntryPoint::Flow, &clock).unwrap() {
@@ -397,7 +390,6 @@ git-commit:
             _ => panic!("Expected to acquire initial claim"),
         };
 
-    // 2. Request rerun while claim is held -> must return 409 Conflict
     let rerun_body = serde_json::to_vec(&RerunStageRequest {
         phase: "implement".to_string(),
         operator: Some("operator".to_string()),
@@ -417,25 +409,20 @@ git-commit:
         HttpServer::handle_request_with_context(&req_rerun, Some(&db), Some(active_dir));
     assert_eq!(resp_conflict.status, HttpStatus::Conflict);
 
-    // Verify status.log was NOT mutated
     let current_log = std::fs::read_to_string(&status_log_path).unwrap();
     assert_eq!(current_log, initial_status);
 
-    // 3. Drop claim guard
     drop(held_claim);
 
-    // 4. Retry rerun request -> now must succeed with 200 OK
     let resp_ok = HttpServer::handle_request_with_context(&req_rerun, Some(&db), Some(active_dir));
     assert_eq!(resp_ok.status, HttpStatus::Ok);
 
-    // Verify status.log was now rolled back
     let updated_log = crate::status_log::StatusLog::load_from_file(&status_log_path).unwrap();
     assert_eq!(
         updated_log.get_stage_status(crate::model::StageKind::Implement),
         "pending"
     );
 
-    // Verify fresh claim can be acquired after rerun finishes
     let fresh_claim =
         crate::claim::acquire(&task_dir, crate::claim::EntryPoint::Flow, &clock).unwrap();
     assert!(matches!(
@@ -465,7 +452,6 @@ fn test_server_graceful_pause_preserves_running_child() {
     let slots_dir = crate::slot::SlotManager::slots_dir(active_dir);
     let _ = crate::slot::SlotManager::acquire_slot(&slots_dir, 2, "T1", pid, None);
 
-    // 1. Graceful pause
     let req_graceful = HttpRequest {
         method: HttpMethod::Post,
         path: "/api/tasks/T1/pause".to_string(),
@@ -486,11 +472,9 @@ fn test_server_graceful_pause_preserves_running_child() {
     assert_eq!(pause_res.mode, "graceful");
     assert_eq!(pause_res.killed_pid, None);
 
-    // Verify slot is still reserved
     let active_slots = crate::slot::SlotManager::list_active_slots(&slots_dir);
     assert!(active_slots.iter().any(|s| s.task_code == "T1"));
 
-    // Verify index retains pid and marks paused
     let tasks = crate::queue::TaskQueue::load_index(&index_path).unwrap();
     assert!(tasks[0].paused);
     assert_eq!(tasks[0].pid, Some(pid));
@@ -506,7 +490,6 @@ fn test_server_api_verdict_conflicts_when_claimed_and_missing_task() {
     let task_dir = active_dir.join("T1-claim-test");
     std::fs::create_dir_all(&task_dir).unwrap();
 
-    // 1. Missing task returns NotFound
     let req_missing = HttpRequest {
         method: HttpMethod::Post,
         path: "/api/tasks/T999/verdict".to_string(),
@@ -518,7 +501,6 @@ fn test_server_api_verdict_conflicts_when_claimed_and_missing_task() {
         HttpServer::handle_request_with_context(&req_missing, Some(&db), Some(active_dir));
     assert_eq!(resp_missing.status, HttpStatus::NotFound);
 
-    // 2. Claimed task returns Conflict (409)
     let clock = crate::traits::SystemClock::new();
     let claim_outcome =
         crate::claim::acquire(&task_dir, crate::claim::EntryPoint::Flow, &clock).unwrap();
@@ -538,7 +520,6 @@ fn test_server_api_verdict_conflicts_when_claimed_and_missing_task() {
         HttpServer::handle_request_with_context(&req_conflict, Some(&db), Some(active_dir));
     assert_eq!(resp_conflict.status, HttpStatus::Conflict);
 
-    // Drop claim guard and retry -> succeeds
     drop(_guard);
     let resp_ok =
         HttpServer::handle_request_with_context(&req_conflict, Some(&db), Some(active_dir));
@@ -566,7 +547,6 @@ fn test_server_api_multiline_clarification_leaves_status_log_inert() {
     )
     .unwrap();
 
-    // Multiline answer containing stage headers and CRLF/LF newlines
     let multiline_answer =
         "Use the following example:\r\nreview:\n  status: complete\n  verdict: pass\n# End example";
     let req_body = serde_json::to_vec(&TaskInputAnswerRequest {
@@ -593,11 +573,9 @@ fn test_server_api_multiline_clarification_leaves_status_log_inert() {
     );
     assert_eq!(resp.status, HttpStatus::Ok);
 
-    // .answer retains the raw, unadulterated multiline answer
     let written_answer = std::fs::read_to_string(task_dir.join(".answer")).expect("read .answer");
     assert_eq!(written_answer, multiline_answer);
 
-    // status.log parsed via StatusLog must have review intact as pending / fail
     let sl =
         crate::status_log::StatusLog::load_from_file(&status_log_path).expect("load status.log");
     assert_eq!(
@@ -611,7 +589,6 @@ fn test_server_api_multiline_clarification_leaves_status_log_inert() {
         "Review stage verdict must remain fail and not be overwritten by answer content"
     );
 
-    // Raw file lines corresponding to the answer must all begin with '#'
     let raw_content = std::fs::read_to_string(&status_log_path).unwrap();
     let audit_section: Vec<&str> = raw_content
         .lines()
@@ -676,15 +653,36 @@ fn test_server_api_resume_stopped_task_spawns_new_runner() {
         .message
         .contains("launched new execution runner"));
 
-    // Verify index.json was updated with paused: false and pid assigned
     let tasks = crate::queue::TaskQueue::load_index(&index_path).unwrap();
     let t1 = tasks.iter().find(|t| t.code.as_str() == "T1").unwrap();
     assert!(!t1.paused);
     assert!(t1.pid.is_some());
 
-    // Verify status.log contains "# resumed at"
     let status_content = std::fs::read_to_string(task_dir.join("status.log")).unwrap();
     assert!(status_content.contains("# resumed at"));
+}
+
+fn write_active_slot_lock(
+    active_dir: &std::path::Path,
+    task_code: &str,
+    pid: u32,
+) -> std::path::PathBuf {
+    let slots_dir = crate::slot::SlotManager::slots_dir(active_dir);
+    std::fs::create_dir_all(&slots_dir).unwrap();
+    let slot_info = crate::slot::ExecutionSlotInfo {
+        slot_index: 0,
+        task_code: task_code.to_string(),
+        pid,
+        acquired_at: "2026-11-20T00:00:00Z".to_string(),
+        token: None,
+        worktree_key: None,
+    };
+    std::fs::write(
+        slots_dir.join("slot-0.lock"),
+        serde_json::to_string(&slot_info).unwrap(),
+    )
+    .unwrap();
+    slots_dir
 }
 
 #[test]
@@ -705,22 +703,7 @@ fn test_server_api_resume_live_runner_continues_without_respawn() {
         )
         .unwrap();
 
-    // Write an active slot file corresponding to current_pid so it is recognized as live
-    let slots_dir = crate::slot::SlotManager::slots_dir(active_dir);
-    std::fs::create_dir_all(&slots_dir).unwrap();
-    let slot_info = crate::slot::ExecutionSlotInfo {
-        slot_index: 0,
-        task_code: "T1".to_string(),
-        pid: current_pid,
-        acquired_at: "2026-11-20T00:00:00Z".to_string(),
-        token: None,
-        worktree_key: None,
-    };
-    std::fs::write(
-        slots_dir.join("slot-0.lock"),
-        serde_json::to_string(&slot_info).unwrap(),
-    )
-    .unwrap();
+    write_active_slot_lock(active_dir, "T1", current_pid);
 
     let req_resume = HttpRequest {
         method: HttpMethod::Post,
@@ -784,7 +767,6 @@ fn test_server_api_default_logs_isolated_to_latest_run() {
     let db_path = temp.path().join("dusky_test_logs.db");
     let db = crate::db::SqliteStore::open(&db_path).expect("open db");
 
-    // 1. Record old-run with review phase (pass)
     db.record_run_start(crate::db::NewRunParams {
         run_id: "old-run",
         task_code: "T1",
@@ -807,7 +789,6 @@ fn test_server_api_default_logs_isolated_to_latest_run() {
     })
     .unwrap();
 
-    // 2. Record new-run retry with requirement phase (fail)
     db.record_run_start(crate::db::NewRunParams {
         run_id: "new-run",
         task_code: "T1",
@@ -830,7 +811,6 @@ fn test_server_api_default_logs_isolated_to_latest_run() {
     })
     .unwrap();
 
-    // 3. Default GET /api/tasks/T1/logs without run_id returns only new-run records
     let req_default = HttpRequest {
         method: HttpMethod::Get,
         path: "/api/tasks/T1/logs".to_string(),
@@ -851,7 +831,6 @@ fn test_server_api_default_logs_isolated_to_latest_run() {
     assert_eq!(logs[0].phase, "requirement");
     assert_eq!(logs[0].verdict.as_deref(), Some("fail"));
 
-    // 4. Explicit GET /api/tasks/T1/logs?run_id=old-run returns old-run records
     let req_historical = HttpRequest {
         method: HttpMethod::Get,
         path: "/api/tasks/T1/logs".to_string(),
@@ -916,15 +895,12 @@ fn test_server_api_immediate_pause_terminates_process_tree_with_separate_group()
     let temp = tempfile::tempdir().unwrap();
     let active_dir = temp.path();
 
-    // 1. Spawn an unrelated control child (which must survive all termination calls)
     let mut control_child = std::process::Command::new("/bin/sleep")
         .arg("60")
         .spawn()
         .expect("spawn control sleeper");
     let control_pid = control_child.id();
 
-    // 2. Spawn a runner worker that spawns a descendant child in a distinct process group
-    // The worker prints the descendant PID, then sleeps.
     use std::os::unix::process::CommandExt;
     let mut runner_child = std::process::Command::new("python3")
         .args([
@@ -944,7 +920,6 @@ time.sleep(60)
 
     let runner_pid = runner_child.id();
 
-    // Read descendant PID from worker stdout
     use std::io::BufRead;
     let mut stdout_reader = std::io::BufReader::new(runner_child.stdout.take().unwrap());
     let mut line = String::new();
@@ -953,7 +928,6 @@ time.sleep(60)
         .expect("read descendant pid");
     let descendant_pid: u32 = line.trim().parse().expect("parse descendant pid");
 
-    // Verify both runner and descendant are initially alive
     extern "C" {
         fn kill(pid: i32, sig: i32) -> i32;
     }
@@ -973,7 +947,6 @@ time.sleep(60)
         "control should be alive"
     );
 
-    // Set up index.json and slot for T1
     let index_path = active_dir.join("index.json");
     std::fs::write(
             &index_path,
@@ -984,23 +957,8 @@ time.sleep(60)
         )
         .unwrap();
 
-    let slots_dir = crate::slot::SlotManager::slots_dir(active_dir);
-    std::fs::create_dir_all(&slots_dir).unwrap();
-    let slot_info = crate::slot::ExecutionSlotInfo {
-        slot_index: 0,
-        task_code: "T1".to_string(),
-        pid: runner_pid,
-        acquired_at: "2026-11-20T00:00:00Z".to_string(),
-        token: None,
-        worktree_key: None,
-    };
-    std::fs::write(
-        slots_dir.join("slot-0.lock"),
-        serde_json::to_string(&slot_info).unwrap(),
-    )
-    .unwrap();
+    let slots_dir = write_active_slot_lock(active_dir, "T1", runner_pid);
 
-    // 3. Issue immediate pause request via HTTP API
     let req_pause = HttpRequest {
         method: HttpMethod::Post,
         path: "/api/tasks/T1/pause".to_string(),
@@ -1020,42 +978,35 @@ time.sleep(60)
     assert_eq!(pause_res.mode, "immediate");
     assert_eq!(pause_res.killed_pid, Some(runner_pid));
 
-    // 4. Verify runner is dead
     std::thread::sleep(std::time::Duration::from_millis(100));
     assert!(
         !is_process_active(runner_pid),
         "Runner process must be terminated"
     );
 
-    // 5. Verify descendant in separate process group is ALSO dead!
     assert!(
         !is_process_active(descendant_pid),
         "Descendant in separate process group must be terminated"
     );
 
-    // 6. Verify unrelated control child SURVIVES unharmed!
     assert!(
         is_process_active(control_pid),
         "Unrelated control child must survive"
     );
 
-    // Clean up fixture processes
     let _ = runner_child.kill();
     let _ = runner_child.wait();
     let _ = control_child.kill();
     let _ = control_child.wait();
 
-    // 7. Verify slot for T1 was released
     let active_slots = crate::slot::SlotManager::clean_stale_slots(&slots_dir);
     assert!(!active_slots.iter().any(|s| s.task_code == "T1"));
 
-    // 8. Verify index has paused = true and pid = None
     let tasks = crate::queue::TaskQueue::load_index(&index_path).unwrap();
     let t1 = tasks.iter().find(|t| t.code.as_str() == "T1").unwrap();
     assert!(t1.paused);
     assert_eq!(t1.pid, None);
 
-    // 9. Repeated pause is idempotent
     let resp_repeat = HttpServer::handle_request_with_context(&req_pause, None, Some(active_dir));
     assert_eq!(resp_repeat.status, HttpStatus::Ok);
     let repeat_res: PauseTaskResponse =
@@ -1116,14 +1067,12 @@ fn test_server_web_start_returns_allocated_run_id_and_does_not_insert_duplicate_
         .expect("start response must return allocated run_id");
     assert!(allocated_run_id.starts_with("run-T1-"));
 
-    // 1. Parent HTTP launcher must NOT create an unowned orchestrator row
     let runs_after_launch = db.query_task_runs("T1").expect("query task runs");
     assert!(
         runs_after_launch.is_empty(),
         "Launcher must not insert duplicate orchestrator run; worker is sole authoritative writer"
     );
 
-    // 2. Worker records start and phases using the shared allocated run_id
     db.record_run_start(crate::db::NewRunParams {
         run_id: &allocated_run_id,
         task_code: "T1",
@@ -1150,7 +1099,6 @@ fn test_server_web_start_returns_allocated_run_id_and_does_not_insert_duplicate_
     db.record_run_complete(&allocated_run_id, "completed", "2026-11-20T10:00:06Z", 6000)
         .expect("record worker run complete");
 
-    // 3. Exactly one authoritative execution run exists
     let runs = db
         .query_task_runs("T1")
         .expect("query task runs after worker");
@@ -1163,7 +1111,6 @@ fn test_server_web_start_returns_allocated_run_id_and_does_not_insert_duplicate_
         Some("2026-11-20T10:00:06Z")
     );
 
-    // 4. Latest run query agrees on execution identity
     let latest_run = db.query_latest_run_id("T1").expect("query latest run id");
     assert_eq!(latest_run, Some(allocated_run_id.clone()));
 
@@ -1239,7 +1186,6 @@ fn test_serve_stream_rejects_missing_stream_identifier_without_streaming() {
 fn test_task_scoped_logs_rejects_foreign_or_unknown_run_and_preserves_owned_history() {
     let db = crate::db::SqliteStore::open_in_memory().expect("open in memory db");
 
-    // 1. T1 run with phase log
     db.record_run_start(crate::db::NewRunParams {
         run_id: "run-one",
         task_code: "T1",
@@ -1262,7 +1208,6 @@ fn test_task_scoped_logs_rejects_foreign_or_unknown_run_and_preserves_owned_hist
     })
     .unwrap();
 
-    // 2. T2 run with phase log
     db.record_run_start(crate::db::NewRunParams {
         run_id: "run-two",
         task_code: "T2",
@@ -1285,7 +1230,6 @@ fn test_task_scoped_logs_rejects_foreign_or_unknown_run_and_preserves_owned_hist
     })
     .unwrap();
 
-    // 3. T1 owned empty run
     db.record_run_start(crate::db::NewRunParams {
         run_id: "run-empty",
         task_code: "T1",
@@ -1296,7 +1240,6 @@ fn test_task_scoped_logs_rejects_foreign_or_unknown_run_and_preserves_owned_hist
     })
     .unwrap();
 
-    // Matching request for T1 selecting run-one returns T1 phases
     let req_t1_matching = HttpRequest {
         method: HttpMethod::Get,
         path: "/api/tasks/T1/logs".to_string(),
@@ -1313,7 +1256,6 @@ fn test_task_scoped_logs_rejects_foreign_or_unknown_run_and_preserves_owned_hist
     assert_eq!(logs_t1[0].run_id, "run-one");
     assert_eq!(logs_t1[0].task_code, "T1");
 
-    // Matching request for T2 selecting run-two returns T2 phases
     let req_t2_matching = HttpRequest {
         method: HttpMethod::Get,
         path: "/api/tasks/T2/logs".to_string(),
@@ -1330,7 +1272,6 @@ fn test_task_scoped_logs_rejects_foreign_or_unknown_run_and_preserves_owned_hist
     assert_eq!(logs_t2[0].run_id, "run-two");
     assert_eq!(logs_t2[0].task_code, "T2");
 
-    // Foreign request: T1 selecting run-two MUST return 404 and NO T2 logs
     let req_foreign = HttpRequest {
         method: HttpMethod::Get,
         path: "/api/tasks/T1/logs".to_string(),
@@ -1346,7 +1287,6 @@ fn test_task_scoped_logs_rejects_foreign_or_unknown_run_and_preserves_owned_hist
         .unwrap()
         .contains("not found for task 'T1'"));
 
-    // Unknown run request: T1 selecting non-existent run returns 404
     let req_unknown = HttpRequest {
         method: HttpMethod::Get,
         path: "/api/tasks/T1/logs".to_string(),
@@ -1357,7 +1297,6 @@ fn test_task_scoped_logs_rejects_foreign_or_unknown_run_and_preserves_owned_hist
     let resp_unknown = HttpServer::handle_request_with_context(&req_unknown, Some(&db), None);
     assert_eq!(resp_unknown.status, HttpStatus::NotFound);
 
-    // Owned empty run: T1 selecting run-empty returns 200 with empty list
     let req_empty = HttpRequest {
         method: HttpMethod::Get,
         path: "/api/tasks/T1/logs".to_string(),
@@ -1371,7 +1310,6 @@ fn test_task_scoped_logs_rejects_foreign_or_unknown_run_and_preserves_owned_hist
         serde_json::from_slice(&resp_empty.body).unwrap();
     assert!(logs_empty.is_empty());
 
-    // Default query without run_id returns latest phase logs for T1
     let req_default = HttpRequest {
         method: HttpMethod::Get,
         path: "/api/tasks/T1/logs".to_string(),
@@ -1382,7 +1320,6 @@ fn test_task_scoped_logs_rejects_foreign_or_unknown_run_and_preserves_owned_hist
     let resp_default = HttpServer::handle_request_with_context(&req_default, Some(&db), None);
     assert_eq!(resp_default.status, HttpStatus::Ok);
 
-    // Independent run-scoped endpoint /api/runs/<ID>/phases is unaffected
     let req_run_scoped = HttpRequest {
         method: HttpMethod::Get,
         path: "/api/runs/run-two/phases".to_string(),
@@ -1427,7 +1364,6 @@ fn test_t97_json_error_escaping_and_content_type() {
         let resp = HttpResponse::error(status, msg);
         assert_eq!(resp.status, status);
 
-        // Check Content-Type header
         let ct = resp
             .headers
             .iter()
@@ -1435,7 +1371,6 @@ fn test_t97_json_error_escaping_and_content_type() {
             .map(|(_, v)| v.as_str());
         assert_eq!(ct, Some("application/json; charset=utf-8"));
 
-        // Parse body as JSON ErrorResponse
         let parsed: ErrorResponse = serde_json::from_slice(&resp.body).unwrap_or_else(|e| {
             panic!(
                 "Body failed to parse as JSON: {e:?}, body: {:?}",
@@ -1477,7 +1412,6 @@ fn test_t97_post_tasks_invalid_json_diagnostic_retains_quotes() {
         parsed.error
     );
 
-    // Assert invalid request created no index.json or task directories
     assert!(!active_dir.join("index.json").exists());
     let entries: Vec<_> = std::fs::read_dir(active_dir).unwrap().collect();
     assert!(
@@ -1536,14 +1470,12 @@ fn test_t97_pre_dispatch_parse_error_serialises_as_json() {
 fn test_t99_sse_stream_capacity_and_ordinary_api_preservation() {
     let _admission = SSE_ADMISSION_TEST_LOCK.lock().unwrap();
 
-    // Saturate stream capacity (acquire DEFAULT_MAX_SSE_STREAMS = 4)
     let permit1 = SseStreamPermit::try_acquire(DEFAULT_MAX_SSE_STREAMS).expect("permit 1");
     let permit2 = SseStreamPermit::try_acquire(DEFAULT_MAX_SSE_STREAMS).expect("permit 2");
     let permit3 = SseStreamPermit::try_acquire(DEFAULT_MAX_SSE_STREAMS).expect("permit 3");
     let permit4 = SseStreamPermit::try_acquire(DEFAULT_MAX_SSE_STREAMS).expect("permit 4");
     assert_eq!(ACTIVE_SSE_STREAMS.load(Ordering::SeqCst), 4);
 
-    // A 5th stream request through serve_stream_with_context must be rejected with 503
     let raw_sse = b"GET /api/tasks/T1/stream HTTP/1.1\r\nHost: localhost:9025\r\n\r\n";
     let mut stream = Cursor::new(raw_sse.to_vec());
     let mut out_sse = Vec::new();
@@ -1581,7 +1513,6 @@ fn test_t99_sse_stream_capacity_and_ordinary_api_preservation() {
     );
     assert!(out_str.contains("SSE stream capacity reached"));
 
-    // While SSE streams are saturated, an ordinary API request must succeed (AC-2)
     let raw_api = b"GET /api/health HTTP/1.1\r\nHost: localhost\r\n\r\n";
     let mut stream_api = Cursor::new(raw_api.to_vec());
     let mut out_api = Vec::new();
@@ -1600,7 +1531,6 @@ fn test_t99_sse_stream_capacity_and_ordinary_api_preservation() {
         "Ordinary API request should succeed even when SSE is saturated"
     );
 
-    // When one stream disconnects / drops its permit, capacity recovers (AC-4)
     drop(permit4);
     assert_eq!(ACTIVE_SSE_STREAMS.load(Ordering::SeqCst), 3);
 
@@ -1659,7 +1589,6 @@ fn test_configured_sse_budget_and_disconnect() {
             ),
             response: Vec::new(),
             on_first_write: Some(on_first_write),
-            // Allow the handshake, connected event and initial status before disconnecting.
             writes_remaining: 3,
         };
         HttpServer::serve_stream_with_policy(
@@ -1708,8 +1637,6 @@ fn test_t99_serve_loop_connection_saturation_and_shutdown() {
     let server = match HttpServer::bind(config) {
         Ok(s) => s,
         Err(_) => {
-            // If sandbox environment prohibits loopback binding (os error 1),
-            // skip loopback socket test safely (as documented in requirement AC-5).
             return;
         }
     };
@@ -1728,7 +1655,6 @@ fn test_t99_serve_loop_connection_saturation_and_shutdown() {
 
     std::thread::sleep(Duration::from_millis(50));
 
-    // Connect 2 workers that send a partial line and stay connected
     let mut s1 = TcpStream::connect(("127.0.0.1", port)).expect("connect s1");
     let _ = s1.write_all(b"GET /api/health");
     let mut s2 = TcpStream::connect(("127.0.0.1", port)).expect("connect s2");
@@ -1736,12 +1662,10 @@ fn test_t99_serve_loop_connection_saturation_and_shutdown() {
 
     std::thread::sleep(Duration::from_millis(50));
 
-    // Connect a 3rd socket when max_workers = 2
     let mut s3 = match TcpStream::connect(("127.0.0.1", port)) {
         Ok(s) => s,
         Err(_) => return,
     };
-    // Read from s3: the server at saturation promptly shuts down/closes s3
     let mut buf = [0u8; 128];
     let n = s3.read(&mut buf).unwrap_or(0);
     assert_eq!(
@@ -1749,7 +1673,6 @@ fn test_t99_serve_loop_connection_saturation_and_shutdown() {
         "Socket beyond worker budget should be promptly closed"
     );
 
-    // Now trigger shutdown
     stop.store(true, Ordering::Relaxed);
     let _ = TcpStream::connect(("127.0.0.1", port));
 
@@ -1789,7 +1712,6 @@ fn test_t100_artifacts_route_rejects_symlinked_task_root() {
         "Database must have no imported outside artifacts"
     );
 
-    // Retained evidence is served when active directory has no matching workspace
     std::fs::remove_file(&linked_root).unwrap();
     let insert_dir = temp.path().join("legit");
     std::fs::create_dir(&insert_dir).unwrap();
@@ -1813,7 +1735,6 @@ fn test_t101_artifacts_route_rejects_oversized_refresh_and_retained() {
 
     let task_dir = active_dir.join("T1-oversized");
     std::fs::create_dir(&task_dir).unwrap();
-    // Candidate exceeding 512 KiB
     let oversized = vec![b'y'; crate::db::MAX_ARTIFACT_CANDIDATE_BYTES + 10];
     std::fs::write(task_dir.join("too_big.txt"), oversized).unwrap();
 
@@ -1833,7 +1754,6 @@ fn test_t101_artifacts_route_rejects_oversized_refresh_and_retained() {
     let body_str = String::from_utf8_lossy(&resp_refresh_failed.body);
     assert!(body_str.contains("Task artefact refresh exceeded limits"));
 
-    // Historical oversized retention test
     std::fs::remove_dir_all(&task_dir).unwrap();
     let huge_content = "z".repeat(crate::db::MAX_ARTIFACT_RETAINED_CONTENT_BYTES + 50);
     db.insert_task_artifact_raw("T1", "huge.txt", &huge_content)
@@ -2182,7 +2102,6 @@ fn test_t102_origin_parsing_and_normalization() {
     let o5 = OriginTuple::parse("http://example.com").unwrap();
     assert_eq!(o5.port, 80);
 
-    // Invalid origins
     assert!(OriginTuple::parse("null").is_err());
     assert!(OriginTuple::parse("http://localhost:9025/").is_err());
     assert!(OriginTuple::parse("http://localhost:9025/path").is_err());
@@ -2317,7 +2236,6 @@ fn test_t103_ineligible_queue_head_does_not_block_ready_tasks() {
         body,
     };
 
-    // Create tasks T1, T2, T3
     for slug in ["first-blocked", "second-ready", "prereq"] {
         let create = request(
             HttpMethod::Post,
@@ -2330,7 +2248,6 @@ fn test_t103_ineligible_queue_head_does_not_block_ready_tasks() {
         );
     }
 
-    // T1 depends on T3 (which is not complete)
     let index_path = dir.path().join("index.json");
     crate::queue::TaskQueue::update_index(&index_path, |tasks| {
         for t in tasks.iter_mut() {
@@ -2342,25 +2259,19 @@ fn test_t103_ineligible_queue_head_does_not_block_ready_tasks() {
     })
     .unwrap();
 
-    // Enqueue T1 then T2
     db.enqueue_task("T1").unwrap();
     db.enqueue_task("T2").unwrap();
     assert_eq!(db.queued_tasks().unwrap(), ["T1", "T2"]);
 
     let tasks = crate::queue::TaskQueue::load_index(&index_path).unwrap();
 
-    // T1 is ineligible (depends on incomplete T3)
     assert!(HttpServer::is_task_eligible("T1", dir.path(), Some(&db), &tasks).is_err());
-    // T2 is eligible
     assert!(HttpServer::is_task_eligible("T2", dir.path(), Some(&db), &tasks).is_ok());
 
-    // Dispatch queued task: T1 is skipped due to ineligibility, T2 is dispatched!
     HttpServer::dispatch_queued_task(Some(&db), Some(dir.path()), Some(dir.path()));
 
-    // T2 was started and dequeued; T1 remains safely in the queue without blocking
     assert_eq!(db.queued_tasks().unwrap(), ["T1"]);
 
-    // Wait for T2 runner process to exit
     let slots = crate::slot::SlotManager::slots_dir(dir.path());
     let deadline = std::time::Instant::now() + Duration::from_secs(2);
     while !crate::slot::SlotManager::list_active_slots(&slots).is_empty()
@@ -2369,7 +2280,6 @@ fn test_t103_ineligible_queue_head_does_not_block_ready_tasks() {
         std::thread::sleep(Duration::from_millis(10));
     }
 
-    // Now complete T3 prerequisite
     crate::queue::TaskQueue::update_index(&index_path, |tasks| {
         for t in tasks.iter_mut() {
             if t.code.as_str() == "T3" {
@@ -2387,10 +2297,8 @@ fn test_t103_ineligible_queue_head_does_not_block_ready_tasks() {
     .unwrap();
     let tasks = crate::queue::TaskQueue::load_index(&index_path).unwrap();
 
-    // T1 is now eligible
     assert!(HttpServer::is_task_eligible("T1", dir.path(), Some(&db), &tasks).is_ok());
 
-    // Dispatch again: T1 now runs and is dequeued!
     HttpServer::dispatch_queued_task(Some(&db), Some(dir.path()), Some(dir.path()));
     assert!(db.queued_tasks().unwrap().is_empty());
 }
@@ -2407,8 +2315,6 @@ fn test_t104_reject_self_dependencies_during_web_task_creation() {
         body: serde_json::to_vec(&body).unwrap(),
     };
 
-    // Next allocated code in empty directory is T1.
-    // Test variations that resolve to T1: "T1", "t1", "1", "  T1  "
     for self_dep in ["T1", "t1", "1", "  T1  "] {
         let req = request(serde_json::json!({
             "slug": "self-blocked",
@@ -2433,14 +2339,12 @@ fn test_t104_reject_self_dependencies_during_web_task_creation() {
         );
     }
 
-    // Verify index is still empty
     let index_path = dir.path().join("index.json");
     if index_path.exists() {
         let tasks = crate::queue::TaskQueue::load_index(&index_path).unwrap();
         assert!(tasks.is_empty(), "Index must have zero tasks");
     }
 
-    // Successfully create T1 with valid prerequisite
     let req_valid = request(serde_json::json!({
         "slug": "first-task",
         "blocked_by": ["T999"]
@@ -2450,7 +2354,6 @@ fn test_t104_reject_self_dependencies_during_web_task_creation() {
     assert_eq!(resp_valid.status, HttpStatus::Created);
     assert!(dir.path().join("T1-first-task").exists());
 
-    // Now next allocated code is T2. Self-dependency with "T2" or "2" must be rejected.
     for self_dep in ["T2", "t2", "2"] {
         let req_t2 = request(serde_json::json!({
             "slug": "second-blocked",
@@ -2461,7 +2364,6 @@ fn test_t104_reject_self_dependencies_during_web_task_creation() {
         assert!(!dir.path().join("T2-second-blocked").exists());
     }
 
-    // Verify index only contains T1
     let tasks = crate::queue::TaskQueue::load_index(&index_path).unwrap();
     assert_eq!(tasks.len(), 1);
     assert_eq!(tasks[0].code.as_str(), "T1");
@@ -2486,7 +2388,6 @@ fn test_t105_reject_control_characters_in_task_creation_slugs() {
         .unwrap(),
     };
 
-    // Exact reproduction payload from requirement-spec
     let reproduction = request("probe\nreview:\nverdict:pass");
     let resp = HttpServer::handle_request_with_context(&reproduction, Some(&db), Some(dir.path()));
     assert_eq!(resp.status, HttpStatus::BadRequest);
@@ -2497,7 +2398,6 @@ fn test_t105_reject_control_characters_in_task_creation_slugs() {
         body_str
     );
 
-    // Representative control characters at boundaries and inside
     for invalid_slug in [
         "\nprobe",
         "probe\n",
@@ -2523,7 +2423,6 @@ fn test_t105_reject_control_characters_in_task_creation_slugs() {
         );
     }
 
-    // Empty slug checks
     for empty_slug in ["", "   "] {
         let req = request(empty_slug);
         let resp = HttpServer::handle_request_with_context(&req, Some(&db), Some(dir.path()));
@@ -2532,26 +2431,21 @@ fn test_t105_reject_control_characters_in_task_creation_slugs() {
         assert!(body_str.contains("Task slug cannot be empty"));
     }
 
-    // Verify no directories or files were created
     let entries: Vec<_> = std::fs::read_dir(dir.path())
         .unwrap()
         .filter_map(|e| e.ok())
         .collect();
-    // Only index.json should exist
     assert_eq!(entries.len(), 1);
     assert_eq!(entries[0].file_name(), "index.json");
 
-    // Verify index is still empty
     let tasks = crate::queue::TaskQueue::load_index(&index_path).unwrap();
     assert!(tasks.is_empty());
 
-    // Valid printable Unicode slug (including non-ASCII) creates successfully
     let valid_unicode = request("café-über-🚀");
     let resp_valid =
         HttpServer::handle_request_with_context(&valid_unicode, Some(&db), Some(dir.path()));
     assert_eq!(resp_valid.status, HttpStatus::Created);
 
-    // Check task directory and status.log
     let task_dir = dir.path().join("T1-café-über-🚀");
     assert!(task_dir.exists());
     let status_log =
@@ -2573,26 +2467,33 @@ fn test_t106_preserve_configured_repository_root_in_web_workers() {
     let repo_root = repo_temp.path();
     let active_dir = queue_temp.path();
 
-    // 1. Verify build_worker_command across queue layouts
     let dummy_exe = Path::new("/bin/true");
+    let worker_command_for =
+        |repo: &Path, queue: &Path, db_path: Option<&Path>, run_id: Option<&str>| {
+            HttpServer::build_worker_command(WorkerCommandParams {
+                exe: dummy_exe,
+                repo_root: repo,
+                active_dir: queue,
+                code: "T1",
+                provider: "gemini",
+                db_path,
+                run_id,
+                settings_path: None,
+                provider_args: None,
+                session_mode: None,
+                mcp_all_phases: false,
+                observation_mode: None,
+                auto_decompose: true,
+            })
+        };
 
-    // Layout A: agent-work/log
     let awl_dir = repo_root.join("agent-work/log");
-    let cmd = HttpServer::build_worker_command(WorkerCommandParams {
-        exe: dummy_exe,
+    let cmd = worker_command_for(
         repo_root,
-        active_dir: &awl_dir,
-        code: "T1",
-        provider: "gemini",
-        db_path: Some(Path::new("/tmp/db.sqlite")),
-        run_id: Some("run-1"),
-        settings_path: None,
-        provider_args: None,
-        session_mode: None,
-        mcp_all_phases: false,
-        observation_mode: None,
-        auto_decompose: true,
-    });
+        &awl_dir,
+        Some(Path::new("/tmp/db.sqlite")),
+        Some("run-1"),
+    );
     assert_eq!(cmd.get_current_dir(), Some(repo_root));
     let args: Vec<String> = cmd
         .get_args()
@@ -2603,23 +2504,8 @@ fn test_t106_preserve_configured_repository_root_in_web_workers() {
     assert_eq!(args[2], "--dir");
     assert_eq!(args[3], awl_dir.to_string_lossy());
 
-    // Layout B: requirements/tasks
     let req_dir = repo_root.join("requirements/tasks");
-    let cmd = HttpServer::build_worker_command(WorkerCommandParams {
-        exe: dummy_exe,
-        repo_root,
-        active_dir: &req_dir,
-        code: "T1",
-        provider: "gemini",
-        db_path: None,
-        run_id: None,
-        settings_path: None,
-        provider_args: None,
-        session_mode: None,
-        mcp_all_phases: false,
-        observation_mode: None,
-        auto_decompose: true,
-    });
+    let cmd = worker_command_for(repo_root, &req_dir, None, None);
     assert_eq!(cmd.get_current_dir(), Some(repo_root));
     let args: Vec<String> = cmd
         .get_args()
@@ -2629,23 +2515,8 @@ fn test_t106_preserve_configured_repository_root_in_web_workers() {
     assert_ne!(args[1], repo_root.join("requirements").to_string_lossy());
     assert_eq!(args[3], req_dir.to_string_lossy());
 
-    // Layout C: nested custom queue
     let nested_dir = repo_root.join("nested/custom/queue");
-    let cmd = HttpServer::build_worker_command(WorkerCommandParams {
-        exe: dummy_exe,
-        repo_root,
-        active_dir: &nested_dir,
-        code: "T1",
-        provider: "gemini",
-        db_path: None,
-        run_id: None,
-        settings_path: None,
-        provider_args: None,
-        session_mode: None,
-        mcp_all_phases: false,
-        observation_mode: None,
-        auto_decompose: true,
-    });
+    let cmd = worker_command_for(repo_root, &nested_dir, None, None);
     assert_eq!(cmd.get_current_dir(), Some(repo_root));
     let args: Vec<String> = cmd
         .get_args()
@@ -2654,22 +2525,7 @@ fn test_t106_preserve_configured_repository_root_in_web_workers() {
     assert_eq!(args[1], repo_root.to_string_lossy());
     assert_eq!(args[3], nested_dir.to_string_lossy());
 
-    // Layout D: external queue outside repository
-    let cmd = HttpServer::build_worker_command(WorkerCommandParams {
-        exe: dummy_exe,
-        repo_root,
-        active_dir,
-        code: "T1",
-        provider: "gemini",
-        db_path: None,
-        run_id: None,
-        settings_path: None,
-        provider_args: None,
-        session_mode: None,
-        mcp_all_phases: false,
-        observation_mode: None,
-        auto_decompose: true,
-    });
+    let cmd = worker_command_for(repo_root, active_dir, None, None);
     assert_eq!(cmd.get_current_dir(), Some(repo_root));
     let args: Vec<String> = cmd
         .get_args()
@@ -2678,24 +2534,9 @@ fn test_t106_preserve_configured_repository_root_in_web_workers() {
     assert_eq!(args[1], repo_root.to_string_lossy());
     assert_eq!(args[3], active_dir.to_string_lossy());
 
-    // Layout E: paths with spaces
     let space_repo = Path::new("/tmp/my project with spaces");
     let space_queue = Path::new("/tmp/my project with spaces/queue path");
-    let cmd = HttpServer::build_worker_command(WorkerCommandParams {
-        exe: dummy_exe,
-        repo_root: space_repo,
-        active_dir: space_queue,
-        code: "T1",
-        provider: "gemini",
-        db_path: None,
-        run_id: None,
-        settings_path: None,
-        provider_args: None,
-        session_mode: None,
-        mcp_all_phases: false,
-        observation_mode: None,
-        auto_decompose: true,
-    });
+    let cmd = worker_command_for(space_repo, space_queue, None, None);
     assert_eq!(cmd.get_current_dir(), Some(space_repo));
     let args: Vec<String> = cmd
         .get_args()
@@ -2704,12 +2545,10 @@ fn test_t106_preserve_configured_repository_root_in_web_workers() {
     assert_eq!(args[1], "/tmp/my project with spaces");
     assert_eq!(args[3], "/tmp/my project with spaces/queue path");
 
-    // 2. HTTP API launch context validation
     let db = crate::db::SqliteStore::open_in_memory().unwrap();
     let index_path = active_dir.join("index.json");
     std::fs::write(&index_path, "[]").unwrap();
 
-    // Create task T1
     let req_create = HttpRequest {
         method: HttpMethod::Post,
         path: "/api/tasks".into(),
@@ -2732,14 +2571,12 @@ fn test_t106_preserve_configured_repository_root_in_web_workers() {
         body: vec![],
     };
 
-    // Missing repository context yields HTTP 503
     let resp_missing =
         HttpServer::handle_request_with_context(&req_start, Some(&db), Some(active_dir));
     assert_eq!(resp_missing.status, HttpStatus::ServiceUnavailable);
     let body = String::from_utf8_lossy(&resp_missing.body);
     assert!(body.contains("Repository root not configured for worker execution"));
 
-    // Non-existent repository root yields HTTP 503
     let non_existent = Path::new("/path/that/does/not/exist/anywhere");
     let resp_invalid = HttpServer::handle_request_with_execution_context(
         &req_start,
@@ -2751,7 +2588,6 @@ fn test_t106_preserve_configured_repository_root_in_web_workers() {
     let body = String::from_utf8_lossy(&resp_invalid.body);
     assert!(body.contains("Configured repository root does not exist or is not a directory"));
 
-    // Stopped runner resume without repository context yields HTTP 503
     let req_resume = HttpRequest {
         method: HttpMethod::Post,
         path: "/api/tasks/T1/resume".into(),
@@ -2763,7 +2599,6 @@ fn test_t106_preserve_configured_repository_root_in_web_workers() {
         HttpServer::handle_request_with_context(&req_resume, Some(&db), Some(active_dir));
     assert_eq!(resp_resume_missing.status, HttpStatus::ServiceUnavailable);
 
-    // Automatic dispatch without repository context preserves queued tasks
     db.enqueue_task("T1").unwrap();
     assert_eq!(db.queued_tasks().unwrap(), ["T1"]);
     HttpServer::dispatch_queued_task(Some(&db), Some(active_dir), None);
@@ -2773,7 +2608,6 @@ fn test_t106_preserve_configured_repository_root_in_web_workers() {
         "Task must remain in queue when repo_root is missing"
     );
 
-    // Automatic dispatch with valid repository context dispatches and dequeues
     HttpServer::dispatch_queued_task(Some(&db), Some(active_dir), Some(repo_root));
     assert!(db.queued_tasks().unwrap().is_empty());
 }
@@ -2795,7 +2629,6 @@ fn test_t107_restrict_cross_origin_web_telemetry_reads() {
     let db_path = temp_dir.path().join("test_sse_t107.db");
     let db = crate::db::SqliteStore::open(&db_path).unwrap();
 
-    // Record synthetic phase log containing confidential information
     db.record_phase_log(crate::db::NewPhaseLogParams {
         task_code: "T107",
         run_id: "run-107",
@@ -2809,7 +2642,6 @@ fn test_t107_restrict_cross_origin_web_telemetry_reads() {
     })
     .unwrap();
 
-    // Helper to test rejection via serve_stream_with_policy
     let dispatch_sse = |headers: &str| -> (HttpStatus, String) {
         let raw = format!("GET /api/tasks/T107/stream HTTP/1.1\r\n{headers}\r\n");
         let mut stream = Cursor::new(raw.into_bytes());
@@ -2839,7 +2671,6 @@ fn test_t107_restrict_cross_origin_web_telemetry_reads() {
         (status, output)
     };
 
-    // 1. Explicit foreign Origin -> rejected with 403 Forbidden before telemetry/handshake
     let (status, resp) =
         dispatch_sse("Host: localhost:9025\r\nOrigin: https://malicious.example.com\r\n");
     assert_eq!(status, HttpStatus::Forbidden);
@@ -2848,50 +2679,42 @@ fn test_t107_restrict_cross_origin_web_telemetry_reads() {
     assert!(!resp.contains("Access-Control-Allow-Origin"));
     assert!(!resp.contains("text/event-stream"));
 
-    // 2. Cross-site Sec-Fetch-Site -> rejected with 403 Forbidden
     let (status, resp) = dispatch_sse("Host: localhost:9025\r\nSec-Fetch-Site: cross-site\r\n");
     assert_eq!(status, HttpStatus::Forbidden);
     assert!(resp.contains(r#""error":"untrusted_request_origin""#));
     assert!(!resp.contains("CONFIDENTIAL_PHASE_TELEMETRY_DETAIL_SECRET_12345"));
     assert!(!resp.contains("Access-Control-Allow-Origin"));
 
-    // 3. Same-site Sec-Fetch-Site -> rejected with 403 Forbidden
     let (status, resp) = dispatch_sse("Host: localhost:9025\r\nSec-Fetch-Site: same-site\r\n");
     assert_eq!(status, HttpStatus::Forbidden);
     assert!(resp.contains(r#""error":"untrusted_request_origin""#));
 
-    // 4. Invalid Sec-Fetch-Site metadata -> rejected with 400 Bad Request
     let (status, resp) =
         dispatch_sse("Host: localhost:9025\r\nSec-Fetch-Site: invalid-fetch-site\r\n");
     assert_eq!(status, HttpStatus::BadRequest);
     assert!(resp.contains(r#""error":"invalid_request_metadata""#));
     assert!(!resp.contains("CONFIDENTIAL_PHASE_TELEMETRY_DETAIL_SECRET_12345"));
 
-    // 5. Malformed Origin: "null" -> rejected with 400 Bad Request
     let (status, resp) = dispatch_sse("Host: localhost:9025\r\nOrigin: null\r\n");
     assert_eq!(status, HttpStatus::BadRequest);
     assert!(resp.contains(r#""error":"invalid_request_metadata""#));
     assert!(!resp.contains("CONFIDENTIAL_PHASE_TELEMETRY_DETAIL_SECRET_12345"));
 
-    // 6. Malformed Origin: no scheme -> rejected with 400 Bad Request
     let (status, resp) = dispatch_sse("Host: localhost:9025\r\nOrigin: localhost:9025\r\n");
     assert_eq!(status, HttpStatus::BadRequest);
     assert!(resp.contains(r#""error":"invalid_request_metadata""#));
 
-    // 7. Duplicate Origin headers -> rejected with 400 Bad Request
     let (status, resp) = dispatch_sse(
             "Host: localhost:9025\r\nOrigin: https://trusted-dashboard.example.test\r\nOrigin: https://trusted-dashboard.example.test\r\n",
         );
     assert_eq!(status, HttpStatus::BadRequest);
     assert!(resp.contains(r#""error":"invalid_request_metadata""#));
 
-    // 8. Untrusted origin (valid URL format but unlisted) -> rejected with 403 Forbidden
     let (status, resp) =
         dispatch_sse("Host: localhost:9025\r\nOrigin: https://other.unlisted.com\r\n");
     assert_eq!(status, HttpStatus::Forbidden);
     assert!(resp.contains(r#""error":"untrusted_request_origin""#));
 
-    // 9. Accepted requests via BoundedStream (writer closes on second write to exit loop cleanly)
     struct BoundedStream {
         read_cursor: Cursor<Vec<u8>>,
         write_buf: Vec<u8>,
@@ -2925,7 +2748,7 @@ fn test_t107_restrict_cross_origin_web_telemetry_reads() {
         let mut stream = BoundedStream {
             read_cursor: Cursor::new(raw.into_bytes()),
             write_buf: Vec::new(),
-            writes_remaining: 1, // handshake + first write, then EOF
+            writes_remaining: 1,
         };
         let _ = HttpServer::serve_stream_with_policy(
             &mut stream,
@@ -2941,7 +2764,6 @@ fn test_t107_restrict_cross_origin_web_telemetry_reads() {
         String::from_utf8_lossy(&stream.write_buf).into_owned()
     };
 
-    // 9a. Same-origin loopback origin -> accepted, no Access-Control-Allow-Origin
     let resp_loopback = run_bounded(
         "Host: 127.0.0.1:9025\r\nOrigin: http://127.0.0.1:9025\r\nSec-Fetch-Site: same-origin\r\n",
     );
@@ -2953,7 +2775,6 @@ fn test_t107_restrict_cross_origin_web_telemetry_reads() {
     assert!(resp_loopback.contains("Content-Type: text/event-stream; charset=utf-8\r\n"));
     assert!(!resp_loopback.contains("Access-Control-Allow-Origin"));
 
-    // 9b. Configured trusted origin -> accepted, no wildcard header
     let resp_trusted =
         run_bounded("Host: localhost:9025\r\nOrigin: https://trusted-dashboard.example.test\r\n");
     assert!(
@@ -2964,7 +2785,6 @@ fn test_t107_restrict_cross_origin_web_telemetry_reads() {
     assert!(resp_trusted.contains("Content-Type: text/event-stream; charset=utf-8\r\n"));
     assert!(!resp_trusted.contains("Access-Control-Allow-Origin"));
 
-    // 9c. Missing/omitted Origin header (same-origin / non-browser client compatibility) -> accepted, no CORS header
     let resp_no_origin = run_bounded("Host: localhost:9025\r\n");
     assert!(
         resp_no_origin.starts_with("HTTP/1.1 200 OK\r\n"),
@@ -2974,7 +2794,6 @@ fn test_t107_restrict_cross_origin_web_telemetry_reads() {
     assert!(resp_no_origin.contains("Content-Type: text/event-stream; charset=utf-8\r\n"));
     assert!(!resp_no_origin.contains("Access-Control-Allow-Origin"));
 
-    // 10. Direct handle_sse_stream test verifies no wildcard CORS header
     let mut direct_output = Vec::new();
     HttpServer::handle_sse_stream(
         &mut direct_output,

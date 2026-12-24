@@ -1,5 +1,3 @@
-//! Dusky embedded HTTP server (web mode).
-
 mod coordinator;
 mod dispatch;
 mod engine;

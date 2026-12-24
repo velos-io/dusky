@@ -1,8 +1,3 @@
-//! CLI command modules for the `dusky` binary (T334 initiative).
-//!
-//! T344: `cli` (clap surface + flag validation) and `util` (shared path/process helpers).
-//! T345+: leaf subcommand handlers (`queue`, …).
-
 mod bootstrap;
 mod cli;
 mod dispatch;

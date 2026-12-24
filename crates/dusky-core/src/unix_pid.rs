@@ -1,15 +1,10 @@
-//! Validated Unix process identifiers for safe `kill(2)` / `getpgid(2)` usage.
-
-/// A process ID safe to pass to `kill(2)` and `getpgid(2)` (`2..=i32::MAX`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct UnixPid(i32);
 
 impl UnixPid {
-    /// Minimum assignable PID (`0` and `1` are reserved; `kill(0, …)` targets the caller's group).
     pub const MIN_RAW: u32 = 2;
     pub const MAX_RAW: u32 = i32::MAX as u32;
 
-    /// Rejects `0`, `1`, and values above `i32::MAX`.
     pub fn new(raw: u32) -> Option<Self> {
         if (Self::MIN_RAW..=Self::MAX_RAW).contains(&raw) {
             Some(Self(raw as i32))
@@ -26,7 +21,6 @@ impl UnixPid {
         self.0 as u32
     }
 
-    /// Delivers `sig` to this process (`kill(pid, sig)`).
     #[cfg(unix)]
     pub fn signal_process(self, sig: i32) -> i32 {
         extern "C" {
@@ -42,7 +36,6 @@ impl UnixPid {
         -1
     }
 
-    /// Delivers `sig` to this process group (`kill(-pgid, sig)`).
     #[cfg(unix)]
     pub fn signal_group(self, sig: i32) -> i32 {
         extern "C" {
@@ -58,7 +51,6 @@ impl UnixPid {
         -1
     }
 
-    /// Returns the process group id for this process, when valid and not reserved.
     #[cfg(unix)]
     pub fn process_group_id(self) -> Option<Self> {
         extern "C" {
@@ -78,7 +70,6 @@ impl UnixPid {
         None
     }
 
-    /// Process group of the current process (`getpgid(0)`).
     #[cfg(unix)]
     pub fn current_process_group() -> i32 {
         extern "C" {
@@ -93,7 +84,6 @@ impl UnixPid {
         -1
     }
 
-    /// `kill(pid, 0)` liveness probe (treats unreaped zombies as alive).
     #[cfg(unix)]
     pub fn probe_alive(self) -> bool {
         self.signal_process(0) == 0

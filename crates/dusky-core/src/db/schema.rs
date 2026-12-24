@@ -251,7 +251,11 @@ fn migrate_task_lifecycle_metrics(conn: &mut Connection) -> rusqlite::Result<()>
             tx.execute(ddl, [])?;
         }
     }
-    // Backfill created_at for legacy rows where only a date or ISO string in `created` exists.
+    backfill_legacy_created_at(&tx)?;
+    tx.commit()
+}
+
+fn backfill_legacy_created_at(tx: &rusqlite::Transaction<'_>) -> rusqlite::Result<()> {
     tx.execute(
         r#"
             UPDATE tasks
@@ -264,7 +268,7 @@ fn migrate_task_lifecycle_metrics(conn: &mut Connection) -> rusqlite::Result<()>
             "#,
         [],
     )?;
-    tx.commit()
+    Ok(())
 }
 
 fn migrate_task_decomposition_fields(conn: &mut Connection) -> rusqlite::Result<()> {
@@ -326,8 +330,6 @@ fn migrate_phase_log_finops(conn: &mut Connection) -> rusqlite::Result<()> {
 }
 
 fn migrate_task_stages(conn: &mut Connection) -> rusqlite::Result<()> {
-    // Reserve the writer before checking the schema so simultaneous opens agree
-    // on whether the column needs to be added.
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let has_stage: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM pragma_table_info('tasks') WHERE name = 'stage' COLLATE NOCASE)",
@@ -341,24 +343,7 @@ fn migrate_task_stages(conn: &mut Connection) -> rusqlite::Result<()> {
         )?;
     }
 
-    let repairs = {
-        let mut stmt = tx.prepare("SELECT status, stage, code FROM tasks")?;
-        let mut rows = stmt.query([])?;
-        let mut repairs = Vec::new();
-        while let Some(row) = rows.next()? {
-            let status: String = row.get(0)?;
-            let stored_stage: Option<String> = row.get(1)?;
-            let stage = TaskStatus::from_str_relaxed(&status)
-                .unwrap_or(TaskStatus::Pending)
-                .stage()
-                .as_str();
-            if stored_stage.as_deref() != Some(stage) {
-                repairs.push((row.get::<_, String>(2)?, stage));
-            }
-        }
-        repairs
-    };
-
+    let repairs = collect_stage_repairs(&tx)?;
     if !repairs.is_empty() {
         let mut update = tx.prepare("UPDATE tasks SET stage = ?1 WHERE code = ?2")?;
         for (code, stage) in repairs {
@@ -366,4 +351,24 @@ fn migrate_task_stages(conn: &mut Connection) -> rusqlite::Result<()> {
         }
     }
     tx.commit()
+}
+
+fn collect_stage_repairs(
+    tx: &rusqlite::Transaction<'_>,
+) -> rusqlite::Result<Vec<(String, &'static str)>> {
+    let mut stmt = tx.prepare("SELECT status, stage, code FROM tasks")?;
+    let mut rows = stmt.query([])?;
+    let mut repairs = Vec::new();
+    while let Some(row) = rows.next()? {
+        let status: String = row.get(0)?;
+        let stored_stage: Option<String> = row.get(1)?;
+        let stage = TaskStatus::from_str_relaxed(&status)
+            .unwrap_or(TaskStatus::Pending)
+            .stage()
+            .as_str();
+        if stored_stage.as_deref() != Some(stage) {
+            repairs.push((row.get::<_, String>(2)?, stage));
+        }
+    }
+    Ok(repairs)
 }

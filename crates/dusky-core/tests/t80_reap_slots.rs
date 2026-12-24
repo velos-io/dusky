@@ -1,14 +1,3 @@
-//! T80 focused offline tests: exited web runners are reaped and their
-//! execution slots become reusable without pause or server restart.
-//!
-//! The runners are local no-op executables (`/usr/bin/true`,
-//! `/usr/bin/false`) or a short-lived shell script; no live provider,
-//! credentials, or network access is required.
-//!
-//! All three phases live inside a single `#[test]` because `DUSKY_BIN` is
-//! process-global environment state; keeping them sequential in one test
-//! avoids POSIX environment mutation races without external synchronisation.
-
 use dusky_core::server::{HttpMethod, HttpRequest, HttpServer, HttpStatus, StartTaskResponse};
 use dusky_core::slot::{is_pid_alive, ExecutionSlotInfo, SlotManager};
 use std::path::PathBuf;
@@ -36,9 +25,6 @@ fn waitpid_nohang(pid: i32) -> std::io::Result<i32> {
 
 #[cfg(unix)]
 fn assert_reaped(pid: u32, context: &str) {
-    // The server's reaper thread owns the child; a non-blocking waitpid must
-    // report ECHILD (errno 10), proving the exit was collected by the server
-    // and no zombie lingers.
     match waitpid_nohang(pid as i32) {
         Ok(0) => panic!("{context}: runner pid={pid} is still unreaped (WNOHANG returned 0)"),
         Ok(collected) => panic!(
@@ -58,12 +44,10 @@ fn kill_process_group(pid: i32) {
         fn kill(pid: i32, sig: i32) -> i32;
     }
     unsafe {
-        kill(-pid, 9); // SIGKILL to the runner's own process group
+        kill(-pid, 9);
     }
 }
 
-/// Ensures temporary fixture directories and any spawned sleeper process
-/// group are cleaned up even if an assertion panics mid-test.
 struct FixtureGuard {
     dir: PathBuf,
     sleeper_pgid: Option<i32>,
@@ -190,7 +174,6 @@ fn test_reap_releases_slot_and_preserves_newer_run() {
     let dir = guard.dir.clone();
     let slots = SlotManager::slots_dir(&dir);
 
-    // ---- Phase 1: successful exit (runner = /usr/bin/true) ----
     _dusky_bin.set("/usr/bin/true");
     let (status, body) = start("T1", &dir);
     assert_eq!(
@@ -212,13 +195,11 @@ fn test_reap_releases_slot_and_preserves_newer_run() {
     eprintln!("P1 is_pid_alive after exit: {}", is_pid_alive(pid1));
     assert_reaped(pid1, "P1 successful exit");
 
-    // Slot release completes before `on_release` clears the index PID; wait for both.
     assert!(
         wait_for(|| task_pid_cleared_in_index(&dir, "T1"), 2000),
         "runner PID must be cleared after reap without completing the task"
     );
 
-    // Reaping must not promote lifecycle to terminal; PID is cleared when the slot releases.
     let index: Vec<serde_json::Value> = serde_json::from_slice(
         &std::fs::read(dir.join("index.json")).expect("index.json after reap"),
     )
@@ -256,7 +237,6 @@ fn test_reap_releases_slot_and_preserves_newer_run() {
     );
     assert_reaped(pid2, "P1 T2 exit");
 
-    // ---- Phase 2: unsuccessful exit (runner = /usr/bin/false) ----
     _dusky_bin.set("/usr/bin/false");
     let (status3, body3) = start("T1", &dir);
     assert_eq!(
@@ -276,7 +256,6 @@ fn test_reap_releases_slot_and_preserves_newer_run() {
     assert_reaped(pid3, "P2 unsuccessful exit");
     eprintln!("P2 slot released after non-zero exit; no zombie");
 
-    // ---- Phase 3: pause-terminated child + slot guard ----
     let sleeper = dir.join("sleeper.sh");
     std::fs::write(&sleeper, "#!/bin/sh\nsleep 60\n").unwrap();
     use std::os::unix::fs::PermissionsExt;
@@ -302,7 +281,6 @@ fn test_reap_releases_slot_and_preserves_newer_run() {
         "slot occupied while runner alive"
     );
 
-    // Duplicate start while alive must still be rejected.
     let (dup_status, dup_body) = start("T1", &dir);
     eprintln!(
         "P3 duplicate start T1: {dup_status:?} {}",
@@ -314,8 +292,6 @@ fn test_reap_releases_slot_and_preserves_newer_run() {
         "duplicate start should be 409"
     );
 
-    // Replace the slot record with a newer run (T2, own live pid) before the
-    // sleeper exits; the reaper must not delete a slot that no longer matches.
     let slot_path = slots.join(format!("slot-{slot4}.lock"));
     let newer = ExecutionSlotInfo {
         slot_index: slot4,
@@ -327,8 +303,6 @@ fn test_reap_releases_slot_and_preserves_newer_run() {
     };
     std::fs::write(&slot_path, serde_json::to_string_pretty(&newer).unwrap()).unwrap();
 
-    // Pause T1: SIGTERM terminates the sleeper; the reaper must collect it
-    // but leave the replaced slot file intact.
     let pause_req = HttpRequest {
         method: HttpMethod::Post,
         path: "/api/tasks/T1/pause".to_string(),
@@ -347,16 +321,12 @@ fn test_reap_releases_slot_and_preserves_newer_run() {
     );
     assert_eq!(pause_resp.status, HttpStatus::Ok);
 
-    // Because `is_pid_alive` is zombie-blind, it transitions to false only
-    // after the server's reaper thread has collected `pid4`.
     assert!(
         wait_for(|| !is_pid_alive(pid4), 3000),
         "sleeper should be terminated and reaped after pause"
     );
     assert_reaped(pid4, "P3 pause-terminated child");
 
-    // Observe the slot file across a 500 ms window to ensure the reaper's
-    // post-wait guarded release never removes the superseding T2 record.
     let window_deadline = Instant::now() + Duration::from_millis(500);
     while Instant::now() < window_deadline {
         let current = SlotManager::read_slot_file(&slot_path);

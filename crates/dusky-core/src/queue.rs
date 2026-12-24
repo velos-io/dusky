@@ -18,7 +18,6 @@ const LOCK_POLL_INTERVAL: Duration = Duration::from_millis(5);
 const DROP_FENCE_TIMEOUT: Duration = Duration::from_millis(250);
 const MAX_CONFLICT_RETRIES: u32 = 5;
 
-/// Complete ownership record stored inside `<index_path>.lock`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct IndexLockRecord {
     pub(crate) pid: u32,
@@ -110,11 +109,6 @@ fn read_lock_record(path: &Path) -> LockFileState {
     }
 }
 
-/// Publishes a complete lock record to `lock_path` without replacing an existing lock.
-///
-/// On Unix, writes the complete JSON record to a sibling staging file and publishes it
-/// with `hard_link` (`link(2)`), so interruption can never leave a partial record at
-/// `lock_path`. Returns `Ok(true)` if acquired, `Ok(false)` if `lock_path` already exists.
 fn publish_lock_exclusive(lock_path: &Path, record: &IndexLockRecord) -> Result<bool> {
     let body = serde_json::to_string(record).map_err(|e| OrchestratorError::JsonParse {
         context: format!("serialising task index lock {}", lock_path.display()),
@@ -197,10 +191,6 @@ fn publish_lock_exclusive(lock_path: &Path, record: &IndexLockRecord) -> Result<
     }
 }
 
-/// Stable OS-managed advisory fence serialising stale lock inspection, removal, and acquisition.
-///
-/// The companion `.fence` inode is intentionally kept in place across acquisitions so cooperating
-/// processes lock the same inode and the OS automatically releases the lock on abrupt process exit.
 struct IndexRecoveryFence {
     #[allow(dead_code)]
     _lock: crate::file_lock::FileLockGuard,
@@ -240,12 +230,11 @@ impl IndexRecoveryFence {
     }
 }
 
-/// RAII guard for cross-process task-index lockfile (`<index_path>.lock`).
-///
-/// Acquired via complete no-replacement publication (`hard_link` on Unix, `create_new` fallback)
-/// serialised by an OS-managed advisory recovery fence (`<index_path>.lock.fence`). Stale
-/// same-host locks whose recorded PID is demonstrably dead are recovered safely under the fence;
-/// release on drop is token-checked so a guard can never unlink a successor's lock.
+enum LockContentionOutcome {
+    Acquired,
+    Contended(String),
+}
+
 pub(crate) struct IndexLockGuard {
     lock_path: PathBuf,
     fence_path: PathBuf,
@@ -273,14 +262,7 @@ impl IndexLockGuard {
     ) -> Result<Self> {
         let lock_path = Self::lock_path_for(index_path);
         let fence_path = Self::fence_path_for(index_path);
-        if let Some(parent) = lock_path.parent() {
-            if !parent.as_os_str().is_empty() && !parent.exists() {
-                fs::create_dir_all(parent).map_err(|e| OrchestratorError::Io {
-                    context: format!("creating parent directory for lock {}", lock_path.display()),
-                    source: e,
-                })?;
-            }
-        }
+        Self::ensure_lock_parent_dir(&lock_path)?;
 
         let record = IndexLockRecord {
             pid: std::process::id(),
@@ -289,7 +271,6 @@ impl IndexLockGuard {
         };
 
         let start = Instant::now();
-        // Fast path: attempt exclusive publication without creating a fence file when uncontended.
         if publish_lock_exclusive(&lock_path, &record)? {
             return Ok(Self {
                 lock_path,
@@ -309,95 +290,21 @@ impl IndexLockGuard {
                 });
             }
 
-            let detail = match read_lock_record(&lock_path) {
-                LockFileState::Missing => {
-                    if publish_lock_exclusive(&lock_path, &record)? {
-                        return Ok(Self {
-                            lock_path,
-                            fence_path,
-                            record,
-                        });
-                    }
-                    "lock ownership changed concurrently during acquisition".to_string()
+            let detail = match Self::inspect_and_recover_contended_lock(
+                &lock_path,
+                &record,
+                local_host,
+                probe,
+                after_stale_remove,
+            )? {
+                LockContentionOutcome::Acquired => {
+                    return Ok(Self {
+                        lock_path,
+                        fence_path,
+                        record,
+                    });
                 }
-                LockFileState::Recognized(observed) => {
-                    if observed.hostname != local_host || local_host == "unknown" {
-                        format!(
-                            "owned by pid {} on foreign host '{}' (local host '{}'); remove {} only after confirming the remote writer has exited",
-                            observed.pid,
-                            observed.hostname,
-                            local_host,
-                            lock_path.display()
-                        )
-                    } else {
-                        match probe.probe(observed.pid) {
-                            Liveness::Alive => format!(
-                                "owned by live pid {} on host '{}'",
-                                observed.pid, observed.hostname
-                            ),
-                            Liveness::Unknown => format!(
-                                "owned by pid {} on host '{}' with uncertain liveness; remove {} only after confirming pid {} is not running",
-                                observed.pid,
-                                observed.hostname,
-                                lock_path.display(),
-                                observed.pid
-                            ),
-                            Liveness::Dead => match read_lock_record(&lock_path) {
-                                LockFileState::Recognized(current)
-                                    if current == observed
-                                        && probe.probe(current.pid) == Liveness::Dead =>
-                                {
-                                    match fs::remove_file(&lock_path) {
-                                        Ok(()) => {}
-                                        Err(e) if e.kind() == ErrorKind::NotFound => {}
-                                        Err(e) => {
-                                            return Err(OrchestratorError::Io {
-                                                context: format!(
-                                                    "removing abandoned task index lock {}",
-                                                    lock_path.display()
-                                                ),
-                                                source: e,
-                                            });
-                                        }
-                                    }
-                                    after_stale_remove(&lock_path);
-                                    if publish_lock_exclusive(&lock_path, &record)? {
-                                        return Ok(Self {
-                                            lock_path,
-                                            fence_path,
-                                            record,
-                                        });
-                                    }
-                                    "another writer acquired the compatibility lock during recovery"
-                                        .to_string()
-                                }
-                                LockFileState::Missing => {
-                                    if publish_lock_exclusive(&lock_path, &record)? {
-                                        return Ok(Self {
-                                            lock_path,
-                                            fence_path,
-                                            record,
-                                        });
-                                    }
-                                    "another writer acquired the lock concurrently".to_string()
-                                }
-                                _ => "lock ownership changed before stale removal".to_string(),
-                            },
-                        }
-                    }
-                }
-                LockFileState::LegacyPidOnly(pid) => format!(
-                    "legacy PID-only lock (pid={pid}) lacks host provenance and is preserved; remove {} only after confirming pid {pid} is not running",
-                    lock_path.display()
-                ),
-                LockFileState::Malformed(reason) => format!(
-                    "malformed lock record ({reason}); remove {} only after confirming no writer is active",
-                    lock_path.display()
-                ),
-                LockFileState::Unreadable(reason) => format!(
-                    "unreadable lock record ({reason}); inspect {} before removing",
-                    lock_path.display()
-                ),
+                LockContentionOutcome::Contended(detail) => detail,
             };
 
             drop(fence);
@@ -410,6 +317,147 @@ impl IndexLockGuard {
                 });
             }
             std::thread::sleep(LOCK_POLL_INTERVAL);
+        }
+    }
+
+    fn ensure_lock_parent_dir(lock_path: &Path) -> Result<()> {
+        if let Some(parent) = lock_path.parent() {
+            if !parent.as_os_str().is_empty() && !parent.exists() {
+                fs::create_dir_all(parent).map_err(|e| OrchestratorError::Io {
+                    context: format!("creating parent directory for lock {}", lock_path.display()),
+                    source: e,
+                })?;
+            }
+        }
+        Ok(())
+    }
+
+    fn inspect_and_recover_contended_lock(
+        lock_path: &Path,
+        record: &IndexLockRecord,
+        local_host: &str,
+        probe: &dyn LivenessProbe,
+        after_stale_remove: &mut dyn FnMut(&Path),
+    ) -> Result<LockContentionOutcome> {
+        match read_lock_record(lock_path) {
+            LockFileState::Missing => {
+                if publish_lock_exclusive(lock_path, record)? {
+                    Ok(LockContentionOutcome::Acquired)
+                } else {
+                    Ok(LockContentionOutcome::Contended(
+                        "lock ownership changed concurrently during acquisition".to_string(),
+                    ))
+                }
+            }
+            LockFileState::Recognized(observed) => Self::handle_recognized_lock_owner(
+                lock_path,
+                record,
+                &observed,
+                local_host,
+                probe,
+                after_stale_remove,
+            ),
+            LockFileState::LegacyPidOnly(pid) => Ok(LockContentionOutcome::Contended(format!(
+                "legacy PID-only lock (pid={pid}) lacks host provenance and is preserved; remove {} only after confirming pid {pid} is not running",
+                lock_path.display()
+            ))),
+            LockFileState::Malformed(reason) => Ok(LockContentionOutcome::Contended(format!(
+                "malformed lock record ({reason}); remove {} only after confirming no writer is active",
+                lock_path.display()
+            ))),
+            LockFileState::Unreadable(reason) => Ok(LockContentionOutcome::Contended(format!(
+                "unreadable lock record ({reason}); inspect {} before removing",
+                lock_path.display()
+            ))),
+        }
+    }
+
+    fn handle_recognized_lock_owner(
+        lock_path: &Path,
+        record: &IndexLockRecord,
+        observed: &IndexLockRecord,
+        local_host: &str,
+        probe: &dyn LivenessProbe,
+        after_stale_remove: &mut dyn FnMut(&Path),
+    ) -> Result<LockContentionOutcome> {
+        if observed.hostname != local_host || local_host == "unknown" {
+            return Ok(LockContentionOutcome::Contended(format!(
+                "owned by pid {} on foreign host '{}' (local host '{}'); remove {} only after confirming the remote writer has exited",
+                observed.pid,
+                observed.hostname,
+                local_host,
+                lock_path.display()
+            )));
+        }
+
+        match probe.probe(observed.pid) {
+            Liveness::Alive => Ok(LockContentionOutcome::Contended(format!(
+                "owned by live pid {} on host '{}'",
+                observed.pid, observed.hostname
+            ))),
+            Liveness::Unknown => Ok(LockContentionOutcome::Contended(format!(
+                "owned by pid {} on host '{}' with uncertain liveness; remove {} only after confirming pid {} is not running",
+                observed.pid,
+                observed.hostname,
+                lock_path.display(),
+                observed.pid
+            ))),
+            Liveness::Dead => Self::recover_dead_owner_lock(
+                lock_path,
+                record,
+                observed,
+                probe,
+                after_stale_remove,
+            ),
+        }
+    }
+
+    fn recover_dead_owner_lock(
+        lock_path: &Path,
+        record: &IndexLockRecord,
+        observed: &IndexLockRecord,
+        probe: &dyn LivenessProbe,
+        after_stale_remove: &mut dyn FnMut(&Path),
+    ) -> Result<LockContentionOutcome> {
+        match read_lock_record(lock_path) {
+            LockFileState::Recognized(current)
+                if &current == observed && probe.probe(current.pid) == Liveness::Dead =>
+            {
+                match fs::remove_file(lock_path) {
+                    Ok(()) => {}
+                    Err(e) if e.kind() == ErrorKind::NotFound => {}
+                    Err(e) => {
+                        return Err(OrchestratorError::Io {
+                            context: format!(
+                                "removing abandoned task index lock {}",
+                                lock_path.display()
+                            ),
+                            source: e,
+                        });
+                    }
+                }
+                after_stale_remove(lock_path);
+                if publish_lock_exclusive(lock_path, record)? {
+                    Ok(LockContentionOutcome::Acquired)
+                } else {
+                    Ok(LockContentionOutcome::Contended(
+                        "another writer acquired the compatibility lock during recovery"
+                            .to_string(),
+                    ))
+                }
+            }
+            LockFileState::Missing => {
+                if publish_lock_exclusive(lock_path, record)? {
+                    Ok(LockContentionOutcome::Acquired)
+                } else {
+                    Ok(LockContentionOutcome::Contended(
+                        "another writer acquired the lock concurrently".to_string(),
+                    ))
+                }
+            }
+            _ => Ok(LockContentionOutcome::Contended(
+                "lock ownership changed before stale removal".to_string(),
+            )),
         }
     }
 
@@ -447,23 +495,6 @@ impl Drop for IndexLockGuard {
     }
 }
 
-/// Coordinates task-index reads and transactional mutations across cooperating processes.
-///
-/// ### Writer Cooperation & Recovery Protocol
-/// - All mutations (`update_index`, `complete_task`, `upsert_task`, `save_index`) acquire an
-///   exclusive lockfile at `<index_path>.lock` using complete no-replacement publication
-///   (`hard_link` on Unix) serialised by a stable advisory recovery fence (`<index_path>.lock.fence`).
-///   The lock is held only for the in-memory JSON mutation and atomic rename, never across
-///   provider subprocess execution.
-/// - Within the lock scope, `update_index` also verifies that the raw bytes on disk before
-///   publication match the snapshot read at the start of the attempt, re-evaluating the mutation
-///   closure against the latest state if an out-of-band modification occurred.
-/// - Updates are staged to `.index.json.tmp.<pid>.<seq>`, flushed via `File::sync_all()`, and
-///   published via atomic `std::fs::rename`. If a writer exits abruptly (`SIGKILL`, panic-abort,
-///   or `_exit`) while holding `<index_path>.lock`, subsequent Rust writers on the same host
-///   verify under the advisory fence that the recorded PID is demonstrably dead, remove the
-///   abandoned lockfile, and resume cleanly. Legacy PID-only, foreign-host, malformed, or
-///   uncertain-liveness locks are preserved conservatively with an actionable diagnostic.
 #[derive(Debug, Clone)]
 pub struct NewTaskParams<'a> {
     pub slug: &'a str,
@@ -541,67 +572,70 @@ impl TaskQueue {
         match serde_json::from_slice::<Vec<TaskEntry>>(&raw) {
             Ok(tasks) => Ok((raw, tasks)),
             Err(primary_err) => {
-                // Attempt per-entry status recovery when an entry carries an unrecognised status
-                // string, rather than failing the entire index and hiding all board cards.
-                let Ok(mut raw_values) = serde_json::from_slice::<Vec<serde_json::Value>>(&raw)
-                else {
-                    return Err(OrchestratorError::JsonParse {
-                        context: format!("parsing index.json at {}", index_path.display()),
-                        source: primary_err,
-                    });
-                };
-                let active_dir = index_path.parent().unwrap_or_else(|| Path::new("."));
-                let mut recovered_any = false;
-                for item in raw_values.iter_mut() {
-                    if let Some(obj) = item.as_object_mut() {
-                        let status_invalid = match obj.get("status").and_then(|v| v.as_str()) {
-                            Some(s) => TaskStatus::from_str_relaxed(s).is_none(),
-                            None => true,
-                        };
-                        if status_invalid {
-                            let code = obj
-                                .get("code")
-                                .and_then(|v| v.as_str())
-                                .unwrap_or("")
-                                .trim();
-                            let slug = obj
-                                .get("slug")
-                                .and_then(|v| v.as_str())
-                                .unwrap_or("")
-                                .trim();
-                            let inferred =
-                                Self::infer_status_from_status_log(active_dir, code, slug);
-                            obj.insert(
-                                "status".to_string(),
-                                serde_json::Value::String(inferred.as_str().to_string()),
-                            );
-                            obj.insert(
-                                "stage".to_string(),
-                                serde_json::Value::String(inferred.stage().as_str().to_string()),
-                            );
-                            if inferred == TaskStatus::TaskCreated {
-                                obj.insert("paused".to_string(), serde_json::Value::Bool(true));
-                            }
-                            recovered_any = true;
-                        }
-                    }
-                }
-                if !recovered_any {
-                    return Err(OrchestratorError::JsonParse {
-                        context: format!("parsing index.json at {}", index_path.display()),
-                        source: primary_err,
-                    });
-                }
-                let tasks: Vec<TaskEntry> =
-                    serde_json::from_value(serde_json::Value::Array(raw_values)).map_err(|e| {
-                        OrchestratorError::JsonParse {
-                            context: format!("parsing index.json at {}", index_path.display()),
-                            source: e,
-                        }
-                    })?;
+                let tasks = Self::recover_invalid_task_statuses(index_path, &raw, primary_err)?;
                 Ok((raw, tasks))
             }
         }
+    }
+
+    fn recover_invalid_task_statuses(
+        index_path: &Path,
+        raw: &[u8],
+        primary_err: serde_json::Error,
+    ) -> Result<Vec<TaskEntry>> {
+        let Ok(mut raw_values) = serde_json::from_slice::<Vec<serde_json::Value>>(raw) else {
+            return Err(OrchestratorError::JsonParse {
+                context: format!("parsing index.json at {}", index_path.display()),
+                source: primary_err,
+            });
+        };
+        let active_dir = index_path.parent().unwrap_or_else(|| Path::new("."));
+        let mut recovered_any = false;
+        for item in raw_values.iter_mut() {
+            if let Some(obj) = item.as_object_mut() {
+                let status_invalid = match obj.get("status").and_then(|v| v.as_str()) {
+                    Some(s) => TaskStatus::from_str_relaxed(s).is_none(),
+                    None => true,
+                };
+                if status_invalid {
+                    let code = obj
+                        .get("code")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .trim();
+                    let slug = obj
+                        .get("slug")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .trim();
+                    let inferred = Self::infer_status_from_status_log(active_dir, code, slug);
+                    obj.insert(
+                        "status".to_string(),
+                        serde_json::Value::String(inferred.as_str().to_string()),
+                    );
+                    obj.insert(
+                        "stage".to_string(),
+                        serde_json::Value::String(inferred.stage().as_str().to_string()),
+                    );
+                    if inferred == TaskStatus::TaskCreated {
+                        obj.insert("paused".to_string(), serde_json::Value::Bool(true));
+                    }
+                    recovered_any = true;
+                }
+            }
+        }
+        if !recovered_any {
+            return Err(OrchestratorError::JsonParse {
+                context: format!("parsing index.json at {}", index_path.display()),
+                source: primary_err,
+            });
+        }
+        serde_json::from_value(serde_json::Value::Array(raw_values)).map_err(|e| {
+            OrchestratorError::JsonParse {
+                context: format!("parsing index.json at {}", index_path.display()),
+                source: e,
+            }
+        })
     }
 
     fn read_raw_if_exists(index_path: &Path) -> Result<Option<Vec<u8>>> {
@@ -685,7 +719,6 @@ impl TaskQueue {
         Ok(tasks)
     }
 
-    /// Loads an authoritative snapshot. A missing index is an I/O error.
     pub(crate) fn load_existing_index(index_path: &Path) -> Result<Vec<TaskEntry>> {
         let (_, tasks) = Self::read_existing_snapshot(index_path)?;
         Ok(tasks)
@@ -696,12 +729,6 @@ impl TaskQueue {
         Self::publish_atomic(index_path, tasks)
     }
 
-    /// Transactional read-modify-publish operation on `index.json`.
-    ///
-    /// Acquires the cross-process lockfile `<index_path>.lock`, reads the latest
-    /// `Vec<TaskEntry>`, applies `mutate`, verifies that no out-of-band modification
-    /// occurred before publication (re-evaluating `mutate` on the latest state if a
-    /// conflict is detected), and atomically renames the staged JSON into place.
     pub fn update_index<F, R>(index_path: &Path, mutate: F) -> Result<R>
     where
         F: FnMut(&mut Vec<TaskEntry>) -> Result<R>,
@@ -748,14 +775,12 @@ impl TaskQueue {
         })
     }
 
-    /// Removes in-flight user-input sentinel files from a task workspace.
     pub fn clear_task_wait_artifacts(task_dir: &Path) {
         for name in [".waiting-answer", ".answer", ".waiting-question-id"] {
             let _ = std::fs::remove_file(task_dir.join(name));
         }
     }
 
-    /// Clears residual wait markers when a task has reached a terminal completed lifecycle.
     pub fn scrub_residual_wait_state_on_completed(entry: &mut TaskEntry, task_dir: &Path) {
         if entry.status.lifecycle() != TaskStatus::Completed {
             return;
@@ -764,8 +789,6 @@ impl TaskQueue {
         Self::clear_task_wait_artifacts(task_dir);
     }
 
-    /// Transactionally marks `task_code` as `COMPLETED` in `index_path` under the
-    /// index lock and atomic publication protocol.
     pub fn complete_task(
         index_path: &Path,
         task_code: &TaskCode,
@@ -786,8 +809,6 @@ impl TaskQueue {
         })
     }
 
-    /// Transactionally inserts a new task entry or updates an existing task entry
-    /// matching `entry.code` under the shared index lock and atomic publication protocol.
     pub fn upsert_task(index_path: &Path, entry: TaskEntry) -> Result<()> {
         Self::update_index(index_path, |tasks| {
             if let Some(existing) = tasks.iter_mut().find(|t| t.code == entry.code) {
@@ -799,8 +820,6 @@ impl TaskQueue {
         })
     }
 
-    /// Read-only lookup of a task's indexed status. Returns `None` when the index file or the
-    /// entry does not exist. No index lock is taken.
     pub fn task_status(index_path: &Path, task_code: &TaskCode) -> Result<Option<TaskStatus>> {
         let tasks = Self::load_index(index_path)?;
         Ok(tasks
@@ -809,9 +828,6 @@ impl TaskQueue {
             .map(|t| t.status))
     }
 
-    /// Lists pending task codes following the precise rules established in T4, T6, and T7:
-    /// - Excludes `COMPLETED` and `TASK_CREATED`
-    /// - Prioritizes active non-TIMED_OUT tasks over TIMED_OUT tasks
     pub fn list_pending_flow_codes(tasks: &[TaskEntry]) -> Vec<TaskCode> {
         let mut active_codes = Vec::with_capacity(tasks.len());
         let mut timed_out_codes = Vec::with_capacity(tasks.len());
@@ -836,9 +852,6 @@ impl TaskQueue {
         }
     }
 
-    /// Synchronizes task completion in an in-memory slice:
-    /// Updates status to `COMPLETED`, records last updated timestamp, commit hash if present,
-    /// and clears stale execution flags (`paused` and `pid`).
     pub fn sync_task_completion(
         tasks: &mut [TaskEntry],
         task_code: &TaskCode,
@@ -861,7 +874,6 @@ impl TaskQueue {
         false
     }
 
-    /// Safely updates the `userInput` attribute of a task in `index.json` under the index lock.
     pub fn update_user_input_status(
         index_path: &Path,
         task_code: &TaskCode,
@@ -878,7 +890,6 @@ impl TaskQueue {
         })
     }
 
-    /// Safely updates task execution state (status, paused, pid) in index.json under the lock.
     pub fn update_task_execution_state(
         index_path: &Path,
         task_code: &TaskCode,
@@ -903,8 +914,6 @@ impl TaskQueue {
         })
     }
 
-    /// Clears `paused = false` before launching a worker so a previously paused task
-    /// cannot immediately self-pause on startup before post-spawn state is persisted.
     pub fn clear_task_paused(index_path: &Path, task_code: &TaskCode) -> Result<()> {
         Self::update_index(index_path, |tasks| {
             for t in tasks.iter_mut() {
@@ -917,9 +926,6 @@ impl TaskQueue {
         })
     }
 
-    /// Records a newly launched worker PID and initial slot-assignment start timestamp
-    /// in `index.json` without regressing a task that has already progressed to a detailed
-    /// in-progress or terminal state, and without overwriting an existing `started_at`.
     pub fn record_task_launched(
         index_path: &Path,
         task_code: &TaskCode,
@@ -958,7 +964,6 @@ impl TaskQueue {
         })
     }
 
-    /// Clears `t.pid` in `index.json` only if it still matches `expected_pid`.
     pub fn clear_stale_task_pid(
         index_path: &Path,
         task_code: &TaskCode,
@@ -977,8 +982,6 @@ impl TaskQueue {
         })
     }
 
-    /// Extracts any leading numeric task code from a directory name or code string
-    /// e.g. "T42", "t42-some-slug", "T100_something" -> Some(42), Some(42), Some(100)
     pub fn parse_numeric_code_prefix(name: &str) -> Option<u32> {
         let rest = name.strip_prefix('T').or_else(|| name.strip_prefix('t'))?;
         let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
@@ -989,7 +992,6 @@ impl TaskQueue {
         }
     }
 
-    /// Reads the durable sequence number recorded in `.task_code_sequence` inside `active_dir`.
     pub fn read_task_code_sequence(active_dir: &Path) -> u32 {
         let seq_file = active_dir.join(".task_code_sequence");
         if let Ok(content) = fs::read_to_string(&seq_file) {
@@ -999,7 +1001,6 @@ impl TaskQueue {
         }
     }
 
-    /// Records a durable high-water mark sequence number in `.task_code_sequence`.
     pub fn record_high_water_code(active_dir: &Path, code_num: u32) -> Result<()> {
         let current = Self::read_task_code_sequence(active_dir);
         if code_num > current {
@@ -1009,52 +1010,33 @@ impl TaskQueue {
         Ok(())
     }
 
-    /// Scans index entries, durable sequence file, active workspace directories, and recycled .bin entries
-    /// to determine the maximum existing task code number.
+    fn max_code_in_subdirs(dir: &Path) -> u32 {
+        let Ok(read_dir) = fs::read_dir(dir) else {
+            return 0;
+        };
+        let mut max_num = 0_u32;
+        for entry in read_dir.flatten() {
+            if entry.file_type().is_ok_and(|ft| ft.is_dir()) {
+                let name = entry.file_name();
+                if let Some(num) = Self::parse_numeric_code_prefix(&name.to_string_lossy()) {
+                    max_num = max_num.max(num);
+                }
+            }
+        }
+        max_num
+    }
+
     pub fn max_task_code_number_with_dir(entries: &[TaskEntry], active_dir: &Path) -> u32 {
-        let mut max_num = entries
+        let index_max = entries
             .iter()
             .filter_map(|t| t.code.number())
             .max()
             .unwrap_or(0);
-
         let seq_num = Self::read_task_code_sequence(active_dir);
-        if seq_num > max_num {
-            max_num = seq_num;
-        }
+        let active_max = Self::max_code_in_subdirs(active_dir);
+        let bin_max = Self::max_code_in_subdirs(&active_dir.join(".bin"));
 
-        if let Ok(read_dir) = fs::read_dir(active_dir) {
-            for entry in read_dir.flatten() {
-                if let Ok(ft) = entry.file_type() {
-                    if ft.is_dir() {
-                        let name = entry.file_name().to_string_lossy().to_string();
-                        if let Some(num) = Self::parse_numeric_code_prefix(&name) {
-                            if num > max_num {
-                                max_num = num;
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        let bin_dir = active_dir.join(".bin");
-        if let Ok(read_bin) = fs::read_dir(&bin_dir) {
-            for entry in read_bin.flatten() {
-                if let Ok(ft) = entry.file_type() {
-                    if ft.is_dir() {
-                        let name = entry.file_name().to_string_lossy().to_string();
-                        if let Some(num) = Self::parse_numeric_code_prefix(&name) {
-                            if num > max_num {
-                                max_num = num;
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        max_num
+        index_max.max(seq_num).max(active_max).max(bin_max)
     }
 
     fn max_code_from_worktree_task_json_files(project_home: &Path) -> u32 {
@@ -1100,8 +1082,21 @@ impl TaskQueue {
         max_num
     }
 
-    /// Reserves the next project-wide task code under the main index lock without appending to
-    /// `index.json`. Scans sibling worktree `task.json` files and updates `.task_code_sequence`.
+    fn allocate_task_code_after(max_num: u32, error_path: PathBuf) -> Result<(u32, TaskCode)> {
+        let next_num = max_num.checked_add(1).ok_or_else(|| {
+            OrchestratorError::TaskCodeAllocationExhausted {
+                max_code: format!("T{}", max_num),
+            }
+        })?;
+        let code = TaskCode::new(format!("T{}", next_num)).map_err(|e| {
+            OrchestratorError::TaskInputInvalid {
+                path: error_path,
+                reason: format!("Failed to create task code T{}: {}", next_num, e),
+            }
+        })?;
+        Ok((next_num, code))
+    }
+
     pub fn reserve_next_task_code(main_index_path: &Path, project_home: &Path) -> Result<TaskCode> {
         Self::update_index(main_index_path, |entries| {
             let main_dir =
@@ -1111,60 +1106,31 @@ impl TaskQueue {
                         path: main_index_path.to_path_buf(),
                         reason: "main index path has no parent directory".to_string(),
                     })?;
-            let mut max_num = Self::max_task_code_number_with_dir(entries, main_dir);
-            let wt_max = Self::max_code_from_worktree_task_json_files(project_home);
-            if wt_max > max_num {
-                max_num = wt_max;
-            }
-            let next_num = max_num.checked_add(1).ok_or_else(|| {
-                OrchestratorError::TaskCodeAllocationExhausted {
-                    max_code: format!("T{}", max_num),
-                }
-            })?;
+            let max_num = Self::max_task_code_number_with_dir(entries, main_dir)
+                .max(Self::max_code_from_worktree_task_json_files(project_home));
+            let (next_num, code) =
+                Self::allocate_task_code_after(max_num, main_index_path.to_path_buf())?;
             Self::record_high_water_code(main_dir, next_num)?;
-            TaskCode::new(format!("T{}", next_num)).map_err(|e| {
-                OrchestratorError::TaskInputInvalid {
-                    path: main_index_path.to_path_buf(),
-                    reason: format!("Failed to create task code T{}: {}", next_num, e),
-                }
-            })
+            Ok(code)
         })
     }
 
-    /// Computes the next available task code by scanning index entries, active directories,
-    /// recycled .bin items, and durable sequence state.
     pub fn next_task_code_with_dir(entries: &[TaskEntry], active_dir: &Path) -> Result<TaskCode> {
         let max_num = Self::max_task_code_number_with_dir(entries, active_dir);
-        let next_num = max_num.checked_add(1).ok_or_else(|| {
-            OrchestratorError::TaskCodeAllocationExhausted {
-                max_code: format!("T{}", max_num),
-            }
-        })?;
-        TaskCode::new(format!("T{}", next_num)).map_err(|e| OrchestratorError::TaskInputInvalid {
-            path: PathBuf::new(),
-            reason: format!("Failed to create task code T{}: {}", next_num, e),
-        })
+        let (_, code) = Self::allocate_task_code_after(max_num, PathBuf::new())?;
+        Ok(code)
     }
 
-    /// Computes the next available task code by scanning existing entries.
     pub fn next_task_code_from_entries(entries: &[TaskEntry]) -> Result<TaskCode> {
         let max_num = entries
             .iter()
             .filter_map(|t| t.code.number())
             .max()
             .unwrap_or(0);
-        let next_num = max_num.checked_add(1).ok_or_else(|| {
-            OrchestratorError::TaskCodeAllocationExhausted {
-                max_code: format!("T{}", max_num),
-            }
-        })?;
-        TaskCode::new(format!("T{}", next_num)).map_err(|e| OrchestratorError::TaskInputInvalid {
-            path: PathBuf::new(),
-            reason: format!("Failed to create task code T{}: {}", next_num, e),
-        })
+        let (_, code) = Self::allocate_task_code_after(max_num, PathBuf::new())?;
+        Ok(code)
     }
 
-    /// Reads index.json and computes the next task code (returns T1 if absent or empty).
     pub fn next_task_code(index_path: &Path) -> Result<TaskCode> {
         if !index_path.is_file() {
             if let Some(active_dir) = index_path.parent() {
@@ -1180,7 +1146,6 @@ impl TaskQueue {
         }
     }
 
-    /// Atomically creates a new task under index lock with workspace scaffolding.
     pub fn create_task(
         index_path: &Path,
         active_dir: &Path,
@@ -1189,10 +1154,6 @@ impl TaskQueue {
         Self::create_task_with_repos(index_path, active_dir, params, Vec::new())
     }
 
-    /// Atomically creates a new task under index lock with optional multi-repository folder scope.
-    ///
-    /// Prefer [`crate::task_writer::TaskWriter::create_indexed`] for new call sites; this method
-    /// delegates there so creation invariants stay centralised.
     pub fn create_task_with_repos(
         index_path: &Path,
         active_dir: &Path,
@@ -1202,8 +1163,44 @@ impl TaskQueue {
         crate::task_writer::TaskWriter::create_indexed(index_path, active_dir, params, target_repos)
     }
 
-    /// Checks whether a single dependency code is satisfied (status is COMPLETED or REVIEW_DONE,
-    /// or status.log shows review/commit as complete).
+    fn dependency_satisfied_in_status_log(
+        active_dir: &Path,
+        normalized_code: &str,
+    ) -> Option<bool> {
+        let task_dir = crate::flow::FlowEngine::find_task_dir(active_dir, normalized_code)?;
+        let status_log_path = task_dir.join("status.log");
+        if !status_log_path.is_file() {
+            return None;
+        }
+        let log = crate::status_log::StatusLog::load_from_file(&status_log_path).ok()?;
+        if log.get_stage_status(crate::model::StageKind::Commit) == "complete" {
+            return Some(true);
+        }
+        if log.get_stage_status(crate::model::StageKind::Review) == "complete" {
+            let verdict = log.get_stage_verdict(crate::model::StageKind::Review);
+            return Some(verdict.is_some_and(crate::flow::FlowEngine::is_pass_verdict));
+        }
+        Some(false)
+    }
+
+    fn dependency_satisfied_in_index(
+        trimmed_code: &str,
+        normalized_code: &str,
+        all_tasks: &[TaskEntry],
+    ) -> bool {
+        all_tasks
+            .iter()
+            .find(|t| {
+                t.code.as_str() == trimmed_code
+                    || t.code.as_str() == normalized_code
+                    || crate::flow::FlowEngine::normalize_code(t.code.as_str()) == normalized_code
+            })
+            .is_some_and(|dep_task| {
+                dep_task.status.lifecycle() == TaskStatus::Completed
+                    || dep_task.status.lifecycle() == TaskStatus::ReviewDone
+            })
+    }
+
     pub fn is_task_dependency_satisfied(
         dep_code: &str,
         all_tasks: &[TaskEntry],
@@ -1215,47 +1212,15 @@ impl TaskQueue {
         }
         let normalized = crate::flow::FlowEngine::normalize_code(trimmed);
 
-        // 1. Authoritative filesystem check if active_dir is present and task directory exists
         if let Some(dir) = active_dir {
-            if let Some(task_dir) = crate::flow::FlowEngine::find_task_dir(dir, &normalized) {
-                let status_log_path = task_dir.join("status.log");
-                if status_log_path.is_file() {
-                    if let Ok(log) = crate::status_log::StatusLog::load_from_file(&status_log_path)
-                    {
-                        let commit_st = log.get_stage_status(crate::model::StageKind::Commit);
-                        if commit_st == "complete" {
-                            return true;
-                        }
-
-                        let review_st = log.get_stage_status(crate::model::StageKind::Review);
-                        let review_vd = log.get_stage_verdict(crate::model::StageKind::Review);
-                        if review_st == "complete" {
-                            return review_vd.is_some_and(crate::flow::FlowEngine::is_pass_verdict);
-                        }
-
-                        return false;
-                    }
-                }
+            if let Some(satisfied) = Self::dependency_satisfied_in_status_log(dir, &normalized) {
+                return satisfied;
             }
         }
 
-        // 2. Index-based check when no filesystem evidence is present (e.g. archived or detached index)
-        if let Some(dep_task) = all_tasks.iter().find(|t| {
-            t.code.as_str() == trimmed
-                || t.code.as_str() == normalized
-                || crate::flow::FlowEngine::normalize_code(t.code.as_str()) == normalized
-        }) {
-            if dep_task.status.lifecycle() == TaskStatus::Completed
-                || dep_task.status.lifecycle() == TaskStatus::ReviewDone
-            {
-                return true;
-            }
-        }
-
-        false
+        Self::dependency_satisfied_in_index(trimmed, &normalized, all_tasks)
     }
 
-    /// Returns list of unsatisfied dependency codes for a task.
     pub fn get_unresolved_dependencies(
         task: &TaskEntry,
         all_tasks: &[TaskEntry],
@@ -1270,7 +1235,6 @@ impl TaskQueue {
             .collect()
     }
 
-    /// Validates that adding `new_code` with prerequisites `blocked_by` does not form a dependency cycle.
     pub fn validate_no_dependency_cycles(
         new_code: &str,
         blocked_by: &[String],
@@ -1427,7 +1391,6 @@ mod tests {
 
         let tasks: Vec<TaskEntry> = serde_json::from_str(json).unwrap();
         let pending = TaskQueue::list_pending_flow_codes(&tasks);
-        // T3 is active pending, so T4 (TIMED_OUT) is deferred
         assert_eq!(pending.len(), 1);
         assert_eq!(pending[0].as_str(), "T3");
     }
@@ -1446,8 +1409,6 @@ mod tests {
         let mut evaluations = 0u32;
         let t2 = TaskCode::new("T2").unwrap();
 
-        // Simulate Writer B reading [T1: Pending, T2: Pending], then Writer A
-        // modifying index.json on disk (completing T1) before Writer B publishes T2.
         let updated = TaskQueue::update_index_with_hook(
             &index_path,
             DEFAULT_LOCK_TIMEOUT,
@@ -1567,7 +1528,6 @@ mod tests {
         TaskQueue::save_index(&index_path, &initial).unwrap();
         let before_bytes = fs::read(&index_path).unwrap();
 
-        // Simulate a failure right before publication completes
         let res: Result<()> = TaskQueue::update_index_with_hook(
             &index_path,
             DEFAULT_LOCK_TIMEOUT,
@@ -1597,7 +1557,6 @@ mod tests {
         let index_path = tmp.path().join("index.json");
         TaskQueue::save_index(&index_path, &[sample_entry("T1", TaskStatus::Pending)]).unwrap();
 
-        // Hold lock explicitly
         let _held = IndexLockGuard::acquire(&index_path, Duration::from_millis(50)).unwrap();
 
         let err = TaskQueue::update_index_with_hook(
@@ -1643,17 +1602,14 @@ mod tests {
         let task_code = TaskCode::new("T1").unwrap();
         TaskQueue::save_index(&index_path, &[sample_entry("T1", TaskStatus::Pending)]).unwrap();
 
-        // 1. Set to REQUIRED
         TaskQueue::update_user_input_status(&index_path, &task_code, Some("REQUIRED")).unwrap();
         let tasks = TaskQueue::load_index(&index_path).unwrap();
         assert_eq!(tasks[0].user_input.as_deref(), Some("REQUIRED"));
 
-        // 2. Set to TIMED_OUT
         TaskQueue::update_user_input_status(&index_path, &task_code, Some("TIMED_OUT")).unwrap();
         let tasks = TaskQueue::load_index(&index_path).unwrap();
         assert_eq!(tasks[0].user_input.as_deref(), Some("TIMED_OUT"));
 
-        // 3. Clear user input
         TaskQueue::update_user_input_status(&index_path, &task_code, None).unwrap();
         let tasks = TaskQueue::load_index(&index_path).unwrap();
         assert_eq!(tasks[0].user_input, None);
@@ -1661,7 +1617,6 @@ mod tests {
 
     #[test]
     fn test_next_task_code_calculation() {
-        // 1. Empty entries
         assert_eq!(
             TaskQueue::next_task_code_from_entries(&[])
                 .unwrap()
@@ -1669,7 +1624,6 @@ mod tests {
             "T1"
         );
 
-        // 2. Entries with gaps
         let entries = vec![
             sample_entry("T1", TaskStatus::Completed),
             sample_entry("T5", TaskStatus::Pending),
@@ -1682,7 +1636,6 @@ mod tests {
             "T6"
         );
 
-        // 3. From index file
         let tmp = tempfile::tempdir().unwrap();
         let index_path = tmp.path().join("index.json");
         assert_eq!(
@@ -1708,7 +1661,7 @@ mod tests {
             active_dir,
             NewTaskParams {
                 slug: "my-test-feature",
-                title: None, // Test title synthesis
+                title: None,
                 description: Some("Implement caching in core subsystem"),
                 priority: Some("HIGH"),
                 now_iso: "2026-11-08T10:00:00Z",
@@ -1725,18 +1678,15 @@ mod tests {
         assert_eq!(entry.title, "My Test Feature");
         assert_eq!(entry.status.lifecycle(), TaskStatus::Pending);
 
-        // Workspace directory scaffolded
         let task_dir = active_dir.join("T1-my-test-feature");
         assert!(task_dir.is_dir());
 
-        // requirement-spec.md scaffolded
         let spec_path = task_dir.join("requirement-spec.md");
         assert!(spec_path.is_file());
         let spec_content = fs::read_to_string(spec_path).unwrap();
         assert!(spec_content.contains("# T1: My Test Feature"));
         assert!(spec_content.contains("Implement caching in core subsystem"));
 
-        // status.log scaffolded
         let status_path = task_dir.join("status.log");
         assert!(status_path.is_file());
         let status_content = fs::read_to_string(status_path).unwrap();
@@ -1744,12 +1694,10 @@ mod tests {
         assert!(status_content.contains("status: complete"));
         assert!(status_content.contains("requirement:\n  status: pending"));
 
-        // index.json updated
         let loaded = TaskQueue::load_index(&index_path).unwrap();
         assert_eq!(loaded.len(), 1);
         assert_eq!(loaded[0].code.as_str(), "T1");
 
-        // Second task gets T2
         let entry2 = TaskQueue::create_task(
             &index_path,
             active_dir,
@@ -1801,14 +1749,12 @@ mod tests {
         assert_eq!(entry.code.as_str(), "T1");
         assert_eq!(entry.status, TaskStatus::TaskCreated);
 
-        // Verify status.log has status: created
         let status_path = active_dir
             .join("T1-intake-questionnaire-review")
             .join("status.log");
         let status_content = fs::read_to_string(status_path).unwrap();
         assert!(status_content.contains("status: created"));
 
-        // Verify index.json loaded status is TaskCreated
         let loaded = TaskQueue::load_index(&index_path).unwrap();
         assert_eq!(loaded[0].status, TaskStatus::TaskCreated);
     }
@@ -1898,18 +1844,13 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let active_dir = tmp.path();
 
-        // Create T1 with COMPLETED status
         let t1 = sample_entry("T1", TaskStatus::Completed);
-        // Create T2 with REVIEW_DONE status
         let t2 = sample_entry("T2", TaskStatus::ReviewDone);
-        // Create T3 with PENDING status (not satisfied)
         let t3 = sample_entry("T3", TaskStatus::Pending);
 
-        // Create T4 with blocked_by T1, T2 (both satisfied)
         let mut t4 = sample_entry("T4", TaskStatus::Pending);
         t4.blocked_by = vec!["T1".to_string(), "T2".to_string()];
 
-        // Create T5 with blocked_by T3 (unsatisfied)
         let mut t5 = sample_entry("T5", TaskStatus::Pending);
         t5.blocked_by = vec!["T3".to_string()];
 
@@ -1937,7 +1878,6 @@ mod tests {
         let unres5 = TaskQueue::get_unresolved_dependencies(&t5, &all_tasks, Some(active_dir));
         assert_eq!(unres5, vec!["T3".to_string()]);
 
-        // Test status.log resolution when task entry is PENDING but status.log has review complete
         let t3_dir = active_dir.join("T3-slug-t3");
         fs::create_dir_all(&t3_dir).unwrap();
         fs::write(
@@ -1965,15 +1905,12 @@ mod tests {
         fs::create_dir_all(&t1_dir).unwrap();
         let status_path = t1_dir.join("status.log");
 
-        // Dependent task T2 blocked by T1
         let mut t2 = sample_entry("T2", TaskStatus::Pending);
         t2.blocked_by = vec!["T1".to_string()];
 
-        // Stale index says T1 is ReviewDone or Completed, but disk has status.log
         let mut t1_stale = sample_entry("T1", TaskStatus::ReviewDone);
         let all_tasks = vec![t1_stale.clone(), t2.clone()];
 
-        // 1. Explicit fail verdict -> rejected
         fs::write(
             &status_path,
             "review:\n  status: complete\n  verdict: fail\ncommit:\n  status: pending\n",
@@ -1989,7 +1926,6 @@ mod tests {
             vec!["T1".to_string()]
         );
 
-        // 2. Explicit missing verdict -> rejected
         fs::write(
             &status_path,
             "review:\n  status: complete\n  verdict: missing\ncommit:\n  status: pending\n",
@@ -2005,7 +1941,6 @@ mod tests {
             vec!["T1".to_string()]
         );
 
-        // 3. Absent verdict (review complete without verdict key) -> rejected
         fs::write(
             &status_path,
             "review:\n  status: complete\ncommit:\n  status: pending\n",
@@ -2021,7 +1956,6 @@ mod tests {
             vec!["T1".to_string()]
         );
 
-        // 4. Unknown verdict value -> rejected
         fs::write(
             &status_path,
             "review:\n  status: complete\n  verdict: not_a_real_verdict\ncommit:\n  status: pending\n",
@@ -2033,7 +1967,6 @@ mod tests {
             Some(active_dir)
         ));
 
-        // 5. Passing verdict on pending review -> rejected
         fs::write(
             &status_path,
             "review:\n  status: pending\n  verdict: pass\ncommit:\n  status: pending\n",
@@ -2045,7 +1978,6 @@ mod tests {
             Some(active_dir)
         ));
 
-        // 6. Supported pass aliases -> accepted
         for pass_alias in [
             "pass",
             "passed",
@@ -2074,7 +2006,6 @@ mod tests {
             );
         }
 
-        // 7. Legitimate completed commit -> accepted regardless of review stage status
         fs::write(
             &status_path,
             "review:\n  status: complete\n  verdict: fail\ncommit:\n  status: complete\n  hash: 1234567\n",
@@ -2089,7 +2020,6 @@ mod tests {
             TaskQueue::get_unresolved_dependencies(&t2, &all_tasks, Some(active_dir)).is_empty()
         );
 
-        // 8. Contradictory index vs disk: index says COMPLETED, but disk has review fail and commit pending
         t1_stale.status = TaskStatus::Completed;
         let all_tasks_completed = vec![t1_stale, t2.clone()];
         fs::write(
@@ -2106,7 +2036,6 @@ mod tests {
             vec!["T1".to_string()]
         );
 
-        // 9. Detached / pure index when no disk status.log exists
         fs::remove_file(&status_path).unwrap();
         assert!(
             TaskQueue::is_task_dependency_satisfied("T1", &all_tasks_completed, Some(active_dir)),
@@ -2116,7 +2045,6 @@ mod tests {
 
     #[test]
     fn test_t111_handle_task_code_allocation_exhaustion() {
-        // 1. Predecessor boundary: T4294967294 allocates T4294967295
         let pred = vec![sample_entry("T4294967294", TaskStatus::Completed)];
         assert_eq!(
             TaskQueue::next_task_code_from_entries(&pred)
@@ -2125,7 +2053,6 @@ mod tests {
             "T4294967295"
         );
 
-        // 2. Maximum boundary: T4294967295 exhausts range and returns typed error
         let max_entry = vec![sample_entry("T4294967295", TaskStatus::Completed)];
         match TaskQueue::next_task_code_from_entries(&max_entry) {
             Err(OrchestratorError::TaskCodeAllocationExhausted { max_code }) => {
@@ -2134,7 +2061,6 @@ mod tests {
             other => panic!("Expected TaskCodeAllocationExhausted, got {:?}", other),
         }
 
-        // 3. Mixed with non-numeric code
         let non_num = vec![
             sample_entry("PROJ-999", TaskStatus::Completed),
             sample_entry("T4294967295", TaskStatus::Pending),
@@ -2144,7 +2070,6 @@ mod tests {
             Err(OrchestratorError::TaskCodeAllocationExhausted { .. })
         ));
 
-        // 4. create_task with exhausted index leaves index unchanged and creates no directory
         let tmp = tempfile::tempdir().unwrap();
         let active_dir = tmp.path();
         let index_path = active_dir.join("index.json");
@@ -2173,16 +2098,14 @@ mod tests {
             OrchestratorError::TaskCodeAllocationExhausted { .. }
         ));
 
-        // Index remains byte-for-byte identical
         let current_bytes = fs::read(&index_path).unwrap();
         assert_eq!(original_bytes, current_bytes);
 
-        // No workspace directories created
         let entries: Vec<_> = fs::read_dir(active_dir)
             .unwrap()
             .filter_map(|e| e.ok())
             .collect();
-        assert_eq!(entries.len(), 1); // only index.json
+        assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].file_name(), "index.json");
     }
 
@@ -2206,7 +2129,6 @@ mod tests {
             }
         }
 
-        // 1. Create T1 with forward reference to T2 -> allowed
         let t1 = TaskQueue::create_task(
             &index_path,
             active_dir,
@@ -2217,7 +2139,6 @@ mod tests {
 
         let index_snapshot = fs::read(&index_path).unwrap();
 
-        // 2. Create T2 with prerequisite T1 -> closes mutual cycle T2 -> T1 -> T2!
         let err = TaskQueue::create_task(
             &index_path,
             active_dir,
@@ -2235,12 +2156,9 @@ mod tests {
             other => panic!("Expected TaskInputInvalid, got {:?}", other),
         }
 
-        // Index remains unchanged
         assert_eq!(fs::read(&index_path).unwrap(), index_snapshot);
-        // T2 directory must not exist
         assert!(!active_dir.join("T2-second").exists());
 
-        // 3. Normalized variant (lowercase "t1") also rejected
         let err_norm = TaskQueue::create_task(
             &index_path,
             active_dir,
@@ -2252,7 +2170,6 @@ mod tests {
             OrchestratorError::TaskInputInvalid { .. }
         ));
 
-        // 4. Create T2 depending on independent T3 (acyclic forward reference) -> succeeds
         let t2 = TaskQueue::create_task(
             &index_path,
             active_dir,
@@ -2261,8 +2178,6 @@ mod tests {
         .unwrap();
         assert_eq!(t2.code.as_str(), "T2");
 
-        // Now we have: T1 -> T2 -> T3
-        // 5. Creating T3 depending on T1 closes 3-task cycle T3 -> T1 -> T2 -> T3!
         let err3 = TaskQueue::create_task(
             &index_path,
             active_dir,
@@ -2280,8 +2195,6 @@ mod tests {
             other => panic!("Expected TaskInputInvalid, got {:?}", other),
         }
 
-        // 6. Satisfied prerequisite does not form a blocking cycle
-        // If T1 status.log has review complete with pass, T1 is satisfied
         let t1_dir = active_dir.join("T1-first");
         fs::write(
             t1_dir.join("status.log"),
@@ -2289,7 +2202,6 @@ mod tests {
         )
         .unwrap();
 
-        // Now creating T3 with prerequisite T1 is accepted because T1 is satisfied!
         let t3 = TaskQueue::create_task(
             &index_path,
             active_dir,
@@ -2306,39 +2218,32 @@ mod tests {
         let index_path = active_dir.join("index.json");
         fs::write(&index_path, "[]").unwrap();
 
-        // 1. Initially allocates T1
         assert_eq!(
             TaskQueue::next_task_code(&index_path).unwrap().as_str(),
             "T1"
         );
 
-        // 2. Put a recycled workspace into .bin
         let bin_dir = active_dir.join(".bin");
         fs::create_dir_all(bin_dir.join("T5-old-task")).unwrap();
 
-        // Scans .bin -> next is T6
         assert_eq!(
             TaskQueue::next_task_code(&index_path).unwrap().as_str(),
             "T6"
         );
 
-        // 3. Put an active workspace directory in active_dir
         fs::create_dir_all(active_dir.join("T10-active-task")).unwrap();
 
-        // Scans active_dir -> next is T11
         assert_eq!(
             TaskQueue::next_task_code(&index_path).unwrap().as_str(),
             "T11"
         );
 
-        // 4. Record high-water mark sequence
         TaskQueue::record_high_water_code(active_dir, 42).unwrap();
         assert_eq!(
             TaskQueue::next_task_code(&index_path).unwrap().as_str(),
             "T43"
         );
 
-        // 5. Create task advances sequence
         let t = TaskQueue::create_task(
             &index_path,
             active_dir,
@@ -2357,7 +2262,6 @@ mod tests {
         .unwrap();
         assert_eq!(t.code.as_str(), "T43");
 
-        // Next code is now T44
         assert_eq!(
             TaskQueue::next_task_code(&index_path).unwrap().as_str(),
             "T44"
@@ -2427,7 +2331,6 @@ mod tests {
         let lock_path = IndexLockGuard::lock_path_for(&index_path);
         let mut noop = |_: &Path| {};
 
-        // 1. Live same-host owner
         let live_rec = IndexLockRecord {
             pid: 12345,
             hostname: "local-host".to_string(),
@@ -2446,7 +2349,6 @@ mod tests {
         assert!(err.to_string().contains("live pid 12345"), "got: {err}");
         assert!(lock_path.exists());
 
-        // 2. Foreign-host owner (even if probe says Dead)
         let foreign_rec = IndexLockRecord {
             pid: 99999,
             hostname: "other-host".to_string(),
@@ -2465,7 +2367,6 @@ mod tests {
         assert!(err.to_string().contains("other-host"), "got: {err}");
         assert!(lock_path.exists());
 
-        // 3. Unknown local host
         fs::write(&lock_path, serde_json::to_string(&live_rec).unwrap()).unwrap();
         let err = IndexLockGuard::acquire_with_env(
             &index_path,
@@ -2479,7 +2380,6 @@ mod tests {
         assert!(err.to_string().contains("unknown"), "got: {err}");
         assert!(lock_path.exists());
 
-        // 4. Uncertain liveness
         let err = IndexLockGuard::acquire_with_env(
             &index_path,
             Duration::from_millis(20),
@@ -2492,7 +2392,6 @@ mod tests {
         assert!(err.to_string().contains("uncertain liveness"), "got: {err}");
         assert!(lock_path.exists());
 
-        // 5. Legacy PID-only record
         fs::write(&lock_path, "pid=99999\n").unwrap();
         let err = IndexLockGuard::acquire_with_env(
             &index_path,
@@ -2508,7 +2407,6 @@ mod tests {
         assert!(msg.contains("99999"), "got: {msg}");
         assert!(lock_path.exists());
 
-        // 6. Malformed / empty / truncated / pid=0 records
         for body in [
             "",
             "not json",
@@ -2541,7 +2439,6 @@ mod tests {
 
         let guard = IndexLockGuard::acquire(&index_path, Duration::from_millis(100)).unwrap();
 
-        // Simulate external removal and replacement by a successor writer
         fs::remove_file(&lock_path).unwrap();
         let successor = IndexLockRecord {
             pid: 55555,
@@ -2573,8 +2470,6 @@ mod tests {
         };
         fs::write(&lock_path, serde_json::to_string(&dead_record).unwrap()).unwrap();
 
-        // Simulate an older writer (without advisory fence) acquiring the vacant lockfile
-        // immediately after the recoverer removes the abandoned lock.
         let mut legacy_racer = |path: &Path| {
             let _ = fs::write(path, "pid=88888\n");
         };
@@ -2657,7 +2552,6 @@ mod tests {
         let active_dir = dir.path();
         let index_path = active_dir.join("index.json");
 
-        // T1 has an invalid status in index.json but status.log shows review: complete (pass)
         let t1_dir = active_dir.join("T1-from-log");
         std::fs::create_dir_all(&t1_dir).unwrap();
         std::fs::write(
@@ -2666,8 +2560,6 @@ mod tests {
         )
         .unwrap();
 
-        // T2 has an invalid status in index.json and NO status.log -> resets to TASK_CREATED + paused
-        // T3 has a valid status -> preserved untouched
         let raw_json = serde_json::json!([
             {
                 "code": "T1",

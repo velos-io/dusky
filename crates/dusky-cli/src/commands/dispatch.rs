@@ -1,5 +1,3 @@
-//! Flow subcommand, `--flow`, watch loops, and task/prompt dispatch (T350).
-
 use super::cli::{Cli, Commands};
 use super::util::{exit_for, is_busy, normalize_path, to_absolute_path};
 use crate::runtime::OrchestratorRuntime;
@@ -307,12 +305,7 @@ pub(crate) fn dispatch_orchestration(
             active_dir.display()
         ));
         loop {
-            if runtime
-                .run_single_cycle(mode, cli.skip_inbox, cli.default_task, active_dir)
-                .is_err()
-            {
-                // Diagnostics already written; watch mode continues.
-            }
+            let _ = runtime.run_single_cycle(mode, cli.skip_inbox, cli.default_task, active_dir);
             sink.write_line(&format!("idle — sleep {watch_sleep}s"));
             thread::sleep(Duration::from_secs(watch_sleep));
         }

@@ -353,55 +353,50 @@ pub(crate) fn to_absolute_path_in(path: &Path, caller_dir: Option<&Path>) -> Pat
     }
 }
 
-/// Parses an environment variable value from a `.agent.env` line.
-///
-/// Only strips outer quotes when they enclose the entire value (optionally followed
-/// by whitespace and a `#` comment), preventing multi-quoted argument strings such as
-/// `CLAUDE_ARGS="foo" --bar "baz"` from being mangled.
-fn parse_env_file_value(raw: &str) -> String {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return String::new();
+fn try_parse_single_quoted_value(trimmed: &str) -> Option<String> {
+    let rest = trimmed.strip_prefix('\'')?;
+    let end_idx = rest.find('\'')?;
+    let after = rest[end_idx + 1..].trim_start();
+    if after.is_empty() || after.starts_with('#') {
+        Some(rest[..end_idx].to_string())
+    } else {
+        None
     }
+}
 
-    if let Some(rest) = trimmed.strip_prefix('\'') {
-        if let Some(end_idx) = rest.find('\'') {
-            let after = rest[end_idx + 1..].trim_start();
-            if after.is_empty() || after.starts_with('#') {
-                return rest[..end_idx].to_string();
-            }
-        }
-    } else if let Some(rest) = trimmed.strip_prefix('"') {
-        let mut unescaped = String::new();
-        let mut chars = rest.char_indices().peekable();
-        while let Some((idx, ch)) = chars.next() {
-            match ch {
-                '\\' => {
-                    if let Some((_, next)) = chars.next() {
-                        match next {
-                            '"' | '\\' | '$' | '`' => unescaped.push(next),
-                            other => {
-                                unescaped.push('\\');
-                                unescaped.push(other);
-                            }
+fn try_parse_double_quoted_value(trimmed: &str) -> Option<String> {
+    let rest = trimmed.strip_prefix('"')?;
+    let mut unescaped = String::new();
+    let mut chars = rest.char_indices().peekable();
+    while let Some((idx, ch)) = chars.next() {
+        match ch {
+            '\\' => {
+                if let Some((_, next)) = chars.next() {
+                    match next {
+                        '"' | '\\' | '$' | '`' => unescaped.push(next),
+                        other => {
+                            unescaped.push('\\');
+                            unescaped.push(other);
                         }
-                    } else {
-                        unescaped.push('\\');
                     }
+                } else {
+                    unescaped.push('\\');
                 }
-                '"' => {
-                    let after = rest[idx + 1..].trim_start();
-                    if after.is_empty() || after.starts_with('#') {
-                        return unescaped;
-                    }
-                    break;
-                }
-                other => unescaped.push(other),
             }
+            '"' => {
+                let after = rest[idx + 1..].trim_start();
+                if after.is_empty() || after.starts_with('#') {
+                    return Some(unescaped);
+                }
+                return None;
+            }
+            other => unescaped.push(other),
         }
     }
+    None
+}
 
-    // Unquoted or multi-quoted value: strip only an unquoted `#` comment preceded by whitespace.
+fn strip_unquoted_inline_comment(trimmed: &str) -> String {
     let mut in_single = false;
     let mut in_double = false;
     let mut prev_ws = true;
@@ -449,6 +444,20 @@ fn parse_env_file_value(raw: &str) -> String {
     }
 
     trimmed.to_string()
+}
+
+fn parse_env_file_value(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    if let Some(val) = try_parse_single_quoted_value(trimmed) {
+        return val;
+    }
+    if let Some(val) = try_parse_double_quoted_value(trimmed) {
+        return val;
+    }
+    strip_unquoted_inline_comment(trimmed)
 }
 
 pub(crate) fn normalize_path(path: &Path) -> PathBuf {
@@ -578,7 +587,6 @@ WATCH_INTERVAL=0
         fs::write(tmp_zero.path(), zero_sample).unwrap();
         let cfg_zero =
             AgentConfig::load_from_env_file(tmp_zero.path(), PathBuf::from("/repo")).unwrap();
-        // 0 does not override default 300
         assert_eq!(cfg_zero.watch_idle_sleep_sec, 300);
     }
 
@@ -676,8 +684,8 @@ WATCH_INTERVAL=0
         let mut cfg = AgentConfig::default_for_root(repo_dir);
         cfg.qwen_bin = "./bin/qwen-stub".to_string();
         cfg.claude_bin = "./bin/claude-stub".to_string();
-        cfg.gemini_bin = "agy".to_string(); // bare name
-        cfg.codex_bin = "/opt/bin/codex".to_string(); // absolute
+        cfg.gemini_bin = "agy".to_string();
+        cfg.codex_bin = "/opt/bin/codex".to_string();
 
         cfg.resolve_provider_binaries_in(Some(&caller_dir));
 

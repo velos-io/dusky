@@ -1,5 +1,3 @@
-//! SQLite persistence for Dusky (facade: [`SqliteStore`]).
-
 pub mod finops;
 mod queue_db;
 pub mod repositories;

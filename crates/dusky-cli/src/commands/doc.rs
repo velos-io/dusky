@@ -1,5 +1,3 @@
-//! `doc` and `version` subcommands (T346).
-
 use crate::commands::VERSION_WITH_BUILD_DATE;
 use crate::runner::{CommandSpec, ProcessRunner};
 use dusky_core::error::{OrchestratorError, Result};

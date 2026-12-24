@@ -20,8 +20,6 @@ pub trait StageRunner {
         work_dir: &Path,
     ) -> Result<()>;
 
-    /// Execute a stage while collecting a phase-local transcript. Runners that
-    /// cannot supply output keep the default, leaving the transcript unavailable.
     fn execute_stage_with_transcript(
         &self,
         stage: StageKind,
@@ -48,7 +46,6 @@ impl StageRunner for NoopStageRunner {
     }
 }
 
-/// Parameters for running a task flow with optional execution context.
 #[derive(Debug, Clone)]
 pub struct FlowRunParams<'a> {
     pub repo_root: &'a Path,
@@ -63,7 +60,6 @@ pub struct FlowRunParams<'a> {
 
 pub use crate::triage::{parse_triage_verdict, TaskKind, TriageVerdict};
 
-/// Decision explaining whether a task should trigger the decomposition planning flow.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DecompositionDecision {
     pub should_decompose: bool,
@@ -72,14 +68,12 @@ pub struct DecompositionDecision {
 
 pub use crate::task_writer::MaterializedDecomposition;
 
-/// Decision explaining whether the conditional `research` stage should execute.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResearchDecision {
     pub should_run: bool,
     pub reasons: Vec<String>,
 }
 
-/// Tunables for interactive clarification polling (production reads env; tests inject explicitly).
 #[derive(Debug, Clone, Copy)]
 pub struct UserInputPollConfig {
     pub max_cycles: u32,
@@ -129,14 +123,28 @@ impl FlowEngine {
         StageKind::Commit,
     ];
 
-    /// Deterministically decides whether a task should enter the decomposition planning flow.
-    ///
-    /// - Child tasks (`has_parent_code == true`) never decompose recursively.
-    /// - `TaskScope::Single` always bypasses decomposition.
-    /// - `TaskScope::Epic` always triggers decomposition.
-    /// - `TaskScope::Auto` triggers when `auto_decompose == true` and the specification exhibits
-    ///   high-effort / multi-workstream signals (explicit `Effort: L`/`XL`, `Scope: epic`, or
-    ///   multi-phase/multi-module scope).
+    fn strip_markdown_punctuation(text: &str) -> String {
+        text.chars()
+            .map(|c| match c {
+                '*' | '_' | '`' | '|' | ':' => ' ',
+                _ => c,
+            })
+            .collect()
+    }
+
+    fn count_phase_or_workstream_headings(lower_spec: &str) -> usize {
+        lower_spec
+            .lines()
+            .filter(|line| {
+                let trimmed = line.trim();
+                trimmed.starts_with("## phase ")
+                    || trimmed.starts_with("### phase ")
+                    || trimmed.starts_with("## workstream ")
+                    || trimmed.starts_with("### workstream ")
+            })
+            .count()
+    }
+
     pub fn evaluate_decomposition_trigger(
         spec_content: &str,
         task_scope: crate::model::TaskScope,
@@ -166,14 +174,7 @@ impl FlowEngine {
                     };
                 }
                 let lower = spec_content.to_ascii_lowercase();
-                // Strip Markdown emphasis/code/table punctuation so `**Effort:** XL` or `| Effort | L |` matches cleanly.
-                let normalized: String = lower
-                    .chars()
-                    .map(|c| match c {
-                        '*' | '_' | '`' | '|' | ':' => ' ',
-                        _ => c,
-                    })
-                    .collect();
+                let normalized = Self::strip_markdown_punctuation(&lower);
                 let words: Vec<&str> = normalized.split_whitespace().collect();
                 let mut reasons = Vec::new();
                 let declares_large_effort = words.windows(2).any(|w| {
@@ -197,16 +198,7 @@ impl FlowEngine {
                         break;
                     }
                 }
-                let phase_headings = lower
-                    .lines()
-                    .filter(|line| {
-                        let t = line.trim();
-                        t.starts_with("## phase ")
-                            || t.starts_with("### phase ")
-                            || t.starts_with("## workstream ")
-                            || t.starts_with("### workstream ")
-                    })
-                    .count();
+                let phase_headings = Self::count_phase_or_workstream_headings(&lower);
                 if phase_headings >= 3 && spec_content.len() >= 800 {
                     reasons.push(format!(
                         "specification defines {phase_headings} distinct phases/workstreams"
@@ -220,14 +212,10 @@ impl FlowEngine {
         }
     }
 
-    /// Parses a [`TriageVerdict`] from raw LLM stdout/transcript text (bare JSON, fenced JSON block,
-    /// or JSON object embedded in output).
     pub fn parse_triage_verdict(raw: &str) -> Option<TriageVerdict> {
         crate::triage::parse_triage_verdict(raw)
     }
 
-    /// Atomically materialise a validated [`crate::model::DecompositionPlan`] into chained sibling
-    /// tasks in `index.json`, `agent-work/log/`, and optional SQLite storage.
     pub fn materialize_decomposition_plan(
         active_dir: &Path,
         parent_code: &str,
@@ -244,12 +232,6 @@ impl FlowEngine {
         )
     }
 
-    /// Deterministically decides whether the conditional `research` stage should run
-    /// between `requirement` and `design`.
-    ///
-    /// Runs when explicitly queued/marked or when the specification mentions external
-    /// URLs, third-party APIs/protocols, unfamiliar/foreign terms, or freshness-sensitive
-    /// topics. Routine self-contained tasks skip cleanly with zero provider calls.
     pub fn evaluate_research_need(spec_content: &str, status_log: &StatusLog) -> ResearchDecision {
         let current = status_log.get_stage_status(StageKind::Research);
         if current == "complete" || current == "skipped" {
@@ -368,7 +350,6 @@ impl FlowEngine {
         None
     }
 
-    /// Normalises a task code so `21`, `t21`, and `T21` resolve to the same task directory.
     pub fn normalize_code(code: &str) -> String {
         let code = code.trim();
         if !code.is_empty() && code.chars().all(|c| c.is_ascii_digit()) {
@@ -522,8 +503,6 @@ impl FlowEngine {
             .map(|s| s.to_string_lossy().to_string())
             .unwrap_or_else(|| task_code_str.to_string());
 
-        // Ownership is taken before status.log is read, so stages completed by a previous
-        // owner are never replayed. The guard is held until the completion publish returns.
         let claim = claim::acquire(&task_dir, EntryPoint::Flow, clock)?.into_result(&base_name)?;
         if let Some(old) = claim.recovered_from() {
             sink.write_line(&format!(
@@ -543,71 +522,18 @@ impl FlowEngine {
 
         let index_path = active_dir.join("index.json");
         let task_code = TaskCode::new(task_code_str)?;
-        let db_opt = if let Some(path) = explicit_db_path {
-            Some(crate::db::SqliteStore::open(path).map_err(|source| {
-                OrchestratorError::RunDatabaseOpen {
-                    path: path.to_path_buf(),
-                    source: Box::new(source),
-                }
-            })?)
-        } else {
-            let c1 = active_dir.join("dusky.db");
-            let c2 = active_dir.parent().unwrap_or(active_dir).join("dusky.db");
-            let db_path = if c1.exists() { c1 } else { c2 };
-            crate::db::SqliteStore::open(&db_path).ok()
-        };
+        let db_opt = Self::open_flow_database(active_dir, explicit_db_path)?;
         let run_start_instant = std::time::Instant::now();
         let run_start_ts = clock.now_iso8601();
-        let run_id = match explicit_run_id {
-            Some(rid) if !rid.trim().is_empty() => rid.trim().to_string(),
-            _ => {
-                static RUN_ID_SEQ: std::sync::atomic::AtomicU64 =
-                    std::sync::atomic::AtomicU64::new(0);
-                let seq = RUN_ID_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                format!(
-                    "run-{}-{}-{}",
-                    task_code_str,
-                    std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .unwrap_or_default()
-                        .as_millis(),
-                    seq
-                )
-            }
-        };
-        // A successful insert establishes ownership before phase or task state can change.
-        if let Some(ref db) = db_opt {
-            db.record_run_start(crate::db::NewRunParams {
-                run_id: &run_id,
-                task_code: task_code_str,
-                slug: &base_name,
-                provider: "flow",
-                model: None,
-                started_at: &run_start_ts,
-            })
-            .map_err(|source| OrchestratorError::RunRegistration {
-                run_id: run_id.clone(),
-                task_code: task_code_str.to_string(),
-                source: Box::new(source),
-            })?;
-        }
-        if index_path.exists() {
-            let _ = TaskQueue::update_index(&index_path, |tasks| {
-                for t in tasks.iter_mut() {
-                    if t.code == task_code {
-                        if t.status.lifecycle() != crate::model::TaskStatus::Completed
-                            && t.status.lifecycle() != crate::model::TaskStatus::ReviewDone
-                        {
-                            t.status = crate::model::TaskStatus::TaskStarted;
-                        }
-                        t.paused = false;
-                        t.last_updated = run_start_ts.clone();
-                        break;
-                    }
-                }
-                Ok(())
-            });
-        }
+        let run_id = Self::resolve_run_id(task_code_str, explicit_run_id);
+        Self::register_run_ownership(
+            db_opt.as_ref(),
+            &run_id,
+            task_code_str,
+            &base_name,
+            &run_start_ts,
+        )?;
+        Self::mark_index_task_started(&index_path, &task_code, &run_start_ts);
 
         let all_decomp_meta = db_opt
             .as_ref()
@@ -1902,6 +1828,95 @@ impl FlowEngine {
         Ok(())
     }
 
+    fn open_flow_database(
+        active_dir: &Path,
+        explicit_db_path: Option<&Path>,
+    ) -> Result<Option<crate::db::SqliteStore>> {
+        if let Some(path) = explicit_db_path {
+            return crate::db::SqliteStore::open(path)
+                .map(Some)
+                .map_err(|source| OrchestratorError::RunDatabaseOpen {
+                    path: path.to_path_buf(),
+                    source: Box::new(source),
+                });
+        }
+        let active_db_path = active_dir.join("dusky.db");
+        let parent_db_path = active_dir.parent().unwrap_or(active_dir).join("dusky.db");
+        let db_path = if active_db_path.exists() {
+            active_db_path
+        } else {
+            parent_db_path
+        };
+        Ok(crate::db::SqliteStore::open(&db_path).ok())
+    }
+
+    fn resolve_run_id(task_code_str: &str, explicit_run_id: Option<&str>) -> String {
+        match explicit_run_id {
+            Some(rid) if !rid.trim().is_empty() => rid.trim().to_string(),
+            _ => {
+                static RUN_ID_SEQ: std::sync::atomic::AtomicU64 =
+                    std::sync::atomic::AtomicU64::new(0);
+                let seq = RUN_ID_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                format!(
+                    "run-{}-{}-{}",
+                    task_code_str,
+                    std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .unwrap_or_default()
+                        .as_millis(),
+                    seq
+                )
+            }
+        }
+    }
+
+    fn register_run_ownership(
+        db: Option<&crate::db::SqliteStore>,
+        run_id: &str,
+        task_code: &str,
+        slug: &str,
+        started_at: &str,
+    ) -> Result<()> {
+        if let Some(store) = db {
+            store
+                .record_run_start(crate::db::NewRunParams {
+                    run_id,
+                    task_code,
+                    slug,
+                    provider: "flow",
+                    model: None,
+                    started_at,
+                })
+                .map_err(|source| OrchestratorError::RunRegistration {
+                    run_id: run_id.to_string(),
+                    task_code: task_code.to_string(),
+                    source: Box::new(source),
+                })?;
+        }
+        Ok(())
+    }
+
+    fn mark_index_task_started(index_path: &Path, task_code: &TaskCode, timestamp: &str) {
+        if !index_path.exists() {
+            return;
+        }
+        let _ = TaskQueue::update_index(index_path, |tasks| {
+            for task in tasks.iter_mut() {
+                if task.code == *task_code {
+                    if task.status.lifecycle() != crate::model::TaskStatus::Completed
+                        && task.status.lifecycle() != crate::model::TaskStatus::ReviewDone
+                    {
+                        task.status = crate::model::TaskStatus::TaskStarted;
+                    }
+                    task.paused = false;
+                    task.last_updated = timestamp.to_string();
+                    break;
+                }
+            }
+            Ok(())
+        });
+    }
+
     fn explicit_task_kind_from_index(index_path: &Path, task_code: &TaskCode) -> Option<TaskKind> {
         if !index_path.is_file() {
             return None;
@@ -2175,29 +2190,16 @@ impl FlowEngine {
             &questions,
             UserInputPollConfig::from_env(),
         )?;
-        let now = clock.now_iso8601();
-        let entry = format!(
-            "\n\n### Stage 0 Triage Clarification ({})\n**Questions:**\n{}\n\n**User Answer:**\n{}\n",
-            now, questions, answer
-        );
-        let mut file = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(req_file)
-            .map_err(|e| OrchestratorError::Io {
-                context: format!("appending triage Q&A to {}", req_file.display()),
-                source: e,
-            })?;
-        file.write_all(entry.as_bytes())
-            .map_err(|e| OrchestratorError::Io {
-                context: format!("writing triage Q&A to {}", req_file.display()),
-                source: e,
-            })?;
-        let _ = fs::remove_file(task_dir.join(".waiting-answer"));
-        let _ = fs::remove_file(task_dir.join(".answer"));
-        if index_path.is_file() {
-            let _ = TaskQueue::update_user_input_status(index_path, &task_code, None);
-        }
+        let heading = format!("Stage 0 Triage Clarification ({})", clock.now_iso8601());
+        Self::append_clarification_qa(
+            req_file,
+            &heading,
+            "Questions",
+            &questions,
+            &answer,
+            "triage Q&A",
+        )?;
+        Self::clear_clarification_sentinels(task_dir, index_path, &task_code);
 
         let _ = fs::write(&marker, clock.now_iso8601());
         let _ = fs::remove_file(triage_cache_path);
@@ -2245,6 +2247,65 @@ impl FlowEngine {
         Ok(())
     }
 
+    fn append_clarification_qa(
+        req_file: &Path,
+        heading: &str,
+        question_label: &str,
+        question: &str,
+        answer: &str,
+        error_prefix: &str,
+    ) -> Result<()> {
+        let entry = format!(
+            "\n\n### {heading}\n**{question_label}:**\n{question}\n\n**User Answer:**\n{answer}\n"
+        );
+        let mut file = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(req_file)
+            .map_err(|e| OrchestratorError::Io {
+                context: format!("appending {error_prefix} to {}", req_file.display()),
+                source: e,
+            })?;
+        file.write_all(entry.as_bytes())
+            .map_err(|e| OrchestratorError::Io {
+                context: format!("writing {error_prefix} to {}", req_file.display()),
+                source: e,
+            })?;
+        Ok(())
+    }
+
+    fn clear_clarification_sentinels(task_dir: &Path, index_path: &Path, task_code: &TaskCode) {
+        let _ = fs::remove_file(task_dir.join(".waiting-answer"));
+        let _ = fs::remove_file(task_dir.join(".answer"));
+        let _ = fs::remove_file(task_dir.join(".waiting-question-id"));
+        if index_path.is_file() {
+            let _ = TaskQueue::update_user_input_status(index_path, task_code, None);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn rerun_stage_after_clarification(
+        runner: &dyn StageRunner,
+        req_file: &Path,
+        task_dir: &Path,
+        stage: StageKind,
+        label: &str,
+        base_name: &str,
+        task_code_str: &str,
+    ) -> Result<()> {
+        let mut prompt =
+            PromptBuilder::build_flow_stage_prompt(stage, req_file, task_dir, base_name);
+        if let Some(wwsd_guidance) = crate::wwsd::load_default_wwsd_guidance() {
+            PromptBuilder::apply_wwsd_guidance(&mut prompt, &wwsd_guidance);
+        }
+        let commentary_records =
+            PromptBuilder::load_active_commentary(task_code_str, stage, task_dir, None);
+        if !commentary_records.is_empty() {
+            PromptBuilder::apply_user_commentary(&mut prompt, &commentary_records);
+        }
+        runner.execute_stage(stage, label, &prompt, task_dir)
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn handle_user_input_clarification(
         sink: &dyn OutputSink,
@@ -2260,7 +2321,6 @@ impl FlowEngine {
         poll: UserInputPollConfig,
     ) -> Result<()> {
         let waiting_file = task_dir.join(".waiting-answer");
-        let answer_file = task_dir.join(".answer");
         let index_path = active_dir.join("index.json");
         let task_code = TaskCode::new(task_code_str)?;
 
@@ -2276,12 +2336,11 @@ impl FlowEngine {
             task_code_str, question
         ));
 
-        // Mark userInput as REQUIRED in index.json if index exists
         if index_path.is_file() {
             let _ = TaskQueue::update_user_input_status(&index_path, &task_code, Some("REQUIRED"));
         }
 
-        let ans = match Self::poll_task_directory_answer_with_config(
+        let answer = match Self::poll_task_directory_answer_with_config(
             sink,
             task_dir,
             &index_path,
@@ -2290,7 +2349,7 @@ impl FlowEngine {
             &question,
             poll,
         ) {
-            Ok(a) => a,
+            Ok(answer) => answer,
             Err(OrchestratorError::TaskInputDeferred {
                 task_code,
                 question: deferred_q,
@@ -2307,54 +2366,20 @@ impl FlowEngine {
             Err(e) => return Err(e),
         };
 
-        {
-            // Record Q&A in requirement-spec.md
-            let now = clock.now_iso8601();
-            let entry = format!(
-                "\n\n### In-Flight Clarification ({})\n**Question:**\n{}\n\n**User Answer:**\n{}\n",
-                now, question, ans
-            );
-            let mut file = OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(req_file)
-                .map_err(|e| OrchestratorError::Io {
-                    context: format!("appending Q&A to {}", req_file.display()),
-                    source: e,
-                })?;
-            file.write_all(entry.as_bytes())
-                .map_err(|e| OrchestratorError::Io {
-                    context: format!("writing Q&A to {}", req_file.display()),
-                    source: e,
-                })?;
-
-            // Clean up sentinels
-            let _ = fs::remove_file(&waiting_file);
-            let _ = fs::remove_file(&answer_file);
-            let _ = fs::remove_file(task_dir.join(".waiting-question-id"));
-
-            // Clear userInput in index.json
-            if index_path.is_file() {
-                let _ = TaskQueue::update_user_input_status(&index_path, &task_code, None);
-            }
-
-            // Re-run stage with answer incorporated
-            let mut prompt =
-                PromptBuilder::build_flow_stage_prompt(stage, req_file, task_dir, base_name);
-            if let Some(wwsd_guidance) = crate::wwsd::load_default_wwsd_guidance() {
-                PromptBuilder::apply_wwsd_guidance(&mut prompt, &wwsd_guidance);
-            }
-            let commentary_records =
-                PromptBuilder::load_active_commentary(task_code_str, stage, task_dir, None);
-            if !commentary_records.is_empty() {
-                PromptBuilder::apply_user_commentary(&mut prompt, &commentary_records);
-            }
-            runner.execute_stage(stage, label, &prompt, task_dir)?;
-            Ok(())
-        }
+        let heading = format!("In-Flight Clarification ({})", clock.now_iso8601());
+        Self::append_clarification_qa(req_file, &heading, "Question", &question, &answer, "Q&A")?;
+        Self::clear_clarification_sentinels(task_dir, &index_path, &task_code);
+        Self::rerun_stage_after_clarification(
+            runner,
+            req_file,
+            task_dir,
+            stage,
+            label,
+            base_name,
+            task_code_str,
+        )
     }
 
-    /// Checks whether a raw verdict string indicates approval/passing.
     pub fn is_pass_verdict(verdict: &str) -> bool {
         let v = StatusLog::sanitize_verdict(verdict);
         matches!(
@@ -2370,8 +2395,6 @@ impl FlowEngine {
         )
     }
 
-    /// Determines whether an already completed stage can be safely skipped,
-    /// enforcing gate verdict requirements (T2) and commit evidence validation (T13).
     pub fn can_skip_stage(stage: StageKind, status_log: &StatusLog) -> Result<bool> {
         let status = status_log.get_stage_status(stage);
         if status != "complete" {
@@ -2404,8 +2427,6 @@ impl FlowEngine {
         Ok(true)
     }
 
-    /// Extracts gate verdict from candidate markdown report files,
-    /// accepting Markdown emphasis and code spans around labels and values.
     pub fn extract_gate_verdict(content: &str) -> Option<String> {
         let mut last_verdict = None;
         let target_len = "verdict".len();
@@ -2454,7 +2475,6 @@ impl FlowEngine {
         last_verdict
     }
 
-    /// Scans a directory for verification / review reports and extracts the latest verdict.
     pub fn extract_verdict_from_dir(task_dir: &Path, stage: StageKind) -> Option<String> {
         match stage {
             StageKind::Verify => {
@@ -2514,7 +2534,6 @@ impl FlowEngine {
         None
     }
 
-    /// Discovers all candidate review report paths in a task directory.
     pub fn find_review_candidate_paths(task_dir: &Path) -> Vec<PathBuf> {
         let mut paths = Vec::new();
         for candidate in ["review-report.md", "review-results.md"] {
@@ -2543,46 +2562,51 @@ impl FlowEngine {
         paths
     }
 
-    /// Resolves the gate verdict for the current review invocation, isolating current evidence
-    /// from historical reports and applying deterministic conflict resolution.
-    pub fn resolve_current_review_verdict(
+    fn collect_current_review_verdicts(
         task_dir: &Path,
         pre_snapshot: &ReviewCandidateSnapshot,
-    ) -> Result<String> {
-        let current_paths = Self::find_review_candidate_paths(task_dir);
-        let mut current_verdicts: Vec<(PathBuf, String)> = Vec::new();
-
-        for path in current_paths {
+    ) -> Vec<(PathBuf, String)> {
+        let mut current_verdicts = Vec::new();
+        for path in Self::find_review_candidate_paths(task_dir) {
             let Ok(current_hash) = file_content_hash(&path) else {
                 continue;
             };
-            let is_current = match pre_snapshot.files.get(&path) {
+            let is_modified_or_new = match pre_snapshot.files.get(&path) {
                 Some(old_hash) => old_hash != &current_hash,
                 None => true,
             };
-            if is_current {
+            if is_modified_or_new {
                 if let Ok(content) = fs::read_to_string(&path) {
-                    if let Some(v) = Self::extract_gate_verdict(&content) {
-                        current_verdicts.push((path, v));
+                    if let Some(verdict) = Self::extract_gate_verdict(&content) {
+                        current_verdicts.push((path, verdict));
                     }
                 }
             }
         }
+        current_verdicts
+    }
+
+    pub fn resolve_current_review_verdict(
+        task_dir: &Path,
+        pre_snapshot: &ReviewCandidateSnapshot,
+    ) -> Result<String> {
+        let current_verdicts = Self::collect_current_review_verdicts(task_dir, pre_snapshot);
 
         if current_verdicts.is_empty() {
-            if !pre_snapshot.files.is_empty() {
-                // Historical reports existed before this invocation, but no current report was generated or modified.
+            let had_historical_reports = !pre_snapshot.files.is_empty();
+            if had_historical_reports {
                 return Err(OrchestratorError::GateRejected {
                     stage: StageKind::Review.as_str().to_string(),
                     verdict: "missing".to_string(),
                 });
             }
-            // No report files exist at all (retaining compatibility with mock / test runners)
             return Ok("pass".to_string());
         }
 
-        // Deterministic conflict resolution: rejection evidence always overrides approval.
-        if let Some((_, failing_verdict)) = current_verdicts.iter().find(|(_, v)| v != "pass") {
+        if let Some((_, failing_verdict)) = current_verdicts
+            .iter()
+            .find(|(_, verdict)| verdict != "pass")
+        {
             return Ok(failing_verdict.clone());
         }
 
@@ -2600,7 +2624,6 @@ pub(crate) fn file_content_hash(path: &Path) -> std::io::Result<String> {
     Ok(format!("{:016x}", hash))
 }
 
-/// Baseline inventory of review candidate report files captured prior to stage execution.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ReviewCandidateSnapshot {
     pub files: HashMap<PathBuf, String>,
@@ -2678,16 +2701,13 @@ verdict: fail
 
     #[test]
     fn test_extract_gate_verdict_unicode_boundary_safety() {
-        // Expanding Unicode character U+0130 ('İ' expands under lowercase)
         assert_eq!(
             FlowEngine::extract_gate_verdict("İnceleme verdict: fail"),
             Some("fail".to_string())
         );
 
-        // Multibyte characters surrounding keyword must not panic
         assert_eq!(FlowEngine::extract_gate_verdict("İ verdicté: fail"), None);
 
-        // Case insensitivity across ASCII variations
         assert_eq!(
             FlowEngine::extract_gate_verdict("VERDICT: PASS"),
             Some("pass".to_string())
@@ -2701,11 +2721,9 @@ verdict: fail
             Some("fail".to_string())
         );
 
-        // Embedded word boundaries
         assert_eq!(FlowEngine::extract_gate_verdict("averdict: fail"), None);
         assert_eq!(FlowEngine::extract_gate_verdict("subverdict: pass"), None);
 
-        // Multi-line report with override
         let multi = "verdict: fail\nverdict: pass";
         assert_eq!(
             FlowEngine::extract_gate_verdict(multi),
@@ -2988,12 +3006,10 @@ verdict: fail
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path();
 
-        // 1. Historical review-report.md with PASS
         let hist = dir.join("review-report.md");
         fs::write(&hist, "# Review\nverdict: pass\n").unwrap();
         let snapshot = ReviewCandidateSnapshot::capture(dir);
 
-        // 2. Current invocation produces review-results.md with FAIL
         let current = dir.join("review-results.md");
         fs::write(&current, "# Review Results\nverdict: fail\n").unwrap();
 
@@ -3006,12 +3022,10 @@ verdict: fail
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path();
 
-        // 1. Historical review-111111.md with PASS
         let hist = dir.join("review-111111.md");
         fs::write(&hist, "# Review\nverdict: pass\n").unwrap();
         let snapshot = ReviewCandidateSnapshot::capture(dir);
 
-        // 2. Current invocation produces review-999999.md with FAIL
         let current = dir.join("review-999999.md");
         fs::write(&current, "# Review\nverdict: fail\n").unwrap();
 
@@ -3024,12 +3038,10 @@ verdict: fail
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path();
 
-        // 1. Historical review-report.md with PASS
         let hist = dir.join("review-report.md");
         fs::write(&hist, "# Review\nverdict: pass\n").unwrap();
         let snapshot = ReviewCandidateSnapshot::capture(dir);
 
-        // 2. Current invocation runs but produces no new files and modifies nothing
         let err = FlowEngine::resolve_current_review_verdict(dir, &snapshot).unwrap_err();
         match err {
             OrchestratorError::GateRejected { stage, verdict } => {
@@ -3045,12 +3057,10 @@ verdict: fail
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path();
 
-        // 1. Historical review-report.md with FAIL
         let hist = dir.join("review-report.md");
         fs::write(&hist, "# Review\nverdict: fail\n").unwrap();
         let snapshot = ReviewCandidateSnapshot::capture(dir);
 
-        // 2. Current invocation rewrites review-report.md with PASS
         fs::write(&hist, "# Review\nverdict: pass\nAll issues resolved\n").unwrap();
 
         let verdict = FlowEngine::resolve_current_review_verdict(dir, &snapshot).unwrap();
@@ -3063,7 +3073,6 @@ verdict: fail
         let dir = tmp.path();
         let snapshot = ReviewCandidateSnapshot::capture(dir);
 
-        // Current invocation writes both a PASS report and a FAIL report
         fs::write(dir.join("review-report.md"), "verdict: pass\n").unwrap();
         fs::write(dir.join("review-results.md"), "verdict: fail\n").unwrap();
 
@@ -3076,14 +3085,12 @@ verdict: fail
         let (tmp, dir) = flow_fixture();
         let sink = BufferSink::new();
 
-        // Pre-create historical review-report.md with pass
         fs::write(
             dir.join("review-report.md"),
             "# Historical\nverdict: pass\n",
         )
         .unwrap();
 
-        // Stage runner writes review-results.md with fail during review stage
         struct ReviewFailingRunner;
         impl StageRunner for ReviewFailingRunner {
             fn execute_stage(
@@ -3130,14 +3137,12 @@ verdict: fail
         let (tmp, dir) = flow_fixture();
         let sink = BufferSink::new();
 
-        // Pre-create historical review-report.md with pass
         fs::write(
             dir.join("review-report.md"),
             "# Historical\nverdict: pass\n",
         )
         .unwrap();
 
-        // CountingRunner creates no files during review stage
         let runner = CountingRunner::new();
 
         let err = FlowEngine::run_task_flow_with_runner(
@@ -3166,7 +3171,6 @@ verdict: fail
         let (tmp, dir) = flow_fixture();
         let sink = BufferSink::new();
         let git = MockGitProvider::with_head("abc1234");
-        // Runner creates no commit on commit stage
         let runner = CountingRunner::new();
 
         let err = FlowEngine::run_task_flow_with_runner(
@@ -3343,18 +3347,15 @@ verdict: fail
         )
         .unwrap();
 
-        // Sentinels should be removed
         assert!(!task_dir.join(".waiting-answer").exists());
         assert!(!task_dir.join(".answer").exists());
 
-        // Clarification appended to spec
         let spec_content =
             fs::read_to_string(task_dir.join("requirement-spec.md")).unwrap_or_default();
         assert!(spec_content.contains("### In-Flight Clarification"));
         assert!(spec_content.contains("Which database?"));
         assert!(spec_content.contains("PostgreSQL"));
 
-        // Index userInput cleared
         let loaded = TaskQueue::load_index(&index_file).unwrap();
         assert_eq!(loaded[0].user_input, None);
     }
@@ -3424,7 +3425,6 @@ verdict: fail
             OrchestratorError::TaskInputDeferred { ref task_code, .. } if task_code == "T901"
         ));
 
-        // Index userInput updated to TIMED_OUT
         let loaded = TaskQueue::load_index(&index_file).unwrap();
         assert_eq!(loaded[0].user_input.as_deref(), Some("TIMED_OUT"));
     }
@@ -3468,7 +3468,6 @@ verdict: fail
         let index_path = active_dir.join("index.json");
         TaskQueue::save_index(&index_path, &[task_entry]).unwrap();
 
-        // 1. Initialize SQLite database and record operator commentary
         let db_path = active_dir.join("dusky.db");
         let db = crate::db::SqliteStore::open(&db_path).unwrap();
         db.record_commentary(crate::db::NewCommentaryParams {
@@ -3512,7 +3511,6 @@ verdict: fail
             git: git.clone(),
         };
 
-        // Run flow across phases
         FlowEngine::run_task_flow_with_runner(
             &sink,
             &clock,
@@ -3527,7 +3525,6 @@ verdict: fail
         let recorded_prompts = capturing_runner.prompts.lock().unwrap().clone();
         assert!(!recorded_prompts.is_empty());
 
-        // Verify that every phase prompt received the critical user instruction banner at the top
         for (stage, prompt) in &recorded_prompts {
             assert!(
                 prompt.starts_with("================================================================================"),
@@ -3546,7 +3543,6 @@ verdict: fail
             );
         }
 
-        // 2. Test filesystem commentary.md fallback
         let task_dir_2 = active_dir.join("T90-disk-comment");
         fs::create_dir_all(&task_dir_2).unwrap();
         let task_entry_2 = TaskEntry {
@@ -3656,7 +3652,6 @@ verdict: fail
         let db_path = active_dir.join("dusky.db");
         let db = crate::db::SqliteStore::open(&db_path).unwrap();
 
-        // Commentary for T91 targeting implement only
         let _id_t91 = db
             .record_commentary(crate::db::NewCommentaryParams {
                 task_code: "T91",
@@ -3667,7 +3662,6 @@ verdict: fail
             })
             .unwrap();
 
-        // Commentary for unrelated task T999
         db.record_commentary(crate::db::NewCommentaryParams {
             task_code: "T999",
             target_phase: "implement",
@@ -3722,18 +3716,15 @@ verdict: fail
 
         let recorded = capturing_runner.prompts.lock().unwrap().clone();
         for (stage, prompt) in &recorded {
-            // Task isolation: foreign task directive must never appear
             assert!(!prompt.contains("Foreign task directive."));
 
             if stage == &StageKind::Implement {
                 assert!(prompt.contains("Only implement must see this instruction."));
             } else {
-                // Phase targeting: other stages must not receive implement guidance
                 assert!(!prompt.contains("Only implement must see this instruction."));
             }
         }
 
-        // Consumption: verify that the implement commentary was marked consumed
         let unconsumed = db.query_unconsumed_commentary("T91", "implement").unwrap();
         assert!(unconsumed.is_empty());
     }
@@ -4006,7 +3997,6 @@ verdict: fail
             }
         }
 
-        // Case 1: Routine self-contained task skips research with zero extra provider calls
         let tmp_routine = tempfile::tempdir().unwrap();
         let active_routine = tmp_routine.path().join("agent-work/log");
         let task_routine = active_routine.join("T288-routine-cleanup");
@@ -4060,7 +4050,6 @@ verdict: fail
             "skipped routine task should not inject a research block into status.log"
         );
 
-        // Case 2: Freshness/external API task triggers research between requirement and design
         let tmp_ext = tempfile::tempdir().unwrap();
         let active_ext = tmp_ext.path().join("agent-work/log");
         let task_ext = active_ext.join("T289-external-oauth-integration");
@@ -4112,7 +4101,6 @@ verdict: fail
         let ext_log = StatusLog::load_from_file(&task_ext.join("status.log")).unwrap();
         assert_eq!(ext_log.get_stage_status(StageKind::Research), "complete");
 
-        // Case 3: Explicit opt-out suppresses research even when external signals appear
         let opt_out = FlowEngine::evaluate_research_need(
             "research: false\nCheck https://example.com/docs for latest version.",
             &StatusLog::default(),
@@ -4259,7 +4247,6 @@ verdict: fail
             }
         }
 
-        // Case 1: Unchanged tree between verify PASS and git-commit -> skip redundant checks
         let runner_unchanged = RecordingRunner {
             prompts: captured_prompts.clone(),
             git: git.clone(),
@@ -4300,7 +4287,6 @@ verdict: fail
         assert!(commit_prompt.contains("Skip redundant build, lint, and test re-runs"));
         drop(prompts_guard);
 
-        // Case 2: Tree mutated during review -> git-commit receives Stale Verification Warning
         let task_dir2 = active_dir.join("T292-stale-tree");
         fs::create_dir_all(&task_dir2).unwrap();
         fs::write(
@@ -4653,7 +4639,6 @@ verdict: fail
         init_log.save_to_file(&task_dir.join("status.log")).unwrap();
 
         let git = MockGitProvider::with_head("abc1234");
-        // Working tree is clean (no uncommitted changes) and agent does not create a commit or edit status.log
         git.set_working_tree_dirty(Some(false));
         let clock = FixedClock::new("2026-12-18T00:00:00Z");
         let sink = BufferSink::new();
@@ -4695,7 +4680,6 @@ verdict: fail
         let index_path = active_dir.join("index.json");
         let task_dir = active_dir.join("T50-brief-epic");
         fs::create_dir_all(&task_dir).unwrap();
-        // Brief initial spec does NOT trigger pre-requirement decomposition
         fs::write(
             task_dir.join("requirement-spec.md"),
             "# T50: Add Multi-Tenant Billing\n\nSupport per-tenant billing.\n",
@@ -4841,7 +4825,6 @@ verdict: fail
 
     #[test]
     fn test_markdown_effort_and_stage0_triage_decomposes_fullstack_app() {
-        // 1. Markdown-formatted effort declarations match cleanly
         for spec in [
             "**Effort:** XL\nBuild full app",
             "- **Effort**: Large",
@@ -4859,7 +4842,6 @@ verdict: fail
             );
         }
 
-        // 2. Stage 0 triage parses JSON from stdout and immediately decomposes a full-stack app before requirement
         let dir = tempfile::tempdir().unwrap();
         let active_dir = dir.path();
         let index_path = active_dir.join("index.json");

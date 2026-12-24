@@ -21,7 +21,6 @@ fn integration_env_lock() -> MutexGuard<'static, ()> {
         .unwrap_or_else(|e| e.into_inner())
 }
 
-/// Pin the active queue to `<workspace>/agent-work/log` for CLI integration tests.
 fn scaffold_in_repo_agent_work_log(workspace: &Path) {
     let log = workspace.join("agent-work/log");
     fs::create_dir_all(&log).unwrap();
@@ -29,6 +28,36 @@ fn scaffold_in_repo_agent_work_log(workspace: &Path) {
     if !index.is_file() {
         fs::write(&index, "[]").unwrap();
     }
+}
+
+fn init_git_repo(workspace: &Path) {
+    Command::new("git")
+        .args(["init"])
+        .current_dir(workspace)
+        .output()
+        .unwrap();
+    Command::new("git")
+        .args(["config", "user.name", "Test User"])
+        .current_dir(workspace)
+        .output()
+        .unwrap();
+    Command::new("git")
+        .args(["config", "user.email", "test@example.com"])
+        .current_dir(workspace)
+        .output()
+        .unwrap();
+    let dummy = workspace.join("init.txt");
+    fs::write(&dummy, "init").unwrap();
+    Command::new("git")
+        .args(["add", "init.txt"])
+        .current_dir(workspace)
+        .output()
+        .unwrap();
+    Command::new("git")
+        .args(["commit", "-m", "initial commit"])
+        .current_dir(workspace)
+        .output()
+        .unwrap();
 }
 
 #[test]
@@ -39,7 +68,6 @@ fn test_mcp_discrete_argument_construction() {
 
     McpConfigResolver::append_claude_args(&mut args, Some(config_path));
 
-    // Verify option and path are two distinct argv elements
     assert_eq!(args.len(), 3);
     assert_eq!(args[0], "claude");
     assert_eq!(args[1], "--mcp-config");
@@ -52,7 +80,6 @@ fn test_flow_gate_verdict_rejection() {
     let mut status_log = StatusLog::default();
     status_log.set_stage_status(StageKind::Verify, "complete", Some("fail"), None, None);
 
-    // Flow gate should refuse skipping a failed gate stage
     let skip = FlowEngine::can_skip_stage(StageKind::Verify, &status_log);
     assert!(skip.is_err());
 }
@@ -340,7 +367,6 @@ fn test_cli_concurrent_processes_complete_different_tasks_without_lost_updates()
 
     let fake_qwen = make_fake_qwen(workspace);
 
-    // Spawn two OS processes concurrently completing T1 and T2
     let child1 = Command::new(bin)
         .current_dir(workspace)
         .env(
@@ -403,7 +429,6 @@ fn test_cli_reports_error_and_withholds_success_when_index_persistence_fails() {
     fs::create_dir_all(&t1_dir).unwrap();
     fs::write(t1_dir.join("requirement-spec.md"), "# T1").unwrap();
 
-    // Write corrupted index.json so persistence fails
     let index_path = active_dir.join("index.json");
     fs::write(&index_path, "{ corrupted json ").unwrap();
 
@@ -453,7 +478,6 @@ fn test_cli_mcp_init_preserves_settings_and_merges_servers() {
     let mcp_json = r#"{"mcpServers":{"fixture":{"command":"offline-fixture"}}}"#;
     fs::write(workspace.join(".mcp.json"), mcp_json).unwrap();
 
-    // 1. Test Gemini provider settings preservation and merge
     let gemini_dir = workspace.join(".gemini");
     fs::create_dir_all(&gemini_dir).unwrap();
     let initial_settings = r#"{"theme":"sentinel","security":{"sentinel":true},"mcpServers":{"existing":{"command":"keep-me"}}}"#;
@@ -488,7 +512,6 @@ fn test_cli_mcp_init_preserves_settings_and_merges_servers() {
         "offline-fixture"
     );
 
-    // 2. Test Local/Qwen provider settings preservation and merge
     let qwen_dir = workspace.join(".qwen");
     fs::create_dir_all(&qwen_dir).unwrap();
     fs::write(qwen_dir.join("settings.json"), initial_settings).unwrap();
@@ -1457,7 +1480,6 @@ fn test_cli_task_lock_released_on_cycle_failure() {
         "Lock claim must be unlinked following cycle failure"
     );
 
-    // Run again - must not fail with TaskBusy (75), but should attempt and fail with exit code 1
     let out2 = Command::new(bin)
         .current_dir(workspace)
         .env(
@@ -1908,7 +1930,6 @@ fn test_cli_default_task_refreshes_verification_across_successive_runs() {
     perms.set_mode(0o755);
     fs::set_permissions(&script_path, perms).unwrap();
 
-    // First invocation: reviews and verifies default-task
     let out1 = Command::new(bin)
         .current_dir(workspace)
         .env(
@@ -1937,7 +1958,6 @@ fn test_cli_default_task_refreshes_verification_across_successive_runs() {
     let counts1 = fs::read_to_string(&counter_file).unwrap();
     assert_eq!(counts1.lines().count(), 1);
 
-    // Second invocation: must not skip execution due to prior .verified!
     let out2 = Command::new(bin)
         .current_dir(workspace)
         .env(
@@ -1982,7 +2002,6 @@ fn test_cli_default_task_clears_pre_existing_verified_marker() {
     let dt_work_dir = active_dir.join(".done/default-task");
     fs::create_dir_all(&dt_work_dir).unwrap();
 
-    // Pre-seed an approval marker from a hypothetical past run
     fs::write(dt_work_dir.join(".verified"), "").unwrap();
     fs::write(dt_work_dir.join("DONE"), "").unwrap();
 
@@ -2265,7 +2284,6 @@ fn test_cli_flow_subcommand_without_provider_flag_fails_when_configured_provider
     let index_path = active_dir.join("index.json");
     TaskQueue::save_index(&index_path, &tasks).unwrap();
 
-    // Configure local provider via .agent.env with non-existent executable, omit --provider flag
     let env_content = "PROVIDER=local\n";
     fs::write(workspace.join(".agent.env"), env_content).unwrap();
 
@@ -2668,7 +2686,6 @@ fn test_cli_file_missing_relative_path_rejected_without_index_completion_or_prov
         stderr
     );
 
-    // Index must remain PENDING
     let updated = TaskQueue::load_index(&index_path).unwrap();
     assert_eq!(
         updated[0].status.lifecycle(),
@@ -2676,7 +2693,6 @@ fn test_cli_file_missing_relative_path_rejected_without_index_completion_or_prov
         "Index must remain Pending"
     );
 
-    // Work directory and lock must not have been created
     assert!(
         !active_dir.join("T99-probe").exists(),
         "Work directory must not be created for missing task file"
@@ -2799,7 +2815,6 @@ fn test_cli_file_unreadable_rejected() {
         .output()
         .unwrap();
 
-    // Reset permissions so tempdir cleanup doesn't fail
     let mut cleanup_perms = fs::metadata(&unreadable).unwrap().permissions();
     cleanup_perms.set_mode(0o644);
     let _ = fs::set_permissions(&unreadable, cleanup_perms);
@@ -3247,7 +3262,6 @@ fn test_cli_oneshot_malformed_index_does_not_execute_loose_markdown() {
         .unwrap();
 
     assert_eq!(output.status.code(), Some(1));
-    // Verify loose task was not executed
     assert!(
         !active_dir.join(".done/loose_task").exists(),
         "Loose task must not be executed when index.json is malformed"
@@ -3345,7 +3359,6 @@ fn test_cli_oneshot_absent_index_executes_loose_markdown() {
     let active_dir = workspace.join("agent-work/log");
     fs::create_dir_all(&active_dir).unwrap();
 
-    // No index.json created
     let loose_file = active_dir.join("legacy_task.md");
     fs::write(&loose_file, "# Legacy Task").unwrap();
 
@@ -3965,9 +3978,7 @@ fn test_cli_fallback_settings_isolation() {
     let agy_cfg = workspace.join("agy.json");
     fs::write(&agy_cfg, "{}").unwrap();
 
-    // Primary fake-gemini fails (exit code 1)
     let (fake_gemini, gemini_log) = make_arg_logger(workspace, "fake-gemini", 1);
-    // Fallback fake-claude succeeds (exit code 0)
     let (fake_claude, claude_log) = make_arg_logger(workspace, "fake-claude", 0);
 
     let env_file = workspace.join(".agent.env");
@@ -4005,12 +4016,10 @@ fn test_cli_fallback_settings_isolation() {
 
     assert!(output.status.success());
 
-    // Verify Gemini received agy_cfg but NOT claude_cfg
     let gemini_args = fs::read_to_string(&gemini_log).unwrap();
     assert!(gemini_args.contains(agy_cfg.to_str().unwrap()));
     assert!(!gemini_args.contains(claude_cfg.to_str().unwrap()));
 
-    // Verify Claude received claude_cfg but NOT agy_cfg
     let claude_args = fs::read_to_string(&claude_log).unwrap();
     assert!(claude_args.contains(claude_cfg.to_str().unwrap()));
     assert!(!claude_args.contains(agy_cfg.to_str().unwrap()));
@@ -4067,7 +4076,6 @@ fn test_cli_skips_skill_provisioning_when_global_skills_present() {
     let populated_home = tmp_dir.path().join("home");
     fs::create_dir_all(&workspace).unwrap();
 
-    // Populate all skills globally under ~/.gemini/config/skills/
     let global_skills = populated_home.join(".gemini/config/skills");
     for s in [
         "task",
@@ -4371,7 +4379,6 @@ fn test_cli_inbox_recovers_completion_after_index_lock_contention() {
     let lock_file = active_dir.join("index.json.lock");
     fs::write(&lock_file, "pid=99999\n").unwrap();
 
-    // Run 1: provider succeeds, index lock times out (5s), exits 1
     let out1 = Command::new(bin)
         .current_dir(workspace)
         .env(
@@ -4430,10 +4437,8 @@ fn test_cli_inbox_recovers_completion_after_index_lock_contention() {
         "Index must remain PENDING after run 1 lock timeout"
     );
 
-    // Release the fault
     fs::remove_file(&lock_file).unwrap();
 
-    // Run 2: second cycle must reconcile index completion without re-running provider
     let out2 = Command::new(bin)
         .current_dir(workspace)
         .env(
@@ -4487,7 +4492,6 @@ fn test_cli_inbox_recovers_completion_after_index_lock_contention() {
     assert!(state_content2.contains("STATUS=\"done\""));
     assert!(state_content2.contains("INDEX_SYNC=\"done\""));
 
-    // Run 3: already completed control
     let out3 = Command::new(bin)
         .current_dir(workspace)
         .env(
@@ -4575,7 +4579,6 @@ fn test_cli_inbox_persistent_lock_contention_fails_without_rerunning_provider() 
     let lock_file = active_dir.join("index.json.lock");
     fs::write(&lock_file, "pid=99999\n").unwrap();
 
-    // Run 1: provider runs, lock timeout
     let out1 = Command::new(bin)
         .current_dir(workspace)
         .env(
@@ -4602,7 +4605,6 @@ fn test_cli_inbox_persistent_lock_contention_fails_without_rerunning_provider() 
     let calls1 = fs::read_to_string(&calls_log).unwrap_or_default();
     assert_eq!(calls1.lines().count(), 1);
 
-    // Run 2 with lock still in place: must fail fast with exit code 1 without running provider
     let out2 = Command::new(bin)
         .current_dir(workspace)
         .env(
@@ -4694,7 +4696,6 @@ fn test_cli_verified_mode_recovers_completion_after_index_lock_contention() {
     let lock_file = active_dir.join("index.json.lock");
     fs::write(&lock_file, "pid=99999\n").unwrap();
 
-    // Run 1: review mode with lock held
     let out1 = Command::new(bin)
         .current_dir(workspace)
         .env(
@@ -4724,10 +4725,8 @@ fn test_cli_verified_mode_recovers_completion_after_index_lock_contention() {
     assert!(!calls1.is_empty());
     let initial_calls = calls1.lines().count();
 
-    // Release the fault
     fs::remove_file(&lock_file).unwrap();
 
-    // Run 2: reconcile
     let out2 = Command::new(bin)
         .current_dir(workspace)
         .env(
@@ -4796,7 +4795,6 @@ fn test_cli_explicit_files_with_same_stem_have_isolated_verification_and_executi
     perms.set_mode(0o755);
     fs::set_permissions(&fake_provider, perms).unwrap();
 
-    // Run file A with review mode
     let out_a = Command::new(bin)
         .current_dir(workspace)
         .env(
@@ -4834,7 +4832,6 @@ fn test_cli_explicit_files_with_same_stem_have_isolated_verification_and_executi
         "Provider must be called once for file A"
     );
 
-    // Run file B with review mode: must invoke provider and not borrow file A's verification
     let out_b = Command::new(bin)
         .current_dir(workspace)
         .env(
@@ -4872,7 +4869,6 @@ fn test_cli_explicit_files_with_same_stem_have_isolated_verification_and_executi
         "Provider must be called separately for file B"
     );
 
-    // Verify two separate work directories exist under .done/
     let done_dir = active_dir.join(".done");
     let entries: Vec<PathBuf> = fs::read_dir(&done_dir)
         .unwrap()
@@ -4919,7 +4915,6 @@ fn test_cli_explicit_file_failing_provider_fails_regardless_of_same_named_verifi
     fs::write(&file_b, "# Notes B\nTask B specification").unwrap();
 
     let fake_provider = workspace.join("fake-provider.sh");
-    // Succeeds for a/notes.md, fails for b/notes.md
     let script = r#"#!/bin/sh
 if grep -q "a/notes.md" "$AGENT_WORK_DIR/status.state" 2>/dev/null; then
   if [ -n "$AGENT_WORK_DIR" ]; then touch "$AGENT_WORK_DIR/.verified"; fi
@@ -4935,7 +4930,6 @@ fi
     perms.set_mode(0o755);
     fs::set_permissions(&fake_provider, perms).unwrap();
 
-    // File A succeeds and is verified
     let out_a = Command::new(bin)
         .current_dir(workspace)
         .env(
@@ -4963,7 +4957,6 @@ fi
 
     assert!(out_a.status.success());
 
-    // File B must FAIL and not borrow File A's verification marker
     let out_b = Command::new(bin)
         .current_dir(workspace)
         .env(
@@ -5011,7 +5004,6 @@ fn test_cli_explicit_file_same_input_resumption_and_symlink_equivalence() {
     let file_a = dir_a.join("notes.md");
     fs::write(&file_a, "# Notes A\nTask A specification").unwrap();
 
-    // Symlink targeting file A
     let symlink_file = workspace.join("symlink_notes.md");
     std::os::unix::fs::symlink(&file_a, &symlink_file).unwrap();
 
@@ -5026,7 +5018,6 @@ fn test_cli_explicit_file_same_input_resumption_and_symlink_equivalence() {
     perms.set_mode(0o755);
     fs::set_permissions(&fake_provider, perms).unwrap();
 
-    // Run 1: run file A
     let out1 = Command::new(bin)
         .current_dir(workspace)
         .env(
@@ -5056,7 +5047,6 @@ fn test_cli_explicit_file_same_input_resumption_and_symlink_equivalence() {
     let calls1 = fs::read_to_string(&calls_log).unwrap_or_default();
     assert_eq!(calls1.lines().count(), 1);
 
-    // Run 2: re-run file A with relative path (same input resumption)
     let out2 = Command::new(bin)
         .current_dir(workspace)
         .env(
@@ -5090,7 +5080,6 @@ fn test_cli_explicit_file_same_input_resumption_and_symlink_equivalence() {
         "Re-running file A must resume verified state without extra provider call"
     );
 
-    // Run 3: run via symlink targeting file A
     let out3 = Command::new(bin)
         .current_dir(workspace)
         .env(
@@ -5135,7 +5124,6 @@ fn test_cli_explicit_file_ambiguous_legacy_state_not_borrowed() {
     let active_dir = workspace.join("agent-work/log");
     fs::create_dir_all(&active_dir).unwrap();
 
-    // Pre-seed an ambiguous legacy directory without PATH provenance
     let legacy_dir = active_dir.join(".done/notes");
     fs::create_dir_all(&legacy_dir).unwrap();
     fs::write(legacy_dir.join(".verified"), "").unwrap();
@@ -5208,7 +5196,6 @@ fn test_cli_flow_discovery_reports_error_on_malformed_json() {
     let malformed_content = "{invalid json content\n";
     fs::write(&index_path, malformed_content).unwrap();
 
-    // 1. Subcommand: bare `flow`
     let out_bare = Command::new(bin)
         .current_dir(workspace)
         .env(
@@ -5245,7 +5232,6 @@ fn test_cli_flow_discovery_reports_error_on_malformed_json() {
         "Bare flow stdout must be empty on error"
     );
 
-    // 2. Subcommand: `flow --all`
     let out_flow_all = Command::new(bin)
         .current_dir(workspace)
         .env(
@@ -5284,7 +5270,6 @@ fn test_cli_flow_discovery_reports_error_on_malformed_json() {
         "flow --all must not report empty queue on parse failure"
     );
 
-    // 3. Flag: `--flow all`
     let out_flag_all = Command::new(bin)
         .current_dir(workspace)
         .env(
@@ -5323,7 +5308,6 @@ fn test_cli_flow_discovery_reports_error_on_malformed_json() {
         "--flow all must not report empty queue on parse failure"
     );
 
-    // Assert index content remained pristine
     let preserved = fs::read_to_string(&index_path).unwrap();
     assert_eq!(preserved, malformed_content);
 }
@@ -5427,7 +5411,6 @@ fn test_cli_flow_discovery_reports_error_on_inaccessible_index() {
         );
     }
 
-    // Restore permissions for cleanup
     perms.set_mode(0o644);
     let _ = fs::set_permissions(&index_path, perms);
 }
@@ -5441,7 +5424,6 @@ fn test_cli_flow_missing_and_empty_index_consistency() {
     let active_dir = workspace.join("agent-work/log");
     fs::create_dir_all(&active_dir).unwrap();
 
-    // 1. Missing index.json across all three discovery forms
     let out_bare_missing = Command::new(bin)
         .current_dir(workspace)
         .env(
@@ -5520,7 +5502,6 @@ fn test_cli_flow_missing_and_empty_index_consistency() {
         stdout_flag_all
     );
 
-    // 2. Valid empty [] index across all three discovery forms
     let index_path = active_dir.join("index.json");
     fs::write(&index_path, "[]\n").unwrap();
 
@@ -5693,7 +5674,6 @@ fn test_cli_provider_timeout_terminates_stalled_process_and_releases_claim() {
     let index_path = active_dir.join("index.json");
     TaskQueue::save_index(&index_path, &tasks).unwrap();
 
-    // Provider script that sleeps 10 seconds
     let fake_provider = workspace.join("fake-sleeping-qwen.sh");
     fs::write(
         &fake_provider,
@@ -5748,14 +5728,12 @@ fn test_cli_provider_timeout_terminates_stalled_process_and_releases_claim() {
         stderr
     );
 
-    // Verify claim lock is released
     let lock_file = t1_dir.join(".execution.lock");
     assert!(
         !lock_file.exists(),
         "Claim lockfile must be removed upon timeout"
     );
 
-    // Verify no verified sentinel and no completed status
     assert!(
         !t1_dir.join(".verified").exists(),
         "Verified marker must not exist after timeout"
@@ -5905,7 +5883,6 @@ fn test_cli_provider_timeout_precedence_and_zero_disable() {
     let index_path = active_dir.join("index.json");
     TaskQueue::save_index(&index_path, &tasks).unwrap();
 
-    // Sleeps for 2s (which would exceed the 1s env setting if not disabled by --timeout 0)
     let fake_provider = workspace.join("fake-qwen-sleep2.sh");
     fs::write(
         &fake_provider,
@@ -6016,14 +5993,12 @@ fn test_cli_provider_timeout_cascades_to_fallback() {
     let index_path = active_dir.join("index.json");
     TaskQueue::save_index(&index_path, &tasks).unwrap();
 
-    // Primary stalls
     let fake_primary = workspace.join("fake-primary-stall.sh");
     fs::write(&fake_primary, "#!/bin/sh\nsleep 15\n").unwrap();
     let mut perms = fs::metadata(&fake_primary).unwrap().permissions();
     perms.set_mode(0o755);
     fs::set_permissions(&fake_primary, perms).unwrap();
 
-    // Fallback succeeds immediately
     let fake_fallback = workspace.join("fake-fallback-fast.sh");
     fs::write(
         &fake_fallback,
@@ -6134,7 +6109,6 @@ fn test_cli_completion_fails_and_preserves_pending_sync_when_index_malformed() {
         stderr
     );
 
-    // Verify status.state contains INDEX_SYNC="pending" and STATUS="done"
     let state_content = fs::read_to_string(t99_dir.join("status.state")).unwrap();
     assert!(
         state_content.contains("INDEX_SYNC=\"pending\""),
@@ -6147,11 +6121,9 @@ fn test_cli_completion_fails_and_preserves_pending_sync_when_index_malformed() {
         state_content
     );
 
-    // Verify index.json was not mutated
     let preserved_index = fs::read_to_string(&index_path).unwrap();
     assert_eq!(preserved_index, malformed_bytes);
 
-    // Verify claim lock is released
     assert!(
         !t99_dir.join(".execution.lock").exists(),
         "Claim lockfile must be removed upon failure"
@@ -6235,7 +6207,6 @@ fn test_cli_completion_fails_when_index_inaccessible_permissions() {
     perms.set_mode(0o000);
     fs::set_permissions(&index_path, perms).unwrap();
 
-    // Skip test when running as root/superuser where 0o000 permissions are still readable
     if fs::read_to_string(&index_path).is_ok() {
         let mut reset_perms = fs::metadata(&index_path).unwrap().permissions();
         reset_perms.set_mode(0o644);
@@ -6272,7 +6243,6 @@ fn test_cli_completion_fails_when_index_inaccessible_permissions() {
         .output()
         .unwrap();
 
-    // Reset permissions so tmp_dir cleanup succeeds
     let mut reset_perms = fs::metadata(&index_path).unwrap().permissions();
     reset_perms.set_mode(0o644);
     let _ = fs::set_permissions(&index_path, reset_perms);
@@ -6302,7 +6272,6 @@ fn test_cli_completion_fails_in_verified_mode_when_index_malformed() {
     let index_path = active_dir.join("index.json");
     fs::write(&index_path, "invalid json\n").unwrap();
 
-    // Verified mode provider touches .verified
     let fake_qwen = workspace.join("fake-qwen-verified.sh");
     fs::write(
         &fake_qwen,
@@ -6348,7 +6317,6 @@ fn test_cli_completion_fails_in_verified_mode_when_index_malformed() {
         stderr
     );
 
-    // .verified exists from successful provider run
     assert!(
         t99_dir.join(".verified").exists(),
         ".verified file must be retained"
@@ -6386,7 +6354,6 @@ fn test_cli_completion_reconciliation_succeeds_after_index_repaired() {
     perms.set_mode(0o755);
     fs::set_permissions(&fake_qwen, perms).unwrap();
 
-    // First run fails at completion persistence
     let out1 = Command::new(bin)
         .current_dir(workspace)
         .env(
@@ -6413,7 +6380,6 @@ fn test_cli_completion_reconciliation_succeeds_after_index_repaired() {
     let calls1 = fs::read_to_string(&calls_log).unwrap_or_default();
     assert_eq!(calls1.lines().count(), 1);
 
-    // Repair the index
     let tasks = vec![TaskEntry {
         code: TaskCode::new("T99").unwrap(),
         slug: "recon".to_string(),
@@ -6446,7 +6412,6 @@ fn test_cli_completion_reconciliation_succeeds_after_index_repaired() {
     }];
     TaskQueue::save_index(&index_path, &tasks).unwrap();
 
-    // Second run reconciles completion without re-running provider
     let out2 = Command::new(bin)
         .current_dir(workspace)
         .env(
@@ -6477,7 +6442,6 @@ fn test_cli_completion_reconciliation_succeeds_after_index_repaired() {
     let stdout = String::from_utf8_lossy(&out2.stdout);
     assert!(stdout.contains("reconciling completion for T99-recon"));
 
-    // Verify provider was not called again
     let calls2 = fs::read_to_string(&calls_log).unwrap_or_default();
     assert_eq!(
         calls2.lines().count(),
@@ -6485,7 +6449,6 @@ fn test_cli_completion_reconciliation_succeeds_after_index_repaired() {
         "Provider must not be re-run during reconciliation"
     );
 
-    // Verify index is now COMPLETED and state is INDEX_SYNC="done"
     let updated = TaskQueue::load_index(&index_path).unwrap();
     assert_eq!(updated[0].status.lifecycle(), TaskStatus::Completed);
     let state_content = fs::read_to_string(t99_dir.join("status.state")).unwrap();
@@ -6620,7 +6583,6 @@ fn test_cli_inbox_missing_task_directory_reports_error_and_fails() {
         stderr
     );
 
-    // Verify index.json was not mutated
     let updated = TaskQueue::load_index(&index_path).unwrap();
     assert_eq!(updated[0].status.lifecycle(), TaskStatus::Pending);
 }
@@ -6832,12 +6794,10 @@ fn test_cli_inbox_mixed_valid_and_unresolved_tasks_executes_valid_and_fails() {
     let workspace = tmp_dir.path();
     let active_dir = workspace.join("agent-work/log");
 
-    // T1 has valid directory and requirement-spec.md
     let t1_dir = active_dir.join("T1-valid");
     fs::create_dir_all(&t1_dir).unwrap();
     fs::write(t1_dir.join("requirement-spec.md"), "# T1 Valid Spec\n").unwrap();
 
-    // T2 is missing its directory entirely
     let index_path = active_dir.join("index.json");
     let tasks = vec![
         TaskEntry {
@@ -6949,14 +6909,12 @@ fn test_cli_inbox_mixed_valid_and_unresolved_tasks_executes_valid_and_fails() {
         stderr
     );
 
-    // Verify T1 was executed and marked completed
     let updated = TaskQueue::load_index(&index_path).unwrap();
     let t1_entry = updated.iter().find(|t| t.code.as_str() == "T1").unwrap();
     let t2_entry = updated.iter().find(|t| t.code.as_str() == "T2").unwrap();
     assert_eq!(t1_entry.status.lifecycle(), TaskStatus::Completed);
     assert_eq!(t2_entry.status.lifecycle(), TaskStatus::Pending);
 
-    // Verify provider was called exactly once (for T1)
     let calls = fs::read_to_string(&calls_log).unwrap_or_default();
     assert_eq!(
         calls.lines().count(),
@@ -7043,10 +7001,8 @@ fn test_cli_inbox_unresolved_tasks_shield_provider_and_preserve_state() {
         .unwrap();
 
     assert!(!out.status.success());
-    // Zero provider invocations
     assert!(!calls_log.exists() || fs::read_to_string(&calls_log).unwrap().is_empty());
 
-    // Status preserved
     let updated = TaskQueue::load_index(&index_path).unwrap();
     assert_eq!(updated[0].status.lifecycle(), TaskStatus::TaskStarted);
 }
@@ -7116,7 +7072,6 @@ fn test_cli_provider_timeout_env_config_overflow_rejected_without_panic() {
     }];
     TaskQueue::save_index(&index_path, &tasks).unwrap();
 
-    // Create env file with overflowing timeout
     let env_file = workspace.join(".agent.env");
     fs::write(
         &env_file,
@@ -7169,10 +7124,8 @@ fn test_cli_provider_timeout_env_config_overflow_rejected_without_panic() {
         stderr
     );
 
-    // Ensure child was not spawned / provider was not called
     assert!(!calls_log.exists() || fs::read_to_string(&calls_log).unwrap().is_empty());
 
-    // Ensure claim lock is removed and task remains Pending
     assert!(!t1_dir.join(".execution.lock").exists());
     let updated = TaskQueue::load_index(&index_path).unwrap();
     assert_eq!(updated[0].status.lifecycle(), TaskStatus::Pending);
@@ -7336,7 +7289,6 @@ echo "OK"
     perms.set_mode(0o755);
     fs::set_permissions(&fake_qwen, perms).unwrap();
 
-    // Invoke dusky from parent workspace with relative `--repo-root project`
     let out = Command::new(bin)
         .current_dir(workspace)
         .env(
@@ -7428,7 +7380,6 @@ echo "OK"
     perms.set_mode(0o755);
     fs::set_permissions(&fake_qwen, perms).unwrap();
 
-    // Invoke dusky from parent workspace with relative `--repo-root project` and relative `--dir custom_queue`
     let out = Command::new(bin)
         .current_dir(workspace)
         .env(
@@ -7522,7 +7473,6 @@ echo "OK"
     perms.set_mode(0o755);
     fs::set_permissions(&fake_qwen, perms).unwrap();
 
-    // Invoke dusky from parent workspace with AGENT_REPO_ROOT=project
     let out = Command::new(bin)
         .current_dir(workspace)
         .env(
@@ -7783,7 +7733,6 @@ fn test_cli_explicit_file_reexecution_after_spec_change() {
     perms.set_mode(0o755);
     fs::set_permissions(&fake_qwen, perms).unwrap();
 
-    // 1. Initial run: provider executed once
     let out1 = Command::new(bin)
         .current_dir(workspace)
         .env(
@@ -7811,7 +7760,6 @@ fn test_cli_explicit_file_reexecution_after_spec_change() {
         "Provider should be called once on initial run"
     );
 
-    // 2. Second run without changing spec: provider bypassed via cached verification
     let out2 = Command::new(bin)
         .current_dir(workspace)
         .env(
@@ -7840,10 +7788,8 @@ fn test_cli_explicit_file_reexecution_after_spec_change() {
         "Provider should not be called again for unchanged spec"
     );
 
-    // 3. Modify specification content
     fs::write(&req_file, "Inspect module B and report failures.\n").unwrap();
 
-    // 4. Third run with revised spec: provider must be invoked again
     let out3 = Command::new(bin)
         .current_dir(workspace)
         .env(
@@ -7871,7 +7817,6 @@ fn test_cli_explicit_file_reexecution_after_spec_change() {
         "Provider must be invoked for the revised specification"
     );
 
-    // 5. Fourth run without changing revised spec: provider bypassed again
     let out4 = Command::new(bin)
         .current_dir(workspace)
         .env(
@@ -7923,7 +7868,6 @@ echo OK
     perms.set_mode(0o755);
     fs::set_permissions(&fake_qwen, perms).unwrap();
 
-    // 1. Initial good run succeeds
     let out1 = Command::new(bin)
         .current_dir(workspace)
         .env(
@@ -7941,10 +7885,8 @@ echo OK
         .unwrap();
     assert!(out1.status.success());
 
-    // 2. Revise spec to trigger failure
     fs::write(&req_file, "FAIL_PLEASE: modified requirements.\n").unwrap();
 
-    // 3. Second run must fail, not falsely report cached success
     let out2 = Command::new(bin)
         .current_dir(workspace)
         .env(
@@ -7988,8 +7930,6 @@ fn test_cli_explicit_file_legacy_unhashed_approval_reexecuted() {
     perms.set_mode(0o755);
     fs::set_permissions(&fake_qwen, perms).unwrap();
 
-    // Pre-populate isolated work directory with a legacy .verified marker (no .verified_spec_hash)
-    // Run once in single mode or manual directory setup
     let out1 = Command::new(bin)
         .current_dir(workspace)
         .env(
@@ -8009,19 +7949,16 @@ fn test_cli_explicit_file_legacy_unhashed_approval_reexecuted() {
     let calls1 = fs::read_to_string(&counter_file).unwrap().lines().count();
     assert_eq!(calls1, 1);
 
-    // Delete .verified_spec_hash to simulate a legacy pre-T47 state
     let active_dir = workspace.join("agent-work/log/.done");
     for entry in fs::read_dir(&active_dir).unwrap() {
         let path = entry.unwrap().path();
         if path.is_dir() {
             let hash_file = path.join(".verified_spec_hash");
             let _ = fs::remove_file(hash_file);
-            // Ensure .verified is present
             let _ = fs::write(path.join(".verified"), "");
         }
     }
 
-    // Run again with --review: legacy approval without hash provenance must re-execute
     let out2 = Command::new(bin)
         .current_dir(workspace)
         .env(
@@ -8057,7 +7994,6 @@ fn test_cli_explicit_file_mid_run_spec_change_invalidates_approval() {
 
     let counter_file = workspace.join("counter.txt");
     let fake_qwen = workspace.join("fake-qwen.sh");
-    // Provider mutates the spec file while running, touches .verified, and exits 0
     let script = format!(
         r#"#!/bin/sh
 echo call >> "{}"
@@ -8210,7 +8146,6 @@ esac
     perms.set_mode(0o755);
     fs::set_permissions(&fake_qwen, perms).unwrap();
 
-    // Run 1: Must fail because arbiter exits 1
     let out1 = Command::new(bin)
         .current_dir(workspace)
         .env(
@@ -8240,7 +8175,6 @@ esac
         "Arbiter must have executed during run 1"
     );
 
-    // Run 2: Retry with identical request.md
     let _out2 = Command::new(bin)
         .current_dir(workspace)
         .env(
@@ -8374,11 +8308,9 @@ fn test_cli_mcp_settings_preparation_preserves_private_permissions() {
     let tmp_dir = tempfile::tempdir().unwrap();
     let workspace = tmp_dir.path();
 
-    // Create .mcp.json in repo root
     let mcp_file = workspace.join(".mcp.json");
     fs::write(&mcp_file, r#"{"mcpServers": {}}"#).unwrap();
 
-    // Pre-create private .qwen/settings.json
     let qwen_dir = workspace.join(".qwen");
     fs::create_dir_all(&qwen_dir).unwrap();
     let qwen_settings = qwen_dir.join("settings.json");
@@ -8757,7 +8689,6 @@ fn test_cli_relative_provider_bin_two_stub_collision_executes_caller_stub() {
 
     let output_marker = caller_dir.join("marker.txt");
 
-    // Create caller stub: tools/fake-qwen
     let caller_stub = caller_dir.join("tools/fake-qwen");
     fs::create_dir_all(caller_stub.parent().unwrap()).unwrap();
     fs::write(
@@ -8773,7 +8704,6 @@ fn test_cli_relative_provider_bin_two_stub_collision_executes_caller_stub() {
     perms.set_mode(0o755);
     fs::set_permissions(&caller_stub, perms).unwrap();
 
-    // Create project stub: tools/fake-qwen
     let project_stub = project_dir.join("tools/fake-qwen");
     fs::create_dir_all(project_stub.parent().unwrap()).unwrap();
     fs::write(
@@ -8826,7 +8756,6 @@ fn test_cli_relative_provider_bin_repo_fallback_executes_repo_stub() {
 
     let output_marker = caller_dir.join("marker_repo.txt");
 
-    // Project stub only: tools/fake-qwen
     let project_stub = project_dir.join("tools/fake-qwen");
     fs::create_dir_all(project_stub.parent().unwrap()).unwrap();
     fs::write(
@@ -8982,7 +8911,6 @@ fn test_cli_repo_root_symlink_parent_selects_intended_repository() {
     fs::create_dir_all(&caller).unwrap();
     fs::create_dir_all(&caller_project).unwrap();
 
-    // Actual project index has T901 (intended)
     let actual_active = actual_project.join("agent-work/log");
     fs::create_dir_all(&actual_active).unwrap();
     let actual_tasks = vec![TaskEntry {
@@ -9017,7 +8945,6 @@ fn test_cli_repo_root_symlink_parent_selects_intended_repository() {
     }];
     TaskQueue::save_index(&actual_active.join("index.json"), &actual_tasks).unwrap();
 
-    // Caller project index has T902 (wrong)
     let caller_active = caller_project.join("agent-work/log");
     fs::create_dir_all(&caller_active).unwrap();
     let caller_tasks = vec![TaskEntry {
@@ -9100,13 +9027,11 @@ fn test_cli_repo_root_symlink_parent_non_existent_fails_with_actionable_error() 
 
     fs::create_dir_all(&actual_nested).unwrap();
     fs::create_dir_all(&caller).unwrap();
-    // Create caller/missing_target so that naive lexical collapse would find an existing dir!
     fs::create_dir_all(&caller_missing).unwrap();
 
     let link_path = caller.join("link");
     std::os::unix::fs::symlink(&actual_nested, &link_path).unwrap();
 
-    // actual/missing_target does NOT exist!
     let supplied_root = link_path.join("../missing_target");
 
     let out = Command::new(bin)
@@ -9227,7 +9152,6 @@ fn test_cli_historical_bug_report_does_not_falsely_defer_unverified_task() {
     let historical_bug = bugs_dir.join("T99-probe.md");
     fs::write(&historical_bug, "# Old Blocker Report for previous spec\n").unwrap();
 
-    // Stub that returns 0 without approving verification or writing decision
     let fake_qwen = workspace.join("fake-qwen.sh");
     let script = r#"#!/bin/sh
 exit 0
@@ -9267,7 +9191,6 @@ exit 0
         .output()
         .unwrap();
 
-    // Must fail because attempts were exhausted without verification or fresh arbiter deferral
     assert!(
         !out.status.success(),
         "Must exit non-zero on failure when arbiter did not run, despite historical bug report"
@@ -9292,7 +9215,6 @@ exit 0
         "status.state must NOT have NOTES='arbiter deferred'"
     );
 
-    // Historical blocker report must remain preserved
     assert!(
         historical_bug.is_file(),
         "Historical bug report must be preserved on disk"
@@ -9313,7 +9235,6 @@ fn test_cli_fresh_arbiter_deferred_decision_defers_and_records_provenance() {
     let spec_file = t99_dir.join("requirement-spec.md");
     fs::write(&spec_file, "# T99 Active Spec\n").unwrap();
 
-    // Stub that writes VERDICT=deferred into arbiter-decision.txt when called as arbiter
     let fake_qwen = workspace.join("fake-qwen.sh");
     let script = r#"#!/bin/sh
 if echo "$@" | grep -q "arbiter"; then
@@ -9382,7 +9303,6 @@ exit 0
         state_content
     );
 
-    // .deferred_spec_hash must be recorded
     let hash_file = t99_dir.join(".deferred_spec_hash");
     assert!(
         hash_file.is_file(),
@@ -9409,7 +9329,6 @@ fn test_cli_fresh_arbiter_continue_decision_does_not_defer() {
     let historical_bug = bugs_dir.join("T99-probe.md");
     fs::write(&historical_bug, "# Old Blocker Report\n").unwrap();
 
-    // Stub that writes VERDICT=continue into arbiter-decision.txt
     let fake_qwen = workspace.join("fake-qwen.sh");
     let script = r#"#!/bin/sh
 if echo "$@" | grep -q "arbiter"; then
@@ -9513,7 +9432,6 @@ fn test_cli_revised_spec_after_deferral_resumes_in_inbox() {
     }];
     TaskQueue::save_index(&index_path, &tasks).unwrap();
 
-    // Mark task as deferred on Revision 1
     let state_file = t99_dir.join("status.state");
     let state_body = format!(
         "STATUS=\"skipped\"\nUPDATED_AT=\"2026-11-08T00:00:00Z\"\nNOTES=\"arbiter deferred\"\nFILE=\"T99-probe\"\nPATH=\"{}\"\n",
@@ -9521,7 +9439,6 @@ fn test_cli_revised_spec_after_deferral_resumes_in_inbox() {
     );
     fs::write(&state_file, state_body).unwrap();
 
-    // Record deferred spec hash for Revision 1
     let rev1_bytes = fs::read(&spec_file).unwrap();
     let mut hash: u64 = 0xcbf29ce484222325;
     for &b in &rev1_bytes {
@@ -9533,7 +9450,6 @@ fn test_cli_revised_spec_after_deferral_resumes_in_inbox() {
 
     let calls_file = workspace.join("calls.log");
 
-    // Stub that touches .verified and logs calls
     let fake_qwen = workspace.join("fake-qwen.sh");
     let script = format!(
         r#"#!/bin/sh
@@ -9549,7 +9465,6 @@ exit 0
     perms.set_mode(0o755);
     fs::set_permissions(&fake_qwen, perms).unwrap();
 
-    // 1. Inbox drain with unchanged Revision 1 spec must skip the task
     let out = Command::new(bin)
         .current_dir(workspace)
         .env(
@@ -9577,14 +9492,12 @@ exit 0
         "Task must not run when specification is unchanged since deferral"
     );
 
-    // 2. Modify specification to Revision 2
     fs::write(
         &spec_file,
         "# T99 Spec Revision 2 — Revised requirements!\n",
     )
     .unwrap();
 
-    // Inbox drain must now detect revision, clear stale deferral state, and process the task
     let out2 = Command::new(bin)
         .current_dir(workspace)
         .env(
@@ -9631,48 +9544,19 @@ fn test_cli_flow_historical_pass_does_not_mask_current_review_fail() {
     let tmp = tempfile::tempdir().unwrap();
     let workspace = tmp.path();
 
-    // Initialise git repo in workspace
-    Command::new("git")
-        .args(["init"])
-        .current_dir(workspace)
-        .output()
-        .unwrap();
-    Command::new("git")
-        .args(["config", "user.name", "Test User"])
-        .current_dir(workspace)
-        .output()
-        .unwrap();
-    Command::new("git")
-        .args(["config", "user.email", "test@example.com"])
-        .current_dir(workspace)
-        .output()
-        .unwrap();
-    let dummy = workspace.join("init.txt");
-    fs::write(&dummy, "init").unwrap();
-    Command::new("git")
-        .args(["add", "init.txt"])
-        .current_dir(workspace)
-        .output()
-        .unwrap();
-    Command::new("git")
-        .args(["commit", "-m", "initial commit"])
-        .current_dir(workspace)
-        .output()
-        .unwrap();
+    init_git_repo(workspace);
 
     let active_dir = workspace.join("agent-work/log");
     let task_dir = active_dir.join("T90-review-masking");
     fs::create_dir_all(&task_dir).unwrap();
     fs::write(task_dir.join("requirement-spec.md"), "# T90\n").unwrap();
 
-    // Historical report with PASS
     fs::write(
         task_dir.join("review-report.md"),
         "# Historical Review\nverdict: pass\n",
     )
     .unwrap();
 
-    // index.json entry
     let index_file = active_dir.join("index.json");
     let index_content = r#"[
   {
@@ -9687,7 +9571,6 @@ fn test_cli_flow_historical_pass_does_not_mask_current_review_fail() {
 ]"#;
     fs::write(&index_file, index_content).unwrap();
 
-    // Fake provider that writes review-results.md with FAIL during review stage
     let fake_qwen = workspace.join("fake-qwen.sh");
     let script = r##"#!/bin/sh
 for arg in "$@"; do
@@ -9728,7 +9611,6 @@ exit 0
         String::from_utf8_lossy(&out.stderr)
     );
 
-    // Verify status.log records review failed
     let status_log = fs::read_to_string(task_dir.join("status.log")).unwrap_or_default();
     assert!(
         status_log.contains("review:"),
@@ -9745,7 +9627,6 @@ exit 0
         status_log
     );
 
-    // Task in index.json must NOT be completed
     let idx_after = fs::read_to_string(&index_file).unwrap_or_default();
     assert!(
         !idx_after.contains("COMPLETED"),
@@ -9766,7 +9647,6 @@ fn test_cli_flow_historical_pass_with_unmodified_review_fails() {
     fs::create_dir_all(&task_dir).unwrap();
     fs::write(task_dir.join("requirement-spec.md"), "# T91\n").unwrap();
 
-    // Historical report with PASS
     fs::write(
         task_dir.join("review-report.md"),
         "# Historical Review\nverdict: pass\n",
@@ -9787,7 +9667,6 @@ fn test_cli_flow_historical_pass_with_unmodified_review_fails() {
 ]"#;
     fs::write(&index_file, index_content).unwrap();
 
-    // Fake provider that exits 0 but touches/creates nothing
     let fake_qwen = workspace.join("fake-qwen.sh");
     fs::write(&fake_qwen, "#!/bin/sh\nexit 0\n").unwrap();
     use std::os::unix::fs::PermissionsExt;
@@ -9842,41 +9721,13 @@ fn test_cli_flow_current_review_pass_advances_to_completion() {
     let tmp = tempfile::tempdir().unwrap();
     let workspace = tmp.path();
 
-    // Initialise git repo in workspace
-    Command::new("git")
-        .args(["init"])
-        .current_dir(workspace)
-        .output()
-        .unwrap();
-    Command::new("git")
-        .args(["config", "user.name", "Test User"])
-        .current_dir(workspace)
-        .output()
-        .unwrap();
-    Command::new("git")
-        .args(["config", "user.email", "test@example.com"])
-        .current_dir(workspace)
-        .output()
-        .unwrap();
-    let dummy = workspace.join("init.txt");
-    fs::write(&dummy, "init").unwrap();
-    Command::new("git")
-        .args(["add", "init.txt"])
-        .current_dir(workspace)
-        .output()
-        .unwrap();
-    Command::new("git")
-        .args(["commit", "-m", "initial commit"])
-        .current_dir(workspace)
-        .output()
-        .unwrap();
+    init_git_repo(workspace);
 
     let active_dir = workspace.join("agent-work/log");
     let task_dir = active_dir.join("T92-review-pass");
     fs::create_dir_all(&task_dir).unwrap();
     fs::write(task_dir.join("requirement-spec.md"), "# T92\n").unwrap();
 
-    // Pre-existing historical report with FAIL
     fs::write(
         task_dir.join("review-report.md"),
         "# Historical Review\nverdict: fail\n",
@@ -9897,7 +9748,6 @@ fn test_cli_flow_current_review_pass_advances_to_completion() {
 ]"#;
     fs::write(&index_file, index_content).unwrap();
 
-    // Fake provider that overwrites review-report.md with PASS during review stage
     let fake_qwen = workspace.join("fake-qwen.sh");
     let script = r##"#!/bin/sh
 for arg in "$@"; do
@@ -9973,34 +9823,7 @@ fn test_cli_flow_zero_exit_without_commit_fails_commit_stage() {
     let tmp = tempfile::tempdir().unwrap();
     let workspace = tmp.path();
 
-    // Initialise git repo in workspace
-    Command::new("git")
-        .args(["init"])
-        .current_dir(workspace)
-        .output()
-        .unwrap();
-    Command::new("git")
-        .args(["config", "user.name", "Test User"])
-        .current_dir(workspace)
-        .output()
-        .unwrap();
-    Command::new("git")
-        .args(["config", "user.email", "test@example.com"])
-        .current_dir(workspace)
-        .output()
-        .unwrap();
-    let dummy = workspace.join("init.txt");
-    fs::write(&dummy, "init").unwrap();
-    Command::new("git")
-        .args(["add", "init.txt"])
-        .current_dir(workspace)
-        .output()
-        .unwrap();
-    Command::new("git")
-        .args(["commit", "-m", "initial commit"])
-        .current_dir(workspace)
-        .output()
-        .unwrap();
+    init_git_repo(workspace);
 
     let active_dir = workspace.join("agent-work/log");
     let task_dir = active_dir.join("T93-commit-evidence");
@@ -10021,7 +9844,6 @@ fn test_cli_flow_zero_exit_without_commit_fails_commit_stage() {
 ]"#;
     fs::write(&index_file, index_content).unwrap();
 
-    // Fake provider that succeeds on review with pass, but on commit stage does nothing
     let fake_qwen = workspace.join("fake-qwen.sh");
     let script = r##"#!/bin/sh
 for arg in "$@"; do
@@ -10096,34 +9918,7 @@ fn test_cli_flow_genuine_commit_advances_head_and_completes() {
     let tmp = tempfile::tempdir().unwrap();
     let workspace = tmp.path();
 
-    // Initialise git repo in workspace
-    Command::new("git")
-        .args(["init"])
-        .current_dir(workspace)
-        .output()
-        .unwrap();
-    Command::new("git")
-        .args(["config", "user.name", "Test User"])
-        .current_dir(workspace)
-        .output()
-        .unwrap();
-    Command::new("git")
-        .args(["config", "user.email", "test@example.com"])
-        .current_dir(workspace)
-        .output()
-        .unwrap();
-    let dummy = workspace.join("init.txt");
-    fs::write(&dummy, "init").unwrap();
-    Command::new("git")
-        .args(["add", "init.txt"])
-        .current_dir(workspace)
-        .output()
-        .unwrap();
-    Command::new("git")
-        .args(["commit", "-m", "initial commit"])
-        .current_dir(workspace)
-        .output()
-        .unwrap();
+    init_git_repo(workspace);
 
     let active_dir = workspace.join("agent-work/log");
     let task_dir = active_dir.join("T94-commit-genuine");
@@ -10144,7 +9939,6 @@ fn test_cli_flow_genuine_commit_advances_head_and_completes() {
 ]"#;
     fs::write(&index_file, index_content).unwrap();
 
-    // Fake provider that passes review and creates a real git commit on commit stage
     let fake_qwen = workspace.join("fake-qwen.sh");
     let script = r##"#!/bin/sh
 for arg in "$@"; do
@@ -10235,7 +10029,6 @@ fn test_cli_live_model_resolution_falls_back_when_usage_binary_fails() {
 ]"#;
     fs::write(&index_file, index_content).unwrap();
 
-    // A failing usage script that exits 1
     let fake_usage = workspace.join("failing-usage.sh");
     fs::write(
         &fake_usage,
@@ -10247,7 +10040,6 @@ fn test_cli_live_model_resolution_falls_back_when_usage_binary_fails() {
     perms.set_mode(0o755);
     fs::set_permissions(&fake_usage, perms).unwrap();
 
-    // Mock agy that records the model flag it received and writes pass review/commit
     let model_record = workspace.join("picked-model.txt");
     let fake_agy = workspace.join("fake-agy.sh");
     let script = format!(
@@ -10328,7 +10120,6 @@ fn test_cli_live_model_resolution_honours_configured_usage_binary() {
 ]"#;
     fs::write(&index_file, index_content).unwrap();
 
-    // Mock usage script that returns valid quota with a Claude Opus model
     let fake_usage = workspace.join("custom-usage.sh");
     let quota_json = r#"{
   "timestamp": "2026-11-08T00:00:00Z",
@@ -10356,7 +10147,6 @@ EOF
     perms.set_mode(0o755);
     fs::set_permissions(&fake_usage, perms).unwrap();
 
-    // Mock agy that supports `models` command and records `--model`
     let model_record = workspace.join("picked-model.txt");
     let fake_agy = workspace.join("fake-agy.sh");
     let script = format!(
@@ -10464,7 +10254,6 @@ fn test_cli_flow_subcommand_positional_all_executes_all_pending_tasks() {
 ]"#;
     fs::write(&index_file, index_content).unwrap();
 
-    // Mock runner that creates pass review report
     let fake_qwen = workspace.join("fake-qwen.sh");
     let script = r##"#!/bin/sh
 for arg in "$@"; do
@@ -10484,7 +10273,6 @@ exit 0
     perms.set_mode(0o755);
     fs::set_permissions(&fake_qwen, perms).unwrap();
 
-    // Call `dusky flow all` (positional "all")
     let out = Command::new(bin)
         .current_dir(workspace)
         .env(
@@ -10567,8 +10355,6 @@ fn test_cli_flow_in_flight_user_input_deferral_allows_queue_continuation() {
 ]"#;
     fs::write(&index_file, index_content).unwrap();
 
-    // Mock runner: when in T901, creates .waiting-answer file
-    // when in T902, creates pass review report and git commit no_change
     let fake_qwen = workspace.join("fake-qwen.sh");
     let script = r##"#!/bin/sh
 if printf '%s\n' "$AGENT_WORK_DIR" | grep -q "T901"; then
@@ -10592,7 +10378,6 @@ exit 0
     perms.set_mode(0o755);
     fs::set_permissions(&fake_qwen, perms).unwrap();
 
-    // Run `dusky flow all` with 0 cycle sleep for instantaneous timeout
     let out = Command::new(bin)
         .current_dir(workspace)
         .env(
@@ -10636,7 +10421,6 @@ exit 0
     assert_eq!(second["status"], "TASK_COMPLETED");
     assert_eq!(second["stage"], "TASK_COMPLETED");
 
-    // Also verify single task execution exits with code 2 on input timeout
     let out_single = Command::new(bin)
         .current_dir(workspace)
         .env(
@@ -10790,7 +10574,6 @@ fn test_cli_next_code_subcommand() {
     let active_dir = workspace.join("agent-work/log");
     fs::create_dir_all(&active_dir).unwrap();
 
-    // 1. In empty index, next-code is T1
     let out1 = Command::new(bin)
         .current_dir(workspace)
         .env(
@@ -10808,7 +10591,6 @@ fn test_cli_next_code_subcommand() {
     assert!(out1.status.success());
     assert_eq!(String::from_utf8_lossy(&out1.stdout).trim(), "T1");
 
-    // 2. With index entries T1 and T4, next-code is T5
     let index_file = active_dir.join("index.json");
     let tasks = vec![
         TaskEntry {
@@ -10901,7 +10683,6 @@ fn test_cli_new_subcommand_scaffolds_task_and_index() {
     let active_dir = workspace.join("agent-work/log");
     fs::create_dir_all(&active_dir).unwrap();
 
-    // 1. Create first task via `dusky new`
     let out = Command::new(bin)
         .current_dir(workspace)
         .env(
@@ -10948,7 +10729,6 @@ fn test_cli_new_subcommand_scaffolds_task_and_index() {
     assert!(status_content.contains("code: T1"));
     assert!(status_content.contains("status: complete"));
 
-    // 2. Verify `dusky list` immediately outputs T1
     let list_out = Command::new(bin)
         .current_dir(workspace)
         .env(
@@ -10964,7 +10744,6 @@ fn test_cli_new_subcommand_scaffolds_task_and_index() {
         .unwrap();
     assert_eq!(String::from_utf8_lossy(&list_out.stdout).trim(), "T1");
 
-    // 3. Create second task with synthesized title
     let out2 = Command::new(bin)
         .current_dir(workspace)
         .env(
@@ -11041,7 +10820,6 @@ fn test_telegram_mock_transport_intake_and_task_creation() {
     let mock_transport = MockTelegramTransport::new();
     let engine = IntakeEngine::new(&index_path, &active_dir);
 
-    // 1. Process create message
     let reply = engine
         .process_message(
             "Add distributed tracing telemetry with OpenTelemetry",
@@ -11053,20 +10831,17 @@ fn test_telegram_mock_transport_intake_and_task_creation() {
     assert!(reply.contains("Created task T1-add-distributed-tracing-telemetry-opentelemetry"));
     assert!(reply.contains("Status: TASK_CREATED"));
 
-    // Verify task workspace was created under active_dir
     let task_dir = active_dir.join("T1-add-distributed-tracing-telemetry-opentelemetry");
     assert!(task_dir.is_dir());
     assert!(task_dir.join("requirement-spec.md").is_file());
     assert!(task_dir.join("status.log").is_file());
 
-    // Transition to BACKLOG via approval
     let start_reply = engine
         .process_message("start T1", "2026-11-08T10:00:30Z")
         .unwrap()
         .expect("reply expected");
     assert!(start_reply.contains("transitioned to BACKLOG"));
 
-    // 2. Process list message
     let list_reply = engine
         .process_message("list", "2026-11-08T10:01:00Z")
         .unwrap()
@@ -11074,7 +10849,6 @@ fn test_telegram_mock_transport_intake_and_task_creation() {
     assert!(list_reply.contains("T1: add-distributed-tracing-telemetry-opentelemetry"));
     assert!(list_reply.contains("BACKLOG"));
 
-    // 3. Process waiting answer message
     fs::write(
         task_dir.join(".waiting-answer"),
         "Should it use gRPC or HTTP?",
@@ -11092,7 +10866,6 @@ fn test_telegram_mock_transport_intake_and_task_creation() {
         "T1: Use gRPC for traces"
     );
 
-    // 4. Verify mock transport dispatch
     let payload = TelegramMessagePayload {
         chat_id: "12345678".to_string(),
         text: reply,
@@ -11131,7 +10904,6 @@ fn test_response_excerpt_extraction_and_compound_notification() {
     let lines: Vec<String> = (1..=30).map(|i| format!("Output line {}", i)).collect();
     fs::write(&response_file, lines.join("\n")).unwrap();
 
-    // Verify format with excerpt
     let excerpt = fs::read_to_string(&response_file).unwrap();
     let compound = format!("T65 (done)\n---\n{}", excerpt);
     let formatted = format_telegram_notification(Some("done"), &compound, Some("test"), 500);
@@ -11153,7 +10925,6 @@ fn test_cli_doctor_text_and_json_modes() {
 
     let exe = env!("CARGO_BIN_EXE_dusky");
 
-    // 1. Text output via subcommand
     let text_out = Command::new(exe)
         .env_remove("BOT_TOKEN")
         .env_remove("AGENT_TELEGRAM_BOT_TOKEN")
@@ -11169,7 +10940,6 @@ fn test_cli_doctor_text_and_json_modes() {
     assert!(stdout_text.contains("task_index"));
     assert!(stdout_text.contains("Summary:"));
 
-    // 2. JSON output via subcommand
     let json_out = Command::new(exe)
         .env_remove("BOT_TOKEN")
         .env_remove("AGENT_TELEGRAM_BOT_TOKEN")
@@ -11190,7 +10960,6 @@ fn test_cli_doctor_text_and_json_modes() {
     assert!(report.is_success());
     assert!(report.ok_count > 0);
 
-    // 3. JSON output via flag
     let flag_out = Command::new(exe)
         .env_remove("BOT_TOKEN")
         .env_remove("AGENT_TELEGRAM_BOT_TOKEN")
@@ -11211,7 +10980,6 @@ fn test_cli_doctor_text_and_json_modes() {
         serde_json::from_str(&flag_json).expect("valid DoctorReport JSON from --doctor flag");
     assert!(flag_report.is_success());
 
-    // 4. Failure on non-existent workspace
     let non_existent = temp.path().join("does_not_exist");
     let err_out = Command::new(exe)
         .args(["doctor", "--repo-root", non_existent.to_str().unwrap()])
@@ -11231,7 +10999,6 @@ fn test_cli_new_with_created_flag_and_status() {
 
     let exe = env!("CARGO_BIN_EXE_dusky");
 
-    // 1. Scaffold task with --created
     let created_out = Command::new(exe)
         .env(
             "DUSKY_HOME",
@@ -11253,16 +11020,13 @@ fn test_cli_new_with_created_flag_and_status() {
     let stdout = String::from_utf8_lossy(&created_out.stdout);
     assert!(stdout.contains("Created task T1"));
 
-    // Verify task status in index.json is TASK_CREATED
     let index_content = fs::read_to_string(log_dir.join("index.json")).unwrap();
     assert!(index_content.contains("\"status\": \"TASK_CREATED\""));
 
-    // Verify status.log contains "status: created"
     let status_log =
         fs::read_to_string(log_dir.join("T1-task-with-created-flag").join("status.log")).unwrap();
     assert!(status_log.contains("status: created"));
 
-    // 2. Scaffold task with explicit --status created
     let status_out = Command::new(exe)
         .env(
             "DUSKY_HOME",
@@ -11316,7 +11080,6 @@ fn test_cli_serve_oneshot_health_endpoint() {
         .spawn()
         .expect("spawn dusky serve");
 
-    // Wait for oneshot server listener to accept connections within bounded deadline
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
     let mut stream = loop {
         match std::net::TcpStream::connect(format!("127.0.0.1:{port}")) {
@@ -11449,7 +11212,6 @@ fn test_t166_serve_background_port_zero_confirms_bound_url_and_handles_contentio
 
     let exe = env!("CARGO_BIN_EXE_dusky");
 
-    // 1. Background launch with ephemeral port 0 must wait for child readiness and report real port
     let out = Command::new(exe)
         .args([
             "--repo-root",
@@ -11483,7 +11245,6 @@ fn test_t166_serve_background_port_zero_confirms_bound_url_and_handles_contentio
         "banner must match published PID {daemon_pid}: {stdout}"
     );
 
-    // Ensure daemon is always stopped when test exits
     struct KillPidGuard(u32);
     impl Drop for KillPidGuard {
         fn drop(&mut self) {
@@ -11494,7 +11255,6 @@ fn test_t166_serve_background_port_zero_confirms_bound_url_and_handles_contentio
     }
     let _kill_guard = KillPidGuard(daemon_pid);
 
-    // Extract actual bound port from announced URL
     let listen_line = stdout
         .lines()
         .find(|l| l.contains("Listening on http://127.0.0.1:"))
@@ -11509,7 +11269,6 @@ fn test_t166_serve_background_port_zero_confirms_bound_url_and_handles_contentio
     let bound_port: u16 = port_str.parse().expect("valid bound port");
     assert_ne!(bound_port, 0, "announced port must be bound ephemeral port");
 
-    // Verify the announced listener responds immediately to /health
     let mut stream = std::net::TcpStream::connect(("127.0.0.1", bound_port))
         .expect("connect to confirmed background server");
     stream
@@ -11524,7 +11283,6 @@ fn test_t166_serve_background_port_zero_confirms_bound_url_and_handles_contentio
     assert!(resp_str.contains("HTTP/1.1 200 OK"), "got: {resp_str}");
     assert!(resp_str.contains("\"status\":\"ok\""), "got: {resp_str}");
 
-    // 2. Second launch in same workspace must report already running without changing PID file
     let out2 = Command::new(exe)
         .args([
             "--repo-root",
@@ -11560,7 +11318,6 @@ fn test_t166_serve_background_competing_bind_fails_without_writing_pid() {
     fs::create_dir_all(&active_dir).unwrap();
     fs::write(active_dir.join("index.json"), "[]\n").unwrap();
 
-    // Hold a port with an independent listener so child bind fails
     let busy_listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind busy port");
     let busy_port = busy_listener.local_addr().unwrap().port();
 
@@ -11675,7 +11432,6 @@ fn test_t254_stop_only_terminates_selected_workspace_server() {
     assert_ne!(pid1, pid2);
     assert_ne!(port1, port2);
 
-    // Stop workspace 1 ONLY
     let stop1 = Command::new(exe)
         .args([
             "--repo-root",
@@ -11697,7 +11453,6 @@ fn test_t254_stop_only_terminates_selected_workspace_server() {
         "ws1 stop must never mention ws2 PID {pid2}: {stop1_out}"
     );
 
-    // Workspace 1 records cleaned up
     assert!(!ws1
         .path()
         .join("agent-work")
@@ -11709,7 +11464,6 @@ fn test_t254_stop_only_terminates_selected_workspace_server() {
         .join("dusky-serve.instance.json")
         .exists());
 
-    // Workspace 2 server MUST still be alive, answering /health, with records intact
     assert!(ws2
         .path()
         .join("agent-work")
@@ -11732,7 +11486,6 @@ fn test_t254_stop_only_terminates_selected_workspace_server() {
     stream.read_to_string(&mut resp).unwrap();
     assert!(resp.contains("HTTP/1.1 200 OK"), "ws2 health: {resp}");
 
-    // Now stop workspace 2 cleanly
     let stop2 = Command::new(exe)
         .args([
             "--repo-root",
@@ -11776,7 +11529,6 @@ fn test_t254_stop_preserves_unrelated_process_and_copied_workspace_records() {
 
     let exe = env!("CARGO_BIN_EXE_dusky");
 
-    // 1. Spawn an unrelated live process (`sleep 30`) and write a legacy numeric PID file for ws1
     let mut unrelated = Command::new("sleep")
         .arg("30")
         .spawn()
@@ -11804,7 +11556,6 @@ fn test_t254_stop_preserves_unrelated_process_and_copied_workspace_records() {
     let _ = unrelated.wait();
     let _ = fs::remove_file(&ws1_pid_file);
 
-    // 2. Start a real server in ws1, copy its instance record into ws2, then run `dusky stop` on ws2
     let start1 = Command::new(exe)
         .args([
             "--repo-root",
@@ -11826,7 +11577,6 @@ fn test_t254_stop_preserves_unrelated_process_and_copied_workspace_records() {
         .parse()
         .unwrap();
 
-    // Copy ws1's instance record into ws2 to simulate a mismatched/copied record
     fs::copy(
         ws1.path()
             .join("agent-work")
@@ -11859,7 +11609,6 @@ fn test_t254_stop_preserves_unrelated_process_and_copied_workspace_records() {
         "copied record must not authorize stopping ws1: {stop_ws2_out}"
     );
 
-    // ws1 must still be alive and stoppable via its own workspace
     let stop_ws1 = Command::new(exe)
         .args([
             "--repo-root",
@@ -11888,7 +11637,6 @@ fn test_t255_cli_serve_isolates_sibling_queues_and_handles_legacy_attribution() 
 
     let exe = env!("CARGO_BIN_EXE_dusky");
 
-    // 1. Sibling queues under a shared parent use separate <queue>/dusky.db stores
     let root = tempfile::tempdir().expect("tempdir");
     let alpha = root.path().join("alpha");
     let beta = root.path().join("beta");
@@ -11975,7 +11723,6 @@ fn test_t255_cli_serve_isolates_sibling_queues_and_handles_legacy_attribution() 
     assert_eq!(alpha_store.query_tasks().unwrap()[0].slug, "alpha-work");
     assert_eq!(beta_store.query_tasks().unwrap()[0].slug, "beta-work");
 
-    // 2. Ambiguous legacy <parent>/dusky.db is preserved untouched and reported on stderr
     let ambig = tempfile::tempdir().expect("tempdir");
     let q_ambig = ambig.path().join("queue-a");
     fs::create_dir_all(&q_ambig).unwrap();
@@ -12031,7 +11778,6 @@ fn test_t289_cli_flow_attaches_playwright_mcp_only_on_ui_research_and_verify() {
     let tmp = tempfile::tempdir().unwrap();
     let workspace = tmp.path();
 
-    // Initialise minimal git repo so FlowEngine commit stage queries HEAD cleanly
     assert!(Command::new("git")
         .current_dir(workspace)
         .args(["init", "-q"])
@@ -12086,7 +11832,6 @@ fn test_t289_cli_flow_attaches_playwright_mcp_only_on_ui_research_and_verify() {
     fs::create_dir_all(&ui_task).unwrap();
     fs::create_dir_all(&non_ui_task).unwrap();
 
-    // UI task with research marker so all 7 stages (including research + verify) run
     fs::write(
         ui_task.join("requirement-spec.md"),
         "# T1 UI Modal Polish\nresearch: true\nImprove web UI modal layout and verify in browser.\n",
@@ -12098,7 +11843,6 @@ fn test_t289_cli_flow_attaches_playwright_mcp_only_on_ui_research_and_verify() {
     )
     .unwrap();
 
-    // Non-UI backend task (even with research: true, Playwright must remain excluded!)
     fs::write(
         non_ui_task.join("requirement-spec.md"),
         "# T2 Backend Math\nresearch: true\nRefactor pure Rust arithmetic parser in core library.\n",
@@ -12176,7 +11920,6 @@ exit 0
     perms.set_mode(0o755);
     fs::set_permissions(&fake_claude, perms).unwrap();
 
-    // 1. Run UI task T1
     let out_ui = Command::new(bin)
         .current_dir(workspace)
         .env(
@@ -12212,7 +11955,6 @@ exit 0
     assert!(stdout_ui.contains("excluding Playwright MCP for implement stage"));
     assert!(stdout_ui.contains("completed successfully ("));
 
-    // 2. Run Non-UI task T2
     let out_non_ui = Command::new(bin)
         .current_dir(workspace)
         .env(
@@ -12246,10 +11988,6 @@ exit 0
     let recorded = fs::read_to_string(&record_file).unwrap();
     let lines: Vec<&str> = recorded.lines().collect();
 
-    // T291 default smart per-stage MCP policy:
-    // - requirement, review, git-commit -> zero MCP servers (pw=no|fs=no)
-    // - design, implement -> non-Playwright MCP only (pw=no|fs=yes)
-    // - research, verify -> Playwright on demand for UI tasks (pw=yes|fs=yes), non-Playwright for non-UI (pw=no|fs=yes)
     assert!(
         lines.contains(&"T1-ui-modal-polish|requirement|pw=no|fs=no"),
         "{lines:?}"
@@ -12279,7 +12017,6 @@ exit 0
         "{lines:?}"
     );
 
-    // Non-UI task: Playwright excluded on EVERY stage; requirement/review/git-commit omit MCP entirely
     assert!(
         lines.contains(&"T2-backend-math|requirement|pw=no|fs=no"),
         "{lines:?}"
@@ -12309,7 +12046,6 @@ exit 0
         "{lines:?}"
     );
 
-    // T291 verified_tree_hash recorded in status.log on verify PASS
     let t1_status =
         dusky_core::StatusLog::load_from_file(&queue_dir.join("T1-ui-modal-polish/status.log"))
             .unwrap();
@@ -12318,7 +12054,6 @@ exit 0
         .expect("verified_tree_hash recorded on verify PASS");
     assert!(vhash.starts_with("sha256:"), "{vhash}");
 
-    // 3. Opt-in `--mcp-all-phases`: non-Playwright MCP attached on every phase including requirement/review/git-commit
     let t3_dir = queue_dir.join("T3-all-phases-opt-in");
     fs::create_dir_all(&t3_dir).unwrap();
     fs::write(
@@ -12372,14 +12107,12 @@ exit 0
         );
     }
 
-    // `--help` documents --mcp-all-phases and verified tree fast-path
     let help = Command::new(bin).arg("--help").output().unwrap();
     let help_text = String::from_utf8_lossy(&help.stdout);
     assert!(help_text.contains("--mcp-all-phases"));
     assert!(help_text.contains("AGENT_MCP_ALL_PHASES"));
     assert!(help_text.contains("Verified Tree Fast-Path"));
 
-    // Source .mcp.json never mutated
     assert_eq!(fs::read_to_string(&mcp_path).unwrap(), mcp_original);
 }
 
@@ -12394,7 +12127,6 @@ fn test_t290_cli_flow_session_mode_reuses_and_isolates_provider_sessions() {
     let queue_dir = workspace.join("agent-work/log");
     fs::create_dir_all(&queue_dir).unwrap();
 
-    // Initialise minimal git repo so git-commit stage verification works
     for args in [
         &["init"][..],
         &["config", "user.name", "Test"][..],
@@ -12425,7 +12157,6 @@ fn test_t290_cli_flow_session_mode_reuses_and_isolates_provider_sessions() {
     let counter_file = tmp.path().join("session-counter.txt");
     fs::write(&counter_file, "0").unwrap();
 
-    // Stub claude CLI that records `--resume`, `--output-format`, and emits JSON session_id when requested
     let claude_stub = tmp.path().join("claude-stub.sh");
     let script = format!(
         r#"#!/usr/bin/env bash
@@ -12502,7 +12233,6 @@ fi
     )
     .unwrap();
 
-    // Seed three tasks: T1 (build), T2 (plan-build), T3 (isolated)
     let index_json = serde_json::json!([
         {"code":"T1","slug":"mode-build","status":"PENDING","stage":"PENDING","priority":"HIGH","created":"2026-12-17T00:00:00Z","last_updated":"2026-12-17T00:00:00Z"},
         {"code":"T2","slug":"mode-plan-build","status":"PENDING","stage":"PENDING","priority":"HIGH","created":"2026-12-17T00:00:00Z","last_updated":"2026-12-17T00:00:00Z"},
@@ -12530,7 +12260,6 @@ fi
     let bin = env!("CARGO_BIN_EXE_dusky");
     let global_finops_db = tmp.path().join("global-finops.db");
 
-    // 1. `--help` documents --session-mode and all four modes
     let help = Command::new(bin).arg("--help").output().unwrap();
     assert!(help.status.success());
     let help_text = String::from_utf8_lossy(&help.stdout);
@@ -12538,7 +12267,6 @@ fi
     assert!(help_text.contains("plan-build"));
     assert!(help_text.contains("AGENT_SESSION_MODE"));
 
-    // 2. Invalid `--session-mode` fails fast
     let bad = Command::new(bin)
         .args([
             "--repo-root",
@@ -12557,7 +12285,6 @@ fi
     assert!(!bad.status.success());
     assert!(String::from_utf8_lossy(&bad.stderr).contains("--session-mode invalid"));
 
-    // 3. Run T1 in `build` mode
     let out_build = Command::new(bin)
         .env(dusky_core::FINOPS_DB_PATH_ENV, &global_finops_db)
         .args([
@@ -12582,7 +12309,6 @@ fi
         String::from_utf8_lossy(&out_build.stderr)
     );
 
-    // 4. Run T2 in `plan-build` mode
     let out_pb = Command::new(bin)
         .env(dusky_core::FINOPS_DB_PATH_ENV, &global_finops_db)
         .args([
@@ -12607,7 +12333,6 @@ fi
         String::from_utf8_lossy(&out_pb.stderr)
     );
 
-    // 5. Run T3 in `isolated` mode
     let out_iso = Command::new(bin)
         .env(dusky_core::FINOPS_DB_PATH_ENV, &global_finops_db)
         .args([
@@ -12635,8 +12360,6 @@ fi
     let recorded = fs::read_to_string(&record_file).unwrap();
     let lines: Vec<&str> = recorded.lines().collect();
 
-    // T1 (`build`): requirement starts prov-sess-1, design & implement resume prov-sess-1;
-    // gates run fresh (`resume=none`) while still capturing FinOps JSON (`fmt=json`).
     assert!(
         lines.contains(&"T1-mode-build|requirement|resume=none|fmt=json"),
         "{lines:?}"
@@ -12662,8 +12385,6 @@ fi
         "{lines:?}"
     );
 
-    // T2 (`plan-build`): requirement starts prov-sess-5, design resumes prov-sess-5,
-    // implement starts fresh; gates stay fresh (`resume=none`) with FinOps JSON (`fmt=json`).
     assert!(
         lines.contains(&"T2-mode-plan-build|requirement|resume=none|fmt=json"),
         "{lines:?}"
@@ -12689,8 +12410,6 @@ fi
         "{lines:?}"
     );
 
-    // T3 (`isolated`): every stage starts fresh (`resume=none`) without session reuse while
-    // capturing FinOps JSON (`fmt=json`).
     for stage in [
         "requirement",
         "design",
@@ -12705,8 +12424,6 @@ fi
         );
     }
 
-    // T293 end-to-end FinOps check: SQLite phase_logs must capture per-stage tokens and USD cost
-    // across all three tasks (6 stages * 3 tasks = 18 stage invocations).
     let db_path = workspace.join("agent-work/dusky.db");
     let store = dusky_core::SqliteStore::open(&db_path).expect("open flow sqlite db");
     let overview = store
@@ -12733,7 +12450,6 @@ fi
         Some("claude-sonnet-4-6")
     );
 
-    // Verify dual-write into global ~/.dusky/finops.db (overridden via DUSKY_FINOPS_DB_PATH)
     let global_store =
         dusky_core::GlobalFinOpsStore::open(&global_finops_db).expect("open global finops db");
     let global_ov = global_store
@@ -12789,7 +12505,6 @@ fn test_t292_cli_flow_caches_agy_model_and_evicts_on_mid_phase_rate_limit() {
     let agy_calls = tmp.path().join("agy-calls.log");
     let global_finops_db = tmp.path().join("global-finops.db");
 
-    // Stub antigravity-usage CLI: logs each `quota --json` probe and returns two healthy models
     let usage_stub = tmp.path().join("antigravity-usage-stub.sh");
     let usage_script = format!(
         r#"#!/usr/bin/env bash
@@ -12804,8 +12519,6 @@ EOF
     fs::write(&usage_stub, usage_script).unwrap();
     fs::set_permissions(&usage_stub, fs::Permissions::from_mode(0o755)).unwrap();
 
-    // Stub agy CLI: supports `models` listing and `-m <model> -p <prompt>`;
-    // when FAIL_IMPLEMENT_MODEL matches the selected model on implement, emits HTTP 429 rate-limit.
     let agy_stub = tmp.path().join("agy-stub.sh");
     let agy_script = format!(
         r#"#!/usr/bin/env bash
@@ -12897,7 +12610,6 @@ printf '{{"type":"result","session_id":"agy-sess-1","result":"ok"}}\n'
     let fake_home = tmp.path().join("home");
     fs::create_dir_all(&fake_home).unwrap();
 
-    // 1. Healthy 6-stage flow: quota probed ONCE across all 6 stages
     let out1 = Command::new(bin)
         .env("HOME", &fake_home)
         .env(dusky_core::FINOPS_DB_PATH_ENV, &global_finops_db)
@@ -12928,8 +12640,6 @@ printf '{{"type":"result","session_id":"agy-sess-1","result":"ok"}}\n'
     assert!(String::from_utf8_lossy(&out1.stdout)
         .contains("reusing per-run selection; skipping quota probe"));
 
-    // 2. Mid-phase rate-limit on implement: evicts cache, re-probes live (total 2 probes for T2),
-    // fails over to gemini-3-flash, and caches gemini-3-flash for verify/review/git-commit!
     fs::write(&quota_counter, "").unwrap();
     let out2 = Command::new(bin)
         .env("HOME", &fake_home)
@@ -12978,7 +12688,6 @@ printf '{{"type":"result","session_id":"agy-sess-1","result":"ok"}}\n'
         "{calls_log}"
     );
 
-    // 3. TTL=0 disables caching -> probes live on every stage (6 probes for 6 stages)
     fs::write(&quota_counter, "").unwrap();
     let out3 = Command::new(bin)
         .env("HOME", &fake_home)
@@ -13025,7 +12734,6 @@ fn test_t304_cli_flow_auto_decomposes_big_ticket_and_honours_opt_out() {
     fs::create_dir_all(&queue_dir).unwrap();
     fs::create_dir_all(&fake_home).unwrap();
 
-    // Seed git repo so commit stage in opt-out run succeeds.
     Command::new("git")
         .current_dir(workspace)
         .args(["init", "-b", "main"])
@@ -13053,7 +12761,6 @@ fn test_t304_cli_flow_auto_decomposes_big_ticket_and_honours_opt_out() {
         .output()
         .unwrap();
 
-    // T1: big-ticket initiative that auto-decomposes under default settings.
     let t1_dir = queue_dir.join("T1-big-platform-upgrade");
     fs::create_dir_all(&t1_dir).unwrap();
     fs::write(
@@ -13061,7 +12768,6 @@ fn test_t304_cli_flow_auto_decomposes_big_ticket_and_honours_opt_out() {
         "# T1: Big Platform Upgrade\nEffort: XL\nDecompose into cohesive sibling tasks.\n",
     )
     .unwrap();
-    // T2: identical big-ticket spec executed with --no-auto-decompose to verify opt-out.
     let t2_dir = queue_dir.join("T2-opt-out-big-task");
     fs::create_dir_all(&t2_dir).unwrap();
     fs::write(
@@ -13120,7 +12826,6 @@ echo "OK"
     perms.set_mode(0o755);
     fs::set_permissions(&fake_qwen, perms).unwrap();
 
-    // 1. Default auto-decompose ON: T1 decomposes into T3 -> T4 (verify task) and updates T1.blocked_by.
     let out1 = Command::new(bin)
         .env("HOME", &fake_home)
         .env(dusky_core::FINOPS_DB_PATH_ENV, &global_finops_db)
@@ -13162,7 +12867,6 @@ echo "OK"
         .join("T4-verify-upgrade/requirement-spec.md")
         .is_file());
 
-    // 2. Opt-out via --no-auto-decompose: T2 skips decomposition and runs the standard 6-stage flow.
     let out2 = Command::new(bin)
         .env("HOME", &fake_home)
         .env(dusky_core::FINOPS_DB_PATH_ENV, &global_finops_db)

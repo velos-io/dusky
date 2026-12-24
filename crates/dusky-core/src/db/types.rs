@@ -3,7 +3,6 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use thiserror::Error;
 
-/// Typed domain error returned by SQLite store mutation operations (repository and schedule CRUD).
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum StoreMutationError {
     #[error("{0}")]
@@ -28,7 +27,6 @@ pub struct TaskRunRecord {
     pub duration_ms: Option<i64>,
 }
 
-/// Record of an individual SDLC phase log within a task run.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PhaseLogRecord {
     pub id: i64,
@@ -43,7 +41,6 @@ pub struct PhaseLogRecord {
     pub duration_ms: Option<i64>,
 }
 
-/// Latest persisted text artifact from a task workspace, independent of run history.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskArtifact {
     pub path: String,
@@ -52,7 +49,6 @@ pub struct TaskArtifact {
     pub modified_ms: i64,
 }
 
-/// Parameters to start a new task execution run.
 #[derive(Debug, Clone)]
 pub struct NewRunParams<'a> {
     pub run_id: &'a str,
@@ -63,7 +59,6 @@ pub struct NewRunParams<'a> {
     pub started_at: &'a str,
 }
 
-/// Parameters to record a phase log entry.
 #[derive(Debug, Clone)]
 pub struct NewPhaseLogParams<'a> {
     pub run_id: &'a str,
@@ -77,7 +72,6 @@ pub struct NewPhaseLogParams<'a> {
     pub duration_ms: Option<i64>,
 }
 
-/// Record of operator steering commentary targeting subsequent phases.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PhaseCommentaryRecord {
     pub id: i64,
@@ -89,7 +83,6 @@ pub struct PhaseCommentaryRecord {
     pub consumed: bool,
 }
 
-/// Parameters to insert operator steering commentary.
 #[derive(Debug, Clone)]
 pub struct NewCommentaryParams<'a> {
     pub task_code: &'a str,
@@ -99,7 +92,6 @@ pub struct NewCommentaryParams<'a> {
     pub created_at: &'a str,
 }
 
-/// Summary metrics for an individual SDLC phase within a task run.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PhaseTimingSummary {
     pub phase: String,
@@ -110,7 +102,6 @@ pub struct PhaseTimingSummary {
     pub completed_at: Option<String>,
 }
 
-/// Aggregated execution analytics for a task across its runs.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskExecutionAnalytics {
     pub task_code: String,
@@ -120,7 +111,6 @@ pub struct TaskExecutionAnalytics {
     pub phase_timings: Vec<PhaseTimingSummary>,
 }
 
-/// Per-stage FinOps token and cost record returned by `/api/tasks/:code/finops`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FinOpsPhaseEntry {
     pub id: i64,
@@ -141,7 +131,6 @@ pub struct FinOpsPhaseEntry {
     pub started_at: String,
 }
 
-/// Aggregated FinOps summary for a single task across its recorded phases.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FinOpsTaskSummary {
     pub task_code: String,
@@ -159,7 +148,6 @@ pub struct FinOpsTaskSummary {
     pub last_activity: Option<String>,
 }
 
-/// Workspace-wide FinOps summary returned by `GET /api/finops`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FinOpsOverview {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -178,7 +166,6 @@ pub struct FinOpsOverview {
     pub tasks: Vec<FinOpsTaskSummary>,
 }
 
-/// Raw project-local FinOps row exported for synchronization into `~/.dusky/finops.db`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct FinOpsExportRow {
     pub run_id: String,
@@ -196,14 +183,12 @@ pub struct FinOpsExportRow {
     pub completed_at: Option<String>,
 }
 
-/// Detailed FinOps payload for a single task returned by `GET /api/tasks/:code/finops`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FinOpsTaskDetail {
     pub summary: FinOpsTaskSummary,
     pub phases: Vec<FinOpsPhaseEntry>,
 }
 
-/// Persistent record of a manual gate review or verdict override.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GateOverrideRecord {
     pub id: i64,
@@ -215,7 +200,6 @@ pub struct GateOverrideRecord {
     pub created_at: String,
 }
 
-/// Parameters to insert a manual gate review record.
 #[derive(Debug, Clone)]
 pub struct NewGateOverrideParams<'a> {
     pub task_code: &'a str,
@@ -226,7 +210,6 @@ pub struct NewGateOverrideParams<'a> {
     pub created_at: &'a str,
 }
 
-/// Persisted task lifecycle timestamps and cumulative blocked-state duration.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskLifecycleMetrics {
     pub created_at: Option<String>,
@@ -235,10 +218,8 @@ pub struct TaskLifecycleMetrics {
     pub blocked_duration_ms: i64,
 }
 
-/// Number of distinct pastel colours recycled across registered repositories.
 pub const REPO_PASTEL_PALETTE_LEN: usize = 7;
 
-/// Registered Git repository managed by dusky.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RepositoryRecord {
     pub id: String,
@@ -249,13 +230,8 @@ pub struct RepositoryRecord {
     pub created_at: String,
 }
 
-/// Minimum allowed schedule interval in minutes.
 pub const MIN_SCHEDULE_INTERVAL_MINUTES: u32 = 15;
 
-/// Schedule cadence specification for a recurring task template.
-///
-/// `utc_offset_minutes` uses standard signed UTC offset minutes (e.g. `+660` for `UTC+11`,
-/// `-300` for `UTC-5`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ScheduleCadence {
     pub kind: String,
@@ -281,7 +257,6 @@ fn default_schedule_day_of_week() -> u8 {
     1
 }
 
-/// Persisted scheduled task template (stored in SQLite `scheduled_tasks`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ScheduledTaskRecord {
     pub id: String,
@@ -302,7 +277,6 @@ pub struct ScheduledTaskRecord {
     pub updated_at: String,
 }
 
-/// Input payload for creating or updating a scheduled task template.
 #[derive(Debug, Clone)]
 pub struct UpsertScheduleInput {
     pub title: String,
@@ -316,7 +290,6 @@ pub struct UpsertScheduleInput {
     pub skip_if_active: bool,
 }
 
-/// Declarative entry persisted in `<active_dir>/scheduled.json`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ScheduledJsonEntry {
     pub id: String,
@@ -360,7 +333,6 @@ impl From<&ScheduledTaskRecord> for ScheduledJsonEntry {
     }
 }
 
-/// Root document structure for `<active_dir>/scheduled.json`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ScheduledJsonFile {
     #[serde(default = "default_scheduled_json_version")]
@@ -390,7 +362,6 @@ fn parse_hh_mm(raw: &str) -> std::result::Result<(u32, u32), String> {
     Ok((h, m))
 }
 
-/// Validate and normalise a schedule cadence, enforcing the 15-minute minimum interval.
 pub fn validate_and_normalise_cadence(
     cadence: &ScheduleCadence,
 ) -> std::result::Result<ScheduleCadence, String> {
@@ -468,7 +439,13 @@ pub fn validate_and_normalise_cadence(
     }
 }
 
-/// Compute the next UTC unix timestamp (seconds) strictly after `now_unix` for `cadence`.
+const SECONDS_PER_DAY: i64 = 86_400;
+const UNIX_EPOCH_THURSDAY_DOW: i64 = 4;
+
+fn day_of_week_from_unix_days(unix_days: i64) -> u8 {
+    (unix_days + UNIX_EPOCH_THURSDAY_DOW).rem_euclid(7) as u8
+}
+
 pub fn compute_next_run_unix_secs(now_unix: u64, cadence: &ScheduleCadence) -> u64 {
     let offset_secs = i64::from(cadence.utc_offset_minutes) * 60;
     match cadence.kind.as_str() {
@@ -479,25 +456,25 @@ pub fn compute_next_run_unix_secs(now_unix: u64, cadence: &ScheduleCadence) -> u
         "daily" => {
             let (h, m) = parse_hh_mm(&cadence.time_of_day).unwrap_or((9, 0));
             let local_now = (now_unix as i64).saturating_add(offset_secs);
-            let local_day_start = local_now.div_euclid(86_400) * 86_400;
+            let local_day_start = local_now.div_euclid(SECONDS_PER_DAY) * SECONDS_PER_DAY;
             let mut target_local = local_day_start + i64::from(h) * 3600 + i64::from(m) * 60;
             if target_local <= local_now {
-                target_local += 86_400;
+                target_local += SECONDS_PER_DAY;
             }
             target_local.saturating_sub(offset_secs).max(0) as u64
         }
         "weekly" => {
             let (h, m) = parse_hh_mm(&cadence.time_of_day).unwrap_or((9, 0));
             let local_now = (now_unix as i64).saturating_add(offset_secs);
-            let local_days = local_now.div_euclid(86_400);
-            // 1970-01-01 was Thursday (4 where 0=Sun..6=Sat).
-            let current_dow = (local_days + 4).rem_euclid(7) as u8;
+            let local_days = local_now.div_euclid(SECONDS_PER_DAY);
+            let current_dow = day_of_week_from_unix_days(local_days);
             let target_dow = cadence.day_of_week.min(6);
             let delta_days = i64::from((target_dow + 7 - current_dow) % 7);
-            let mut target_local =
-                (local_days + delta_days) * 86_400 + i64::from(h) * 3600 + i64::from(m) * 60;
+            let mut target_local = (local_days + delta_days) * SECONDS_PER_DAY
+                + i64::from(h) * 3600
+                + i64::from(m) * 60;
             if target_local <= local_now {
-                target_local += 7 * 86_400;
+                target_local += 7 * SECONDS_PER_DAY;
             }
             target_local.saturating_sub(offset_secs).max(0) as u64
         }
@@ -505,7 +482,6 @@ pub fn compute_next_run_unix_secs(now_unix: u64, cadence: &ScheduleCadence) -> u
     }
 }
 
-/// Compute the next ISO-8601 UTC timestamp strictly after `now_iso` for `cadence`.
 pub fn compute_next_run_iso(now_iso: &str, cadence: &ScheduleCadence) -> String {
     let now_unix =
         crate::traits::SystemClock::parse_iso8601_to_unix_secs(now_iso).unwrap_or_else(|| {
@@ -518,7 +494,6 @@ pub fn compute_next_run_iso(now_iso: &str, cadence: &ScheduleCadence) -> String 
     crate::traits::SystemClock::format_unix_secs(next_unix)
 }
 
-/// Expand a leading `~` or `~/` path prefix against the current user's home directory.
 pub fn expand_leading_tilde(raw_path: &str) -> std::result::Result<PathBuf, String> {
     let trimmed = raw_path.trim();
     if trimmed == "~" {
@@ -541,8 +516,6 @@ pub fn expand_leading_tilde(raw_path: &str) -> std::result::Result<PathBuf, Stri
     Ok(PathBuf::from(trimmed))
 }
 
-/// Validate that `raw_path` points to an existing Git project directory (containing `.git` file or dir),
-/// expanding a leading `~/` against the user's home directory, and return its canonicalised filesystem path.
 pub fn validate_git_repo_dir(raw_path: &str) -> std::result::Result<PathBuf, String> {
     let trimmed = raw_path.trim();
     if trimmed.is_empty() {
@@ -565,7 +538,6 @@ pub fn validate_git_repo_dir(raw_path: &str) -> std::result::Result<PathBuf, Str
         .map_err(|e| format!("failed to canonicalise repository path '{trimmed}': {e}"))
 }
 
-/// Derive a clean, bounded (`1..=64` chars) ASCII kebab-case task slug from a human title.
 pub fn derive_slug_from_title(title: &str) -> std::result::Result<String, String> {
     let mut slug = String::new();
     let mut last_dash = false;
@@ -599,14 +571,12 @@ pub(crate) fn repository_id_for_path(canonical_path: &str) -> String {
     format!("repo-{hash:016x}")
 }
 
-/// Persisted decomposition linkage and scope metadata for a task.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskDecompositionMeta {
     pub parent_code: Option<String>,
     pub scope: Option<String>,
 }
 
-/// Persistent runtime settings for Dusky Web Mode.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AppSettings {
     pub theme: String,
@@ -687,7 +657,6 @@ impl Default for AppSettings {
     }
 }
 
-/// Actionable diagnostic for a persisted lifecycle timestamp that failed strict validation.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InvalidLifecycleTimestamp {
     pub task_code: String,
@@ -696,14 +665,12 @@ pub struct InvalidLifecycleTimestamp {
     pub reason: String,
 }
 
-/// Detailed outcome of a recycle-bin retention purge pass.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct BinPurgeReport {
     pub purged: Vec<(String, String)>,
     pub skipped_invalid: Vec<InvalidLifecycleTimestamp>,
 }
 
-/// Detailed outcome of an automatic archival pass.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AutoArchiveReport {
     pub archived_count: usize,

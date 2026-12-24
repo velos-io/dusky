@@ -1,5 +1,3 @@
-//! Core task board, creation, lifecycle start/pause/resume, commentary, and inspection routes.
-
 use super::engine::HttpServer;
 use super::http::*;
 use super::process_tree::terminate_process_tree;
@@ -8,6 +6,15 @@ use crate::error::OrchestratorError;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+
+#[derive(Default)]
+struct ReconciledTaskPatch {
+    status: Option<crate::model::TaskStatus>,
+    paused: Option<bool>,
+    pid: Option<Option<u32>>,
+    started_at: Option<String>,
+    archived: Option<(bool, Option<String>)>,
+}
 
 impl HttpServer {
     fn parse_clarification_commentary(raw: &str) -> (Option<String>, String) {
@@ -191,6 +198,112 @@ impl HttpServer {
         history
     }
 
+    fn purge_expired_recycle_bin(store: &crate::db::SqliteStore, active_dir: &Path, now_secs: u64) {
+        let Ok(purged) = store.purge_expired_bin(7, now_secs) else {
+            return;
+        };
+        let bin_dir = active_dir.join(".bin");
+        for (code, _) in purged {
+            let prefix = format!("{}-", code.to_ascii_uppercase());
+            if let Ok(entries) = std::fs::read_dir(&bin_dir) {
+                for entry in entries.flatten() {
+                    let name = entry.file_name().to_string_lossy().to_string();
+                    if name.eq_ignore_ascii_case(&code)
+                        || name.to_ascii_uppercase().starts_with(&prefix)
+                    {
+                        let _ = std::fs::remove_dir_all(entry.path());
+                    }
+                }
+            }
+        }
+    }
+
+    fn run_scheduled_housekeeping(
+        store: &crate::db::SqliteStore,
+        active_dir: &Path,
+        repo_meta: Option<&crate::db::RepositoryRecord>,
+        now_secs: u64,
+        now_iso: &str,
+    ) {
+        let app_settings = store.get_app_settings().unwrap_or_default();
+        if app_settings.auto_archive && app_settings.archive_days > 0 {
+            let _ = store.archive_completed_tasks_older_than(
+                app_settings.archive_days,
+                now_secs,
+                now_iso,
+            );
+        }
+
+        if app_settings.auto_cleanup_worktrees && app_settings.worktree_cleanup_days > 0 {
+            if let Some(repo) = repo_meta {
+                let repo_path = Path::new(&repo.path);
+                let slot_dirs = Self::collect_global_slot_dirs(
+                    Some(store),
+                    Some(active_dir),
+                    Some(repo_path),
+                    None,
+                );
+                let _ = crate::worktree_cleanup::sweep_merged_worktrees(
+                    repo_path,
+                    &slot_dirs,
+                    app_settings.worktree_cleanup_days,
+                    now_secs,
+                );
+            }
+        }
+    }
+
+    fn filter_soft_deleted_tasks(
+        store: &crate::db::SqliteStore,
+        tasks: &mut Vec<crate::model::TaskEntry>,
+    ) -> std::collections::HashSet<crate::model::TaskCode> {
+        let Ok(bin_tasks) = store.query_bin_tasks() else {
+            return std::collections::HashSet::new();
+        };
+        let bin_set: std::collections::HashSet<_> = bin_tasks.into_iter().map(|t| t.code).collect();
+        let before_len = tasks.len();
+        tasks.retain(|t| !bin_set.contains(&t.code));
+        if tasks.len() != before_len {
+            bin_set
+        } else {
+            std::collections::HashSet::new()
+        }
+    }
+
+    fn sync_archived_and_started_from_db(
+        store: &crate::db::SqliteStore,
+        tasks: &mut [crate::model::TaskEntry],
+        patches: &mut std::collections::HashMap<crate::model::TaskCode, ReconciledTaskPatch>,
+    ) -> bool {
+        let Ok(db_tasks) = store.query_tasks() else {
+            return false;
+        };
+        let synced_map: std::collections::HashMap<_, _> = db_tasks
+            .into_iter()
+            .map(|t| (t.code.clone(), (t.archived, t.archived_at, t.started_at)))
+            .collect();
+        let mut changed = false;
+        for t in tasks.iter_mut() {
+            if let Some((archived, archived_at, db_started_at)) = synced_map.get(&t.code) {
+                if t.archived != *archived {
+                    t.archived = *archived;
+                    t.archived_at = archived_at.clone();
+                    changed = true;
+                    patches.entry(t.code.clone()).or_default().archived =
+                        Some((*archived, archived_at.clone()));
+                }
+                if t.started_at.is_none() {
+                    if let Some(ts) = db_started_at {
+                        t.started_at = Some(ts.clone());
+                        changed = true;
+                        patches.entry(t.code.clone()).or_default().started_at = Some(ts.clone());
+                    }
+                }
+            }
+        }
+        changed
+    }
+
     pub(super) fn collect_board_tasks_for_dir(
         dir: &Path,
         db: Option<&crate::db::SqliteStore>,
@@ -209,14 +322,6 @@ impl HttpServer {
         }
         let slots_dir = crate::slot::SlotManager::slots_dir(dir);
         let active_slots = crate::slot::SlotManager::clean_stale_slots(&slots_dir);
-        #[derive(Default)]
-        struct ReconciledTaskPatch {
-            status: Option<crate::model::TaskStatus>,
-            paused: Option<bool>,
-            pid: Option<Option<u32>>,
-            started_at: Option<String>,
-            archived: Option<(bool, Option<String>)>,
-        }
         let mut index_changed = false;
         let mut patches: std::collections::HashMap<crate::model::TaskCode, ReconciledTaskPatch> =
             std::collections::HashMap::new();
@@ -342,93 +447,23 @@ impl HttpServer {
 
         if sync_db {
             if let Some(store) = db {
-                // 1. Run 7-day retention purge on the bin
                 let clock = crate::traits::SystemClock::new();
                 use crate::traits::Clock;
                 let now_iso = clock.now_iso8601();
                 let now_secs =
                     crate::traits::SystemClock::parse_iso8601_to_unix_secs(&now_iso).unwrap_or(0);
-                if let Ok(purged) = store.purge_expired_bin(7, now_secs) {
-                    let bin_dir = dir.join(".bin");
-                    for (code, _) in purged {
-                        if let Ok(entries) = std::fs::read_dir(&bin_dir) {
-                            for entry in entries.flatten() {
-                                let name = entry.file_name().to_string_lossy().to_string();
-                                if name.eq_ignore_ascii_case(&code)
-                                    || name
-                                        .to_ascii_uppercase()
-                                        .starts_with(&format!("{}-", code.to_ascii_uppercase()))
-                                {
-                                    let _ = std::fs::remove_dir_all(entry.path());
-                                }
-                            }
-                        }
-                    }
+
+                Self::purge_expired_recycle_bin(store, dir, now_secs);
+                Self::run_scheduled_housekeeping(store, dir, repo_meta, now_secs, &now_iso);
+
+                let removed = Self::filter_soft_deleted_tasks(store, &mut tasks);
+                if !removed.is_empty() {
+                    index_changed = true;
+                    removed_bin_codes = removed;
                 }
 
-                // 2. Auto-archive completed tasks older than archive_days if enabled
-                let app_settings = store.get_app_settings().unwrap_or_default();
-                if app_settings.auto_archive && app_settings.archive_days > 0 {
-                    let _ = store.archive_completed_tasks_older_than(
-                        app_settings.archive_days,
-                        now_secs,
-                        &now_iso,
-                    );
-                }
-
-                if app_settings.auto_cleanup_worktrees && app_settings.worktree_cleanup_days > 0 {
-                    if let Some(repo) = repo_meta {
-                        let repo_path = Path::new(&repo.path);
-                        let slot_dirs =
-                            Self::collect_global_slot_dirs(db, Some(dir), Some(repo_path), None);
-                        let _ = crate::worktree_cleanup::sweep_merged_worktrees(
-                            repo_path,
-                            &slot_dirs,
-                            app_settings.worktree_cleanup_days,
-                            now_secs,
-                        );
-                    }
-                }
-
-                // 3. Filter out any soft-deleted tasks from index
-                if let Ok(bin_tasks) = store.query_bin_tasks() {
-                    let bin_set: std::collections::HashSet<_> =
-                        bin_tasks.into_iter().map(|t| t.code).collect();
-                    let before_len = tasks.len();
-                    tasks.retain(|t| !bin_set.contains(&t.code));
-                    if tasks.len() != before_len {
-                        index_changed = true;
-                        removed_bin_codes = bin_set;
-                    }
-                }
-
-                // 4. Sync archived status and durable started_at from SQLite into memory tasks / index.json
-                if let Ok(db_tasks) = store.query_tasks() {
-                    let synced_map: std::collections::HashMap<_, _> = db_tasks
-                        .into_iter()
-                        .map(|t| (t.code.clone(), (t.archived, t.archived_at, t.started_at)))
-                        .collect();
-                    for t in tasks.iter_mut() {
-                        if let Some((archived, archived_at, db_started_at)) =
-                            synced_map.get(&t.code)
-                        {
-                            if t.archived != *archived {
-                                t.archived = *archived;
-                                t.archived_at = archived_at.clone();
-                                index_changed = true;
-                                patches.entry(t.code.clone()).or_default().archived =
-                                    Some((*archived, archived_at.clone()));
-                            }
-                            if t.started_at.is_none() {
-                                if let Some(ts) = db_started_at {
-                                    t.started_at = Some(ts.clone());
-                                    index_changed = true;
-                                    patches.entry(t.code.clone()).or_default().started_at =
-                                        Some(ts.clone());
-                                }
-                            }
-                        }
-                    }
+                if Self::sync_archived_and_started_from_db(store, &mut tasks, &mut patches) {
+                    index_changed = true;
                 }
             }
         }

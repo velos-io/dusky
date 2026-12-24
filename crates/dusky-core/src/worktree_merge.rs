@@ -1,5 +1,3 @@
-//! Post-commit rebase, fast-forward merge into `main`, and `task.json` → `index.json` reconciliation.
-
 use crate::dusky_home::{
     log_dir_for_named_worktree, log_dir_for_named_worktree_with, project_home_dir_for_repo_with,
     DEFAULT_WORKTREE,
@@ -13,7 +11,6 @@ use std::fs::{self, OpenOptions};
 use std::path::{Path, PathBuf};
 
 pub const MERGE_LOCK_FILE: &str = ".merge.lock";
-/// `user_input` token when merge is blocked by a dirty `main` checkout (surfaced as ATTN in the UI).
 pub const MAIN_DIRTY_ATTN_USER_INPUT: &str =
     "ATTN: uncommitted changes on main — commit or stash before merge";
 
@@ -157,9 +154,79 @@ fn git_head_in(worktree_path: &Path) -> Result<String> {
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
-/// Runs optional rebase/merge for a committed worktree task and reconciles `task.json` into main `index.json`.
-///
-/// Caller must ensure `git-commit` has completed; holds `~/.dusky/{project}/.merge.lock` for the duration.
+fn ensure_main_index_file(repo_main: &Path, dusky_home_override: Option<&Path>) -> Result<PathBuf> {
+    let main_log =
+        log_dir_for_named_worktree_with(repo_main, DEFAULT_WORKTREE, dusky_home_override);
+    let main_index = main_log.join("index.json");
+    if !main_index.is_file() {
+        fs::write(&main_index, "[]").map_err(|source| OrchestratorError::Io {
+            context: format!("initialising {}", main_index.display()),
+            source,
+        })?;
+    }
+    Ok(main_index)
+}
+
+fn record_and_persist(main_index: &Path, doc: &WorktreeTaskDocument) -> Result<()> {
+    reconcile_task_to_main_index(main_index, doc)?;
+    persist_worktree_document(doc)
+}
+
+fn handle_rebase_conflict(
+    worktree_path: &Path,
+    main_index: &Path,
+    doc: &mut WorktreeTaskDocument,
+    merge_on_complete: bool,
+) -> Result<PostCommitWorktreeOutcome> {
+    let conflicts = conflicting_files(worktree_path);
+    log_rebase_conflict(worktree_path, &conflicts);
+    let _ = run_git(worktree_path, &["rebase", "--abort"]);
+    doc.task.status = TaskStatus::RebaseConflict;
+    doc.task.paused = true;
+    doc.task.user_input = None;
+    doc.rebase_on_complete = true;
+    doc.merge_on_complete = merge_on_complete;
+    record_and_persist(main_index, doc)?;
+    Ok(PostCommitWorktreeOutcome::RebaseConflict)
+}
+
+fn merge_rebased_branch(
+    repo_main: &Path,
+    branch: &str,
+    main_index: &Path,
+    doc: &mut WorktreeTaskDocument,
+    now_iso: &str,
+) -> Result<PostCommitWorktreeOutcome> {
+    if !porcelain_clean(repo_main)? {
+        doc.task.paused = true;
+        doc.task.user_input = Some(MAIN_DIRTY_ATTN_USER_INPUT.to_string());
+        doc.merge_on_complete = true;
+        doc.rebase_on_complete = true;
+        record_and_persist(main_index, doc)?;
+        return Ok(PostCommitWorktreeOutcome::MainDirtyHold);
+    }
+
+    let merge = run_git(repo_main, &["merge", "--ff-only", branch])?;
+    if !merge.status.success() {
+        return Err(OrchestratorError::TaskInputInvalid {
+            path: repo_main.to_path_buf(),
+            reason: format!(
+                "git merge --ff-only {branch} failed: {}",
+                String::from_utf8_lossy(&merge.stderr)
+            ),
+        });
+    }
+    doc.merged_at = Some(now_iso.to_string());
+    doc.task.merged_at = Some(now_iso.to_string());
+    doc.task.status = TaskStatus::TaskCompleted;
+    doc.task.paused = false;
+    doc.task.user_input = None;
+    doc.rebase_on_complete = true;
+    doc.merge_on_complete = true;
+    record_and_persist(main_index, doc)?;
+    Ok(PostCommitWorktreeOutcome::Merged)
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn post_commit_worktree_flow(
     repo_main: &Path,
@@ -185,15 +252,7 @@ pub fn post_commit_worktree_flow(
             source,
         })?;
 
-    let main_log =
-        log_dir_for_named_worktree_with(repo_main, DEFAULT_WORKTREE, dusky_home_override);
-    let main_index = main_log.join("index.json");
-    if !main_index.is_file() {
-        fs::write(&main_index, "[]").map_err(|source| OrchestratorError::Io {
-            context: format!("initialising {}", main_index.display()),
-            source,
-        })?;
-    }
+    let main_index = ensure_main_index_file(repo_main, dusky_home_override)?;
 
     doc.task.last_updated = now_iso.to_string();
     if let Ok(head) = git_head_in(worktree_path) {
@@ -207,76 +266,35 @@ pub fn post_commit_worktree_flow(
             doc.task.status = TaskStatus::TaskCompleted;
             doc.task.paused = false;
         }
-        reconcile_task_to_main_index(&main_index, doc)?;
-        persist_worktree_document(doc)?;
+        record_and_persist(&main_index, doc)?;
         return Ok(PostCommitWorktreeOutcome::SkippedRebaseDisabled);
     }
 
     if doc.task.status == TaskStatus::RebaseConflict {
-        reconcile_task_to_main_index(&main_index, doc)?;
-        persist_worktree_document(doc)?;
+        record_and_persist(&main_index, doc)?;
         return Ok(PostCommitWorktreeOutcome::RebaseConflict);
     }
 
     let onto = rebase_onto_ref(repo_main)?;
     let rebase = run_git(worktree_path, &["rebase", &onto])?;
     if !rebase.status.success() {
-        let conflicts = conflicting_files(worktree_path);
-        log_rebase_conflict(worktree_path, &conflicts);
-        let _ = run_git(worktree_path, &["rebase", "--abort"]);
-        doc.task.status = TaskStatus::RebaseConflict;
-        doc.task.paused = true;
-        doc.task.user_input = None;
-        doc.rebase_on_complete = true;
-        doc.merge_on_complete = merge_on_complete;
-        reconcile_task_to_main_index(&main_index, doc)?;
-        persist_worktree_document(doc)?;
-        return Ok(PostCommitWorktreeOutcome::RebaseConflict);
+        return handle_rebase_conflict(worktree_path, &main_index, doc, merge_on_complete);
     }
 
     if let Ok(head) = git_head_in(worktree_path) {
         doc.task.commit = Some(head);
     }
 
-    let mut outcome = PostCommitWorktreeOutcome::Rebased;
-
     if merge_on_complete {
-        if !porcelain_clean(repo_main)? {
-            doc.task.paused = true;
-            doc.task.user_input = Some(MAIN_DIRTY_ATTN_USER_INPUT.to_string());
-            doc.merge_on_complete = true;
-            doc.rebase_on_complete = true;
-            reconcile_task_to_main_index(&main_index, doc)?;
-            persist_worktree_document(doc)?;
-            return Ok(PostCommitWorktreeOutcome::MainDirtyHold);
-        }
-
-        let merge = run_git(repo_main, &["merge", "--ff-only", branch])?;
-        if !merge.status.success() {
-            return Err(OrchestratorError::TaskInputInvalid {
-                path: repo_main.to_path_buf(),
-                reason: format!(
-                    "git merge --ff-only {branch} failed: {}",
-                    String::from_utf8_lossy(&merge.stderr)
-                ),
-            });
-        }
-        doc.merged_at = Some(now_iso.to_string());
-        doc.task.merged_at = Some(now_iso.to_string());
-        doc.task.status = TaskStatus::TaskCompleted;
-        doc.task.paused = false;
-        doc.task.user_input = None;
-        outcome = PostCommitWorktreeOutcome::Merged;
-    } else {
-        doc.task.status = TaskStatus::TaskCompleted;
-        doc.task.paused = false;
+        return merge_rebased_branch(repo_main, branch, &main_index, doc, now_iso);
     }
 
+    doc.task.status = TaskStatus::TaskCompleted;
+    doc.task.paused = false;
     doc.rebase_on_complete = true;
-    doc.merge_on_complete = merge_on_complete;
-    reconcile_task_to_main_index(&main_index, doc)?;
-    persist_worktree_document(doc)?;
-    Ok(outcome)
+    doc.merge_on_complete = false;
+    record_and_persist(&main_index, doc)?;
+    Ok(PostCommitWorktreeOutcome::Rebased)
 }
 
 fn task_folder_name(doc: &WorktreeTaskDocument) -> String {
@@ -332,7 +350,6 @@ fn should_run_post_commit(doc: &WorktreeTaskDocument, worktree_head: &str) -> bo
     doc.task.commit.as_deref() != Some(worktree_head)
 }
 
-/// Reconcile all worktree `task.json` rows for a repo after `git-commit` (rebase/merge/index upsert).
 pub fn reconcile_worktree_tasks_for_repo(
     repo_main: &Path,
     now_iso: &str,

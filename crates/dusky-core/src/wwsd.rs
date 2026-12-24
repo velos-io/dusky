@@ -1,10 +1,3 @@
-//! Global "What Would Self Do?" (WWSD) preference store (`~/.dusky/wwsd`).
-//!
-//! Stores promoted operator decisions and standing guidance in a human-readable
-//! Markdown file with owner-only (`0600`) permissions and atomic replacement.
-//! Tests may override the target path via `DUSKY_WWSD_PATH` so the user's real
-//! `~/.dusky/wwsd` is never touched.
-
 use crate::error::{OrchestratorError, Result};
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File, OpenOptions};
@@ -14,16 +7,13 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-/// Maximum WWSD file size read into memory (1 MiB).
 const MAX_WWSD_FILE_BYTES: u64 = 1024 * 1024;
 const WWSD_LOCK_TIMEOUT: Duration = Duration::from_secs(5);
 static WWSD_PROCESS_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 static WWSD_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
-/// Environment variable overriding the default `~/.dusky/wwsd` file path.
 pub const WWSD_PATH_ENV: &str = "DUSKY_WWSD_PATH";
 
-/// Maximum UTF-8 byte length injected from `~/.dusky/wwsd` into a stage prompt.
 pub const MAX_WWSD_PROMPT_BYTES: usize = 8192;
 
 const WWSD_HEADER: &str = "\
@@ -32,7 +22,6 @@ const WWSD_HEADER: &str = "\
 Standing operator preferences and promoted decisions applied automatically to Dusky agent prompts.
 ";
 
-/// A single promoted entry recorded in the WWSD file.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WwsdEntry {
     pub timestamp: String,
@@ -43,15 +32,12 @@ pub struct WwsdEntry {
     pub decision: String,
 }
 
-/// Result returned when promoting a decision into WWSD.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WwsdPromoteOutcome {
     pub path: PathBuf,
     pub already_present: bool,
 }
 
-/// Resolve the active WWSD path: `DUSKY_WWSD_PATH` if set and non-empty,
-/// otherwise `$HOME/.dusky/wwsd` (or `%USERPROFILE%\.dusky\wwsd`).
 pub fn resolve_wwsd_path() -> Option<PathBuf> {
     if let Ok(override_path) = std::env::var(WWSD_PATH_ENV) {
         let trimmed = override_path.trim();
@@ -153,7 +139,6 @@ fn normalise_key(question: Option<&str>, decision: &str) -> (String, String) {
     (q, d)
 }
 
-/// Parse structured entries from a WWSD Markdown document.
 pub fn parse_wwsd_entries(content: &str) -> Vec<WwsdEntry> {
     let mut entries = Vec::new();
     let mut current: Option<WwsdEntry> = None;
@@ -207,7 +192,6 @@ pub fn parse_wwsd_entries(content: &str) -> Vec<WwsdEntry> {
     entries
 }
 
-/// Check whether a question/decision pair is already recorded in `entries`.
 pub fn is_decision_promoted(entries: &[WwsdEntry], question: Option<&str>, decision: &str) -> bool {
     let target_decision = normalise_line(decision).to_ascii_lowercase();
     if target_decision.is_empty() {
@@ -248,7 +232,6 @@ pub fn is_decision_promoted(entries: &[WwsdEntry], question: Option<&str>, decis
         .any(|entry| normalise_line(&entry.decision).to_ascii_lowercase() == synth_decision)
 }
 
-/// Read the raw WWSD file content from `path` (if present, regular file, and non-symlink).
 pub fn read_wwsd_file(path: &Path) -> Result<Option<String>> {
     let sym_meta = match fs::symlink_metadata(path) {
         Ok(meta) => meta,
@@ -308,7 +291,6 @@ pub fn read_wwsd_file(path: &Path) -> Result<Option<String>> {
     Ok(Some(content))
 }
 
-/// Load standing WWSD guidance from `path`, safely bounded to `MAX_WWSD_PROMPT_BYTES`.
 pub fn load_wwsd_guidance_from_path(path: &Path) -> Option<String> {
     let raw = read_wwsd_file(path).ok()??;
     let trimmed = raw.trim();
@@ -327,13 +309,11 @@ pub fn load_wwsd_guidance_from_path(path: &Path) -> Option<String> {
     Some(bounded)
 }
 
-/// Load standing WWSD guidance from the default WWSD path (`DUSKY_WWSD_PATH` or `~/.dusky/wwsd`).
 pub fn load_default_wwsd_guidance() -> Option<String> {
     let path = resolve_wwsd_path()?;
     load_wwsd_guidance_from_path(&path)
 }
 
-/// Load parsed entries from the default WWSD path (returns empty vector if absent/unreadable).
 pub fn load_default_wwsd_entries() -> Vec<WwsdEntry> {
     resolve_wwsd_path()
         .and_then(|path| read_wwsd_file(&path).ok().flatten())
@@ -341,7 +321,72 @@ pub fn load_default_wwsd_entries() -> Vec<WwsdEntry> {
         .unwrap_or_default()
 }
 
-/// Atomically append a promoted decision to the WWSD file at `path` with `0600` permissions.
+fn format_wwsd_entry_markdown(entry: &WwsdEntry, decision_norm: &str) -> String {
+    let ts = normalise_line(&entry.timestamp);
+    let heading_ts = if ts.is_empty() {
+        "recorded".to_string()
+    } else {
+        ts
+    };
+    let mut section = match entry
+        .task_code
+        .as_deref()
+        .map(normalise_line)
+        .filter(|s| !s.is_empty())
+    {
+        Some(code) => format!("\n## {heading_ts} [{code}]\n"),
+        None => format!("\n## {heading_ts}\n"),
+    };
+
+    if let Some(q) = entry
+        .question
+        .as_deref()
+        .map(normalise_line)
+        .filter(|s| !s.is_empty())
+    {
+        section.push_str(&format!("- **Question:** {q}\n"));
+    }
+    section.push_str(&format!("- **Decision:** {decision_norm}\n"));
+    section
+}
+
+fn write_wwsd_atomically(path: &Path, content: &str) -> Result<()> {
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let seq = WWSD_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp_name = format!(".wwsd.tmp.{}.{}.{}", std::process::id(), nanos, seq);
+    let tmp_path = parent.join(tmp_name);
+
+    {
+        let mut opts = OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        let mut file = opts.open(&tmp_path).map_err(|e| io_err(&tmp_path, e))?;
+        file.write_all(content.as_bytes())
+            .map_err(|e| io_err(&tmp_path, e))?;
+        file.sync_all().map_err(|e| io_err(&tmp_path, e))?;
+    }
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&tmp_path, fs::Permissions::from_mode(0o600));
+    }
+
+    if let Err(err) = fs::rename(&tmp_path, path) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(io_err(path, err));
+    }
+    Ok(())
+}
+
 pub fn promote_to_wwsd_at(path: &Path, entry: &WwsdEntry) -> Result<WwsdPromoteOutcome> {
     let decision_norm = normalise_line(&entry.decision);
     if decision_norm.is_empty() {
@@ -394,67 +439,9 @@ pub fn promote_to_wwsd_at(path: &Path, entry: &WwsdEntry) -> Result<WwsdPromoteO
         s.push('\n');
         s
     };
+    next_content.push_str(&format_wwsd_entry_markdown(entry, &decision_norm));
 
-    let ts = normalise_line(&entry.timestamp);
-    let heading_ts = if ts.is_empty() {
-        "recorded".to_string()
-    } else {
-        ts
-    };
-    let heading = match entry
-        .task_code
-        .as_deref()
-        .map(normalise_line)
-        .filter(|s| !s.is_empty())
-    {
-        Some(code) => format!("\n## {heading_ts} [{code}]\n"),
-        None => format!("\n## {heading_ts}\n"),
-    };
-    next_content.push_str(&heading);
-
-    if let Some(q) = entry
-        .question
-        .as_deref()
-        .map(normalise_line)
-        .filter(|s| !s.is_empty())
-    {
-        next_content.push_str(&format!("- **Question:** {q}\n"));
-    }
-    next_content.push_str(&format!("- **Decision:** {decision_norm}\n"));
-
-    let parent = path.parent().unwrap_or_else(|| Path::new("."));
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let seq = WWSD_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    let tmp_name = format!(".wwsd.tmp.{}.{}.{}", std::process::id(), nanos, seq);
-    let tmp_path = parent.join(tmp_name);
-
-    {
-        let mut opts = OpenOptions::new();
-        opts.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            opts.mode(0o600);
-        }
-        let mut file = opts.open(&tmp_path).map_err(|e| io_err(&tmp_path, e))?;
-        file.write_all(next_content.as_bytes())
-            .map_err(|e| io_err(&tmp_path, e))?;
-        file.sync_all().map_err(|e| io_err(&tmp_path, e))?;
-    }
-
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(&tmp_path, fs::Permissions::from_mode(0o600));
-    }
-
-    if let Err(err) = fs::rename(&tmp_path, path) {
-        let _ = fs::remove_file(&tmp_path);
-        return Err(io_err(path, err));
-    }
+    write_wwsd_atomically(path, &next_content)?;
 
     Ok(WwsdPromoteOutcome {
         path: path.to_path_buf(),
@@ -462,12 +449,10 @@ pub fn promote_to_wwsd_at(path: &Path, entry: &WwsdEntry) -> Result<WwsdPromoteO
     })
 }
 
-/// Repo-local WWSD file beside the active queue log (`<active_dir>/wwsd`).
 pub fn resolve_repo_wwsd_path(active_dir: &Path) -> PathBuf {
     active_dir.join("wwsd")
 }
 
-/// Lightweight synthesis output before persisting an operator decision to WWSD.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WwsdSynthesis {
     pub principle: String,
@@ -511,18 +496,14 @@ fn strip_task_references(text: &str, task_code: Option<&str>) -> String {
         }
         cleaned.push(ch);
     }
-    if !uppercase_run.is_empty()
-        && uppercase_run.len() > 1
-        && uppercase_run.chars().skip(1).all(|c| c.is_ascii_digit())
-    {
-        // drop trailing task code fragment
-    } else {
+    let is_trailing_task_code =
+        uppercase_run.len() > 1 && uppercase_run.chars().skip(1).all(|c| c.is_ascii_digit());
+    if !is_trailing_task_code {
         cleaned.push_str(&uppercase_run);
     }
     normalise_line(&cleaned)
 }
 
-/// Distil task-bound Q&A into a concise reusable principle and flag low-confidence cases.
 pub fn synthesize_wwsd_principle(
     question: Option<&str>,
     decision: &str,
@@ -600,7 +581,6 @@ pub fn synthesize_wwsd_principle(
     }
 }
 
-/// Promote a decision into the default WWSD file (`DUSKY_WWSD_PATH` or `~/.dusky/wwsd`).
 pub fn promote_to_default_wwsd(entry: &WwsdEntry) -> Result<WwsdPromoteOutcome> {
     let path = resolve_wwsd_path().ok_or_else(|| {
         OrchestratorError::Server(
@@ -658,7 +638,6 @@ mod tests {
             assert_eq!(mode, 0o600, "WWSD file must have owner-only 0600 mode");
         }
 
-        // Duplicate promotion is idempotent
         let second = promote_to_wwsd_at(&wwsd_path, &entry).expect("second promote");
         assert!(second.already_present);
 

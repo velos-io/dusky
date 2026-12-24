@@ -1,10 +1,3 @@
-//! Bounded, phase-local transcript of provider output.
-//!
-//! A [`PhaseTranscript`] is owned by the flow engine for one phase invocation.
-//! Runners append each provider attempt (stdout, stderr and diagnostics); the
-//! flow engine renders the result into the nullable `phase_logs.log_output`.
-
-/// Total UTF-8 budget for one persisted transcript, including headings.
 pub const TRANSCRIPT_LIMIT_BYTES: usize = 64 * 1024;
 const STDOUT_BUDGET: usize = 28 * 1024;
 const STDERR_BUDGET: usize = 28 * 1024;
@@ -22,8 +15,6 @@ struct Attempt {
     notes: String,
 }
 
-/// Accumulates attempts for a single phase, bounding each stream separately so
-/// verbose stdout cannot conceal stderr or the failure reason.
 #[derive(Debug, Default, Clone)]
 pub struct PhaseTranscript {
     attempts: Vec<Attempt>,
@@ -34,7 +25,6 @@ pub struct PhaseTranscript {
     token_usage: crate::provider::TokenUsage,
 }
 
-/// Longest prefix of `text` that fits in `max` bytes at a char boundary.
 fn clip(text: &str, max: usize) -> &str {
     if text.len() <= max {
         return text;
@@ -56,12 +46,41 @@ fn take_within(budget: usize, used: &mut usize, text: &str, truncated: &mut bool
     kept.to_string()
 }
 
+fn append_stream_section(out: &mut String, label: &str, content: &str, discarded_bytes: u64) {
+    if content.is_empty() && discarded_bytes == 0 {
+        return;
+    }
+    if discarded_bytes > 0 {
+        out.push_str(&format!(
+            "--- {label} (capture truncated: {discarded_bytes} bytes discarded) ---\n"
+        ));
+    } else {
+        out.push_str(&format!("--- {label} ---\n"));
+    }
+    if !content.is_empty() {
+        out.push_str(content);
+        if !content.ends_with('\n') {
+            out.push('\n');
+        }
+    }
+}
+
+fn enforce_transcript_cap(rendered: String) -> String {
+    let reserve = TRUNCATION_MARKER.len() + 1;
+    if rendered.len() <= TRANSCRIPT_LIMIT_BYTES {
+        return rendered;
+    }
+    let mut cut = clip(&rendered, TRANSCRIPT_LIMIT_BYTES - reserve).to_string();
+    cut.push_str(TRUNCATION_MARKER);
+    cut.push('\n');
+    cut
+}
+
 impl PhaseTranscript {
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// True when no provider attempt was captured.
     pub fn is_unavailable(&self) -> bool {
         self.attempts.is_empty()
     }
@@ -70,24 +89,20 @@ impl PhaseTranscript {
         self.truncated
     }
 
-    /// Accumulate FinOps token usage captured during a provider attempt in this stage.
     pub fn record_token_usage(&mut self, usage: &crate::provider::TokenUsage) {
         if !usage.is_empty() || usage.model.is_some() {
             self.token_usage.merge_add(usage);
         }
     }
 
-    /// Returns the accumulated token usage recorded for this phase.
     pub fn token_usage(&self) -> &crate::provider::TokenUsage {
         &self.token_usage
     }
 
-    /// Record a completed provider attempt with its captured streams.
     pub fn record_attempt(&mut self, description: &str, stdout: &[u8], stderr: &[u8], exit: i32) {
         self.record_attempt_with_truncation(description, stdout, stderr, exit, 0, 0);
     }
 
-    /// Record a completed provider attempt with explicit per-stream capture truncation counts.
     pub fn record_attempt_with_truncation(
         &mut self,
         description: &str,
@@ -125,8 +140,6 @@ impl PhaseTranscript {
         });
     }
 
-    /// Record an attempt that produced no capturable streams (spawn failure,
-    /// timeout) along with its diagnostic.
     pub fn record_unavailable_attempt(&mut self, description: &str, diagnostic: &str) {
         let notes = take_within(
             NOTE_BUDGET,
@@ -142,7 +155,6 @@ impl PhaseTranscript {
         });
     }
 
-    /// Render for storage. `None` means no capture was available at all.
     pub fn render(&self) -> Option<String> {
         if self.attempts.is_empty() {
             return None;
@@ -157,47 +169,27 @@ impl PhaseTranscript {
             return Some(String::new());
         }
         let mut out = String::new();
-        for (idx, a) in self.attempts.iter().enumerate() {
-            out.push_str(&format!("=== attempt {}: {}", idx + 1, a.description));
-            if let Some(code) = a.exit_code {
+        for (idx, attempt) in self.attempts.iter().enumerate() {
+            out.push_str(&format!("=== attempt {}: {}", idx + 1, attempt.description));
+            if let Some(code) = attempt.exit_code {
                 out.push_str(&format!(" (exit {code})"));
             }
             out.push_str(" ===\n");
-            if !a.stdout.is_empty() || a.stdout_discarded_bytes > 0 {
-                if a.stdout_discarded_bytes > 0 {
-                    out.push_str(&format!(
-                        "--- stdout (capture truncated: {} bytes discarded) ---\n",
-                        a.stdout_discarded_bytes
-                    ));
-                } else {
-                    out.push_str("--- stdout ---\n");
-                }
-                if !a.stdout.is_empty() {
-                    out.push_str(&a.stdout);
-                    if !a.stdout.ends_with('\n') {
-                        out.push('\n');
-                    }
-                }
-            }
-            if !a.stderr.is_empty() || a.stderr_discarded_bytes > 0 {
-                if a.stderr_discarded_bytes > 0 {
-                    out.push_str(&format!(
-                        "--- stderr (capture truncated: {} bytes discarded) ---\n",
-                        a.stderr_discarded_bytes
-                    ));
-                } else {
-                    out.push_str("--- stderr ---\n");
-                }
-                if !a.stderr.is_empty() {
-                    out.push_str(&a.stderr);
-                    if !a.stderr.ends_with('\n') {
-                        out.push('\n');
-                    }
-                }
-            }
-            if !a.notes.is_empty() {
+            append_stream_section(
+                &mut out,
+                "stdout",
+                &attempt.stdout,
+                attempt.stdout_discarded_bytes,
+            );
+            append_stream_section(
+                &mut out,
+                "stderr",
+                &attempt.stderr,
+                attempt.stderr_discarded_bytes,
+            );
+            if !attempt.notes.is_empty() {
                 out.push_str("--- note ---\n");
-                out.push_str(&a.notes);
+                out.push_str(&attempt.notes);
                 out.push('\n');
             }
         }
@@ -205,15 +197,7 @@ impl PhaseTranscript {
             out.push_str(TRUNCATION_MARKER);
             out.push('\n');
         }
-        // Headings are small, but enforce the overall cap defensively.
-        let reserve = TRUNCATION_MARKER.len() + 1;
-        if out.len() > TRANSCRIPT_LIMIT_BYTES {
-            let mut cut = clip(&out, TRANSCRIPT_LIMIT_BYTES - reserve).to_string();
-            cut.push_str(TRUNCATION_MARKER);
-            cut.push('\n');
-            return Some(cut);
-        }
-        Some(out)
+        Some(enforce_transcript_cap(out))
     }
 }
 

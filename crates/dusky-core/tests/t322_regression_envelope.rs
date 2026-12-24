@@ -1,16 +1,3 @@
-//! T322 — queue admission edge-case regression envelope (NFR-4).
-//!
-//! | Edge | Coverage |
-//! |------|----------|
-//! | 1. Ready behind blocked head | `server::tests::test_t322_dependency_ready_bypasses_blocked_head` |
-//! | 2. Parallelism > 1, global cap binds | `server::tests::test_t322_parallelism_two_global_cap_binds_third_launch` |
-//! | 3. Multi-repo queues | `server::tests::test_t319_unified_admission_policy_mixed_and_two_repo_isolation` |
-//! | 4. Stale dead-PID slot reaped | this file + `t279` phase 2 |
-//! | 5. Rapid complete → requeue | `server::tests::test_t322_rapid_completion_requeue_without_double_admission` |
-//! | 6. Partial index fail-closed | `server::tests::test_t322_partial_index_fails_closed_then_recovers` |
-//!
-//! Sibling envelope: `t279_single_slot_queue_drain`, `t80_reap_slots`, `index_lock_recovery`.
-
 use dusky_core::slot::{ExecutionSlotInfo, SlotManager};
 use std::fs;
 use tempfile::tempdir;

@@ -1,5 +1,3 @@
-//! Retention cleanup for merged Git worktrees under `<repo>/.worktrees/`.
-
 use crate::dusky_home::project_home_dir_for_repo_with;
 use crate::error::{OrchestratorError, Result};
 use crate::slot::SlotManager;
@@ -10,7 +8,6 @@ use crate::worktree::{
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-/// Outcome counters for a merged-worktree retention sweep.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct WorktreeCleanupReport {
     pub removed_count: usize,
@@ -106,10 +103,6 @@ fn remove_managed_worktree(repo_root: &Path, wt_path: &Path, branch: &str) -> Re
     Ok(())
 }
 
-/// Remove merged managed worktrees whose retention timestamp is older than `cleanup_days`.
-///
-/// Never deletes `~/.dusky/.../agent-work/log` history — only the Git checkout (and merged
-/// `dusky/*` branch when safe).
 pub fn sweep_merged_worktrees(
     repo_root: &Path,
     slot_dirs: &[PathBuf],

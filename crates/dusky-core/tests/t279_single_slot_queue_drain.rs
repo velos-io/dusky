@@ -1,10 +1,3 @@
-//! T279 offline integration tests: sequential FIFO single-slot (`parallelism = 1`)
-//! queue draining driven end-to-end by `HttpServer::serve_loop` and the reaper.
-//!
-//! Uses a local fake runner executable via `DUSKY_BIN` so no live LLM provider,
-//! credentials, or network access is required. All phases run sequentially inside
-//! one `#[test]` because `DUSKY_BIN` is process-global environment state.
-
 #![cfg(unix)]
 
 use dusky_core::db::SqliteStore;
@@ -118,9 +111,6 @@ fn write_fake_worker(
     active_lock_dir: &Path,
     violation_file: &Path,
 ) {
-    // The worker parses `--flow <CODE>` and `--dir <ACTIVE_DIR>`, enforces single-slot
-    // mutual exclusion via atomic `mkdir`, sleeps briefly so queued requests accumulate,
-    // logs its execution order, and marks the task TASK_COMPLETED in index.json.
     let script = format!(
         r#"#!/bin/sh
 set -eu
@@ -205,7 +195,6 @@ fn test_t279_single_slot_queue_drains_five_tasks_sequentially_and_recovers_stale
         &violation_file,
     );
 
-    // Guarantee an accessible provider even in minimal environments without modifying host tools.
     let bin_dir = tmp.path().join("fake-bin");
     let chosen_provider = dusky_core::provider::detect_accessible_providers()
         .into_iter()
@@ -242,14 +231,12 @@ fn test_t279_single_slot_queue_drains_five_tasks_sequentially_and_recovers_stale
     let stop_for_server = Arc::clone(&stop_signal);
     let server_thread = std::thread::spawn(move || server.serve_loop(stop_for_server, false));
 
-    // ---- Phase 1: 5 tasks queued in single-slot mode (parallelism = 1) ----
     for slug in ["first", "second", "third", "fourth", "fifth"] {
         let body = serde_json::json!({ "slug": slug }).to_string();
         let (status, resp) = http_request(addr, "POST", "/api/tasks", Some(&body));
         assert_eq!(status, 201, "create {slug} failed: {resp}");
     }
 
-    // Start T1 (occupies slot 0), then immediately queue T2..T5.
     let (st1, body1) = http_request(addr, "POST", "/api/tasks/T1/start", None);
     assert_eq!(st1, 200, "start T1 failed: {body1}");
     let start1: StartTaskResponse = serde_json::from_str(&body1).expect("parse T1 start");
@@ -265,7 +252,6 @@ fn test_t279_single_slot_queue_drains_five_tasks_sequentially_and_recovers_stale
         );
     }
 
-    // Without ANY manual dispatch calls, serve_loop + reaper must drain all 5 tasks.
     let all_five_ran = wait_for(
         || {
             std::fs::read_to_string(&order_log)
@@ -316,8 +302,6 @@ fn test_t279_single_slot_queue_drains_five_tasks_sequentially_and_recovers_stale
         assert_eq!(card["queued"], false, "{code} must no longer be queued");
     }
 
-    // ---- Phase 2: stale dead-PID slot lock + T222 non-blocking head ----
-    // Create T6 (prereq for T7), T7 (blocked by T6), T8 (ready).
     for (slug, blocked_by) in [
         ("prereq", vec![]),
         ("blocked-head", vec!["T6"]),
@@ -328,7 +312,6 @@ fn test_t279_single_slot_queue_drains_five_tasks_sequentially_and_recovers_stale
         assert_eq!(st, 201, "create {slug} failed: {resp}");
     }
 
-    // Plant a stale dead-PID slot file, then enqueue T7 (blocked) ahead of T8 (ready).
     let slots_dir = SlotManager::slots_dir(&active_dir);
     std::fs::create_dir_all(&slots_dir).unwrap();
     let stale_slot = ExecutionSlotInfo {
@@ -347,7 +330,6 @@ fn test_t279_single_slot_queue_drains_five_tasks_sequentially_and_recovers_stale
     db.enqueue_task("T7").unwrap();
     db.enqueue_task("T8").unwrap();
 
-    // T8 must reap the stale slot and run without being blocked by T7; T7 stays queued.
     let t8_ran = wait_for(
         || {
             std::fs::read_to_string(&order_log)
@@ -367,8 +349,6 @@ fn test_t279_single_slot_queue_drains_five_tasks_sequentially_and_recovers_stale
         "blocked head T7 must remain queued until prerequisite T6 completes"
     );
 
-    // Complete T6 in both status.log (authoritative T109 filesystem evidence) and index.json ->
-    // serve_loop must automatically pick up and run T7.
     let t6_status_log = active_dir.join("T6-prereq").join("status.log");
     std::fs::write(
         &t6_status_log,

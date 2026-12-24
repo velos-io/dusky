@@ -1452,6 +1452,22 @@
             secure: ['secure', 'securityLevel', 'startOnLoad', 'maxTextSize', 'maxEdges', 'suppressErrorRendering', 'htmlLabels', 'flowchart']
         });
 
+        function restrictMarkdownLinksToNavigableUrls(container) {
+            container.querySelectorAll('a').forEach(a => {
+                const href = a.getAttribute('href') || '';
+                if (!/^(https?:|mailto:|#)/i.test(href)) a.removeAttribute('href');
+                a.setAttribute('rel', 'noopener noreferrer');
+            });
+        }
+
+        function replaceEmbeddedImagesWithAltLabels(container) {
+            container.querySelectorAll('img').forEach(img => {
+                const label = document.createElement('span');
+                label.textContent = img.alt || 'Image';
+                img.replaceWith(label);
+            });
+        }
+
         async function renderMarkdown(container, source) {
             if (!window.marked || !window.DOMPurify) {
                 container.textContent = source;
@@ -1463,18 +1479,8 @@
                 container.className = 'markdown-body';
             }
             container.innerHTML = DOMPurify.sanitize(marked.parse(source, {gfm:true, breaks:false}), {USE_PROFILES: {html:true}});
-            // Local file paths remain readable; only web URLs and document anchors are navigable.
-            container.querySelectorAll('a').forEach(a => {
-                const href = a.getAttribute('href') || '';
-                if (!/^(https?:|mailto:|#)/i.test(href)) a.removeAttribute('href');
-                a.setAttribute('rel', 'noopener noreferrer');
-            });
-            // Avoid fetching remote images embedded in generated reports.
-            container.querySelectorAll('img').forEach(img => {
-                const label = document.createElement('span');
-                label.textContent = img.alt || 'Image';
-                img.replaceWith(label);
-            });
+            restrictMarkdownLinksToNavigableUrls(container);
+            replaceEmbeddedImagesWithAltLabels(container);
             if (!window.mermaid) return;
             for (const code of container.querySelectorAll('pre > code.language-mermaid')) {
                 try {
@@ -1601,9 +1607,8 @@
                 const card = document.createElement('div');
                 card.className = 'artifact-card';
 
-                // First file (#1) is expanded by default; subsequent files (#2, #3, ...) are collapsed
-                const isInitiallyCollapsed = idx > 0;
-                if (isInitiallyCollapsed) {
+                const shouldCollapseByDefault = idx > 0;
+                if (shouldCollapseByDefault) {
                     card.classList.add('collapsed');
                 }
 
@@ -1611,7 +1616,7 @@
                 header.className = 'artifact-card-header';
                 header.setAttribute('role', 'button');
                 header.setAttribute('tabindex', '0');
-                header.setAttribute('aria-expanded', isInitiallyCollapsed ? 'false' : 'true');
+                header.setAttribute('aria-expanded', shouldCollapseByDefault ? 'false' : 'true');
                 header.title = 'Click to open or collapse';
 
                 const tsStr = formatArtifactTimestamp(file.modified_ms);
@@ -1929,17 +1934,9 @@
                 let startedRaw = (liveEntry && liveEntry.started_at) || slEntry.started || slEntry.started_at || logEntry.started_at || null;
                 let finishedRaw = (liveEntry && liveEntry.completed_at) || slEntry.completed || slEntry.completed_at || logEntry.completed_at || null;
                 if (stage === 'task') {
-                    const taskStarted = taskObj && taskObj.started_at ? taskObj.started_at : null;
-                    if (taskStarted) {
-                        // "task" marks the Start press — execution clock begins here, not at created.
-                        startedRaw = taskStarted;
-                        if (rawStatus !== 'running') {
-                            finishedRaw = taskStarted;
-                        }
-                    } else {
-                        startedRaw = null;
-                        finishedRaw = null;
-                    }
+                    const taskTimestamps = resolveTaskStartStageTimestamps(taskObj, rawStatus);
+                    startedRaw = taskTimestamps.startedRaw;
+                    finishedRaw = taskTimestamps.finishedRaw;
                 } else if (!startedRaw && rawStatus === 'complete' && prevFinished) {
                     startedRaw = prevFinished;
                 }
@@ -2651,10 +2648,55 @@
                 .replace(/'/g, '&#39;');
         }
 
-        // Validate task identifiers before using them in DOM IDs or validated handler arguments.
         function safeTaskCode(code) {
             const norm = String(code ?? '').trim();
             return /^[A-Za-z0-9_-]+$/.test(norm) ? norm : null;
+        }
+
+        function resolveTaskStartStageTimestamps(taskObj, rawStatus) {
+            const taskStartedAt = taskObj && taskObj.started_at ? taskObj.started_at : null;
+            if (!taskStartedAt) {
+                return { startedRaw: null, finishedRaw: null };
+            }
+            return {
+                startedRaw: taskStartedAt,
+                finishedRaw: rawStatus !== 'running' ? taskStartedAt : null,
+            };
+        }
+
+        function buildCardActionBindings(safeCode, escapedCodeAttr, rawRepoId) {
+            const trimmedRepoId = typeof rawRepoId === 'string' ? rawRepoId.trim() : '';
+            const safeRepoArg = trimmedRepoId
+                ? (', \'' + trimmedRepoId.replace(/[^A-Za-z0-9_-]/g, '') + '\'')
+                : '';
+            return {
+                bindStartAction: safeCode
+                    ? 'onclick="startTask(\'' + safeCode + '\'' + safeRepoArg + ')"'
+                    : 'data-card-action="start" data-task-code="' + escapedCodeAttr + '"',
+                bindAnswerAction: safeCode
+                    ? 'onclick="promptTaskAnswer(\'' + safeCode + '\'' + safeRepoArg + ')"'
+                    : 'data-card-action="answer" data-task-code="' + escapedCodeAttr + '"',
+                bindInspectAction: safeCode
+                    ? 'onclick="openLogInspector(\'' + safeCode + '\'' + safeRepoArg + ')"'
+                    : 'data-card-action="inspect" data-task-code="' + escapedCodeAttr + '"',
+                bindPauseGracefulAction: safeCode
+                    ? 'onclick="pauseTask(\'' + safeCode + '\', \'graceful\'' + safeRepoArg + ')"'
+                    : 'data-card-action="pause-graceful" data-task-code="' + escapedCodeAttr + '"',
+            };
+        }
+
+        function restoreCardFocusIfLostToBody(cardId, controlId, board) {
+            if (!cardId || document.activeElement !== document.body) return;
+            const card = document.getElementById(cardId);
+            const controls = card
+                ? Array.from(card.querySelectorAll('[data-card-control]:not(:disabled)'))
+                    .filter(control => control.getClientRects().length > 0)
+                : [];
+            const target = controls.find(control => control.dataset.cardControl === controlId)
+                || controls.find(control => control.dataset.cardControl === 'inspect')
+                || controls[0]
+                || board;
+            target.focus({ preventScroll: true });
         }
 
         function resolveTaskDisplayTitle(code, fallbackTitle) {
@@ -3499,25 +3541,12 @@
                         const isFailed = ['FAILED', 'VERIFY_FAIL', 'QUALITY_GATE_FAIL', 'TIMED_OUT'].includes(failureStatus);
                         const failedGate = failureStatus === 'QUALITY_GATE_FAIL' ? 'review' : 'verify';
 
-                        // Validated task codes (strictly [A-Za-z0-9_-]+) preserve inline handlers
-                        // asserted by existing VM fixtures; all dynamic metadata and untrusted codes
-                        // flow exclusively through HTML-encoded inert data-* attributes and delegation.
-                        const rawRepoIdForBind = typeof t.repo_id === 'string' ? t.repo_id.trim() : '';
-                        const safeRepoArg = rawRepoIdForBind
-                            ? (', \'' + rawRepoIdForBind.replace(/[^A-Za-z0-9_-]/g, '') + '\'')
-                            : '';
-                        const bindStartAction = safeCode
-                            ? 'onclick="startTask(\'' + safeCode + '\'' + safeRepoArg + ')"'
-                            : 'data-card-action="start" data-task-code="' + escapedCodeAttr + '"';
-                        const bindAnswerAction = safeCode
-                            ? 'onclick="promptTaskAnswer(\'' + safeCode + '\'' + safeRepoArg + ')"'
-                            : 'data-card-action="answer" data-task-code="' + escapedCodeAttr + '"';
-                        const bindInspectAction = safeCode
-                            ? 'onclick="openLogInspector(\'' + safeCode + '\'' + safeRepoArg + ')"'
-                            : 'data-card-action="inspect" data-task-code="' + escapedCodeAttr + '"';
-                        const bindPauseGracefulAction = safeCode
-                            ? 'onclick="pauseTask(\'' + safeCode + '\', \'graceful\'' + safeRepoArg + ')"'
-                            : 'data-card-action="pause-graceful" data-task-code="' + escapedCodeAttr + '"';
+                        const {
+                            bindStartAction,
+                            bindAnswerAction,
+                            bindInspectAction,
+                            bindPauseGracefulAction,
+                        } = buildCardActionBindings(safeCode, escapedCodeAttr, t.repo_id);
 
                         let actionBtns = '';
                         if (t.queued) {
@@ -3814,20 +3843,7 @@
                 }
             });
 
-            // Lane redraw removes the old node. Respect any focus moved elsewhere
-            // by a handler, including while a refresh response was pending.
-            if (cardId && document.activeElement === document.body) {
-                const card = document.getElementById(cardId);
-                const controls = card
-                    ? Array.from(card.querySelectorAll('[data-card-control]:not(:disabled)'))
-                        .filter(control => control.getClientRects().length > 0)
-                    : [];
-                const target = controls.find(control => control.dataset.cardControl === controlId)
-                    || controls.find(control => control.dataset.cardControl === 'inspect')
-                    || controls[0]
-                    || board;
-                target.focus({ preventScroll: true });
-            }
+            restoreCardFocusIfLostToBody(cardId, controlId, board);
         }
 
         let settingsLoadedOnce = false;
@@ -4434,172 +4450,157 @@
                 + '<tbody>' + rowsHtml + '</tbody></table>';
         }
 
-        function refreshFinOpsModal() {
-            const seq = ++finopsRequestSeq;
-            const titleEl = document.getElementById('finops-modal-title');
-            const backBtn = document.getElementById('finops-back-btn');
-            const subtitleEl = document.getElementById('finops-subtitle');
-            const container = document.getElementById('finops-table-container');
-            syncFinOpsScopeButtons();
-            if (container) container.innerHTML = '<div class="empty-placeholder">Loading FinOps telemetry...</div>';
-
-            // View 1: Task per-stage detail (either Project scope or Global project drill-down)
-            if (currentFinOpsTaskCode) {
-                const code = currentFinOpsTaskCode;
-                const isGlobalTask = currentFinOpsScope === 'global' && currentFinOpsProjectRoot;
-                if (titleEl) {
-                    titleEl.textContent = isGlobalTask && currentFinOpsProjectName
-                        ? 'FinOps Telemetry — ' + currentFinOpsProjectName + ' / ' + code
-                        : 'FinOps Telemetry — ' + code;
-                }
-                if (backBtn) {
-                    backBtn.textContent = isGlobalTask && currentFinOpsProjectName
-                        ? '← ' + currentFinOpsProjectName
-                        : '← All Tasks';
-                    if (backBtn.style) backBtn.style.display = 'inline-flex';
-                }
-                const url = isGlobalTask
-                    ? '/api/tasks/' + encodeURIComponent(code) + '/finops?scope=global&project=' + encodeURIComponent(currentFinOpsProjectRoot)
-                    : '/api/tasks/' + encodeURIComponent(code) + '/finops';
-                duskyFetch(url)
-                    .then(r => {
-                        if (!r.ok) throw new Error('Failed to load FinOps data for ' + code);
-                        return r.json();
-                    })
-                    .then(detail => {
-                        if (seq !== finopsRequestSeq) return;
-                        const s = detail.summary || {};
-                        renderFinOpsKpis(s.input_tokens, s.output_tokens, s.cache_read_tokens, s.cache_write_tokens, s.cost_usd, s.has_cost);
-                        if (subtitleEl) {
-                            const models = Array.isArray(s.models) && s.models.length > 0 ? s.models.join(', ') : 'No models recorded yet';
-                            const projPrefix = isGlobalTask ? 'Project: ' + currentFinOpsProjectRoot + ' • ' : '';
-                            subtitleEl.textContent = projPrefix + 'Runs: ' + (s.runs || 0) + ' • Phases: ' + (s.stages_recorded || 0) + ' • Models: ' + models;
-                        }
-                        const phases = Array.isArray(detail.phases) ? detail.phases : [];
-                        if (!container) return;
-                        if (phases.length === 0) {
-                            container.innerHTML = '<div class="empty-placeholder">No token telemetry recorded for ' + escapeHtml(code) + ' yet. Run this task via <code>dusky --flow</code> to populate FinOps data.</div>';
-                            return;
-                        }
-                        const rowsHtml = phases.map(p => {
-                            return '<tr>'
-                                + '<td><strong>' + escapeHtml(p.phase) + '</strong></td>'
-                                + '<td>' + escapeHtml(p.status) + '</td>'
-                                + '<td><code>' + escapeHtml(p.model || '-') + '</code></td>'
-                                + '<td class="num">' + escapeHtml(formatTokenCount(p.input_tokens)) + '</td>'
-                                + '<td class="num">' + escapeHtml(formatTokenCount(p.output_tokens)) + '</td>'
-                                + '<td class="num">' + escapeHtml(formatTokenCount(p.cache_read_tokens)) + '</td>'
-                                + '<td class="num">' + escapeHtml(formatTokenCount(p.cache_write_tokens)) + '</td>'
-                                + '<td class="num"><strong>' + escapeHtml(formatTokenCount(p.total_tokens)) + '</strong></td>'
-                                + '<td class="num">' + escapeHtml(formatUsdCost(p.cost_usd, p.cost_usd !== null && p.cost_usd !== undefined)) + '</td>'
-                                + '<td class="num">' + escapeHtml(formatDurationMs(p.duration_ms)) + '</td>'
-                                + '</tr>';
-                        }).join('');
-                        container.innerHTML = '<table class="finops-table">'
-                            + '<thead><tr><th>Phase</th><th>Status</th><th>Model</th><th class="num">Input</th><th class="num">Output</th><th class="num">Cache Read</th><th class="num">Cache Write</th><th class="num">Total</th><th class="num">Est. Cost</th><th class="num">Duration</th></tr></thead>'
-                            + '<tbody>' + rowsHtml + '</tbody></table>';
-                    })
-                    .catch(err => {
-                        if (seq !== finopsRequestSeq) return;
-                        if (container) container.innerHTML = '<div class="empty-placeholder">Error loading FinOps telemetry: ' + escapeHtml(err.message) + '</div>';
-                    });
-                return;
+        function loadFinOpsTaskStageDetailView(seq, { titleEl, backBtn, subtitleEl, container }) {
+            const code = currentFinOpsTaskCode;
+            const isGlobalTask = currentFinOpsScope === 'global' && currentFinOpsProjectRoot;
+            if (titleEl) {
+                titleEl.textContent = isGlobalTask && currentFinOpsProjectName
+                    ? 'FinOps Telemetry — ' + currentFinOpsProjectName + ' / ' + code
+                    : 'FinOps Telemetry — ' + code;
             }
-
-            // View 2: Global scope -> specific project task list
-            if (currentFinOpsScope === 'global' && currentFinOpsProjectRoot) {
-                const projRoot = currentFinOpsProjectRoot;
-                const projLabel = currentFinOpsProjectName || projRoot;
-                if (titleEl) titleEl.textContent = 'FinOps Telemetry — ' + projLabel;
-                if (backBtn) {
-                    backBtn.textContent = '← All Projects';
-                    if (backBtn.style) backBtn.style.display = 'inline-flex';
-                }
-                duskyFetch('/api/finops?scope=global&project=' + encodeURIComponent(projRoot))
-                    .then(r => {
-                        if (!r.ok) throw new Error('Failed to load project FinOps telemetry');
-                        return r.json();
-                    })
-                    .then(overview => {
-                        if (seq !== finopsRequestSeq) return;
-                        const list = Array.isArray(overview.tasks) ? overview.tasks : [];
-                        const anyCost = list.some(item => item && item.has_cost);
-                        renderFinOpsKpis(
-                            overview.total_input_tokens,
-                            overview.total_output_tokens,
-                            overview.total_cache_read_tokens,
-                            overview.total_cache_write_tokens,
-                            overview.total_cost_usd,
-                            anyCost
-                        );
-                        if (subtitleEl) {
-                            subtitleEl.textContent = 'Project: ' + projRoot + ' • Tasks: ' + (overview.tracked_tasks || 0) + ' • Total tokens: ' + formatTokenCount(overview.total_tokens) + ' • Click any task for per-stage spend.';
-                        }
-                        if (container) renderFinOpsTaskTable(container, list, projRoot);
-                    })
-                    .catch(err => {
-                        if (seq !== finopsRequestSeq) return;
-                        if (container) container.innerHTML = '<div class="empty-placeholder">Error loading project FinOps telemetry: ' + escapeHtml(err.message) + '</div>';
-                    });
-                return;
+            if (backBtn) {
+                backBtn.textContent = isGlobalTask && currentFinOpsProjectName
+                    ? '← ' + currentFinOpsProjectName
+                    : '← All Tasks';
+                if (backBtn.style) backBtn.style.display = 'inline-flex';
             }
+            const url = isGlobalTask
+                ? '/api/tasks/' + encodeURIComponent(code) + '/finops?scope=global&project=' + encodeURIComponent(currentFinOpsProjectRoot)
+                : '/api/tasks/' + encodeURIComponent(code) + '/finops';
+            duskyFetch(url)
+                .then(r => {
+                    if (!r.ok) throw new Error('Failed to load FinOps data for ' + code);
+                    return r.json();
+                })
+                .then(detail => {
+                    if (seq !== finopsRequestSeq) return;
+                    const s = detail.summary || {};
+                    renderFinOpsKpis(s.input_tokens, s.output_tokens, s.cache_read_tokens, s.cache_write_tokens, s.cost_usd, s.has_cost);
+                    if (subtitleEl) {
+                        const models = Array.isArray(s.models) && s.models.length > 0 ? s.models.join(', ') : 'No models recorded yet';
+                        const projPrefix = isGlobalTask ? 'Project: ' + currentFinOpsProjectRoot + ' • ' : '';
+                        subtitleEl.textContent = projPrefix + 'Runs: ' + (s.runs || 0) + ' • Phases: ' + (s.stages_recorded || 0) + ' • Models: ' + models;
+                    }
+                    const phases = Array.isArray(detail.phases) ? detail.phases : [];
+                    if (!container) return;
+                    if (phases.length === 0) {
+                        container.innerHTML = '<div class="empty-placeholder">No token telemetry recorded for ' + escapeHtml(code) + ' yet. Run this task via <code>dusky --flow</code> to populate FinOps data.</div>';
+                        return;
+                    }
+                    const rowsHtml = phases.map(p => {
+                        return '<tr>'
+                            + '<td><strong>' + escapeHtml(p.phase) + '</strong></td>'
+                            + '<td>' + escapeHtml(p.status) + '</td>'
+                            + '<td><code>' + escapeHtml(p.model || '-') + '</code></td>'
+                            + '<td class="num">' + escapeHtml(formatTokenCount(p.input_tokens)) + '</td>'
+                            + '<td class="num">' + escapeHtml(formatTokenCount(p.output_tokens)) + '</td>'
+                            + '<td class="num">' + escapeHtml(formatTokenCount(p.cache_read_tokens)) + '</td>'
+                            + '<td class="num">' + escapeHtml(formatTokenCount(p.cache_write_tokens)) + '</td>'
+                            + '<td class="num"><strong>' + escapeHtml(formatTokenCount(p.total_tokens)) + '</strong></td>'
+                            + '<td class="num">' + escapeHtml(formatUsdCost(p.cost_usd, p.cost_usd !== null && p.cost_usd !== undefined)) + '</td>'
+                            + '<td class="num">' + escapeHtml(formatDurationMs(p.duration_ms)) + '</td>'
+                            + '</tr>';
+                    }).join('');
+                    container.innerHTML = '<table class="finops-table">'
+                        + '<thead><tr><th>Phase</th><th>Status</th><th>Model</th><th class="num">Input</th><th class="num">Output</th><th class="num">Cache Read</th><th class="num">Cache Write</th><th class="num">Total</th><th class="num">Est. Cost</th><th class="num">Duration</th></tr></thead>'
+                        + '<tbody>' + rowsHtml + '</tbody></table>';
+                })
+                .catch(err => {
+                    if (seq !== finopsRequestSeq) return;
+                    if (container) container.innerHTML = '<div class="empty-placeholder">Error loading FinOps telemetry: ' + escapeHtml(err.message) + '</div>';
+                });
+        }
 
-            // View 3: Global scope -> All Projects overview from ~/.dusky/finops.db
-            if (currentFinOpsScope === 'global') {
-                if (titleEl) titleEl.textContent = 'FinOps Telemetry — Global (All Projects)';
-                if (backBtn && backBtn.style) backBtn.style.display = 'none';
-                duskyFetch('/api/finops?scope=global')
-                    .then(r => {
-                        if (!r.ok) throw new Error('Failed to load global FinOps overview');
-                        return r.json();
-                    })
-                    .then(overview => {
-                        if (seq !== finopsRequestSeq) return;
-                        const projects = Array.isArray(overview.projects) ? overview.projects : [];
-                        const anyCost = Boolean(overview.has_cost) || projects.some(p => p && p.has_cost);
-                        renderFinOpsKpis(
-                            overview.total_input_tokens,
-                            overview.total_output_tokens,
-                            overview.total_cache_read_tokens,
-                            overview.total_cache_write_tokens,
-                            overview.total_cost_usd,
-                            anyCost
-                        );
-                        if (subtitleEl) {
-                            const storeHint = overview.store_path ? ' • Store: ' + overview.store_path : '';
-                            subtitleEl.textContent = 'Projects: ' + (overview.tracked_projects || 0) + ' • Tasks: ' + (overview.tracked_tasks || 0) + ' • Total tokens: ' + formatTokenCount(overview.total_tokens) + storeHint;
-                        }
-                        if (!container) return;
-                        if (projects.length === 0) {
-                            container.innerHTML = '<div class="empty-placeholder">No global FinOps telemetry recorded in <code>~/.dusky/finops.db</code> yet. Run a task with <code>dusky --flow</code> from any repository to populate cross-project telemetry.</div>';
-                            return;
-                        }
-                        const rowsHtml = projects.map(proj => {
-                            const modelsText = Array.isArray(proj.models) && proj.models.length > 0 ? proj.models.join(', ') : '-';
-                            const currentBadge = proj.is_current_project ? '<span class="finops-current-pill">Current</span>' : '';
-                            return '<tr>'
-                                + '<td><button type="button" class="finops-task-link" data-finops-project="' + escapeHtml(proj.project_root) + '" data-finops-project-name="' + escapeHtml(proj.project_name) + '">' + escapeHtml(proj.project_name) + '</button>' + currentBadge + '<span class="finops-project-subpath" title="' + escapeHtml(proj.project_root) + '">' + escapeHtml(proj.project_root) + '</span></td>'
-                                + '<td class="num">' + escapeHtml(String(proj.tracked_tasks || 0)) + ' / ' + escapeHtml(String(proj.stages_recorded || 0)) + '</td>'
-                                + '<td><code>' + escapeHtml(modelsText) + '</code></td>'
-                                + '<td class="num">' + escapeHtml(formatTokenCount(proj.input_tokens)) + '</td>'
-                                + '<td class="num">' + escapeHtml(formatTokenCount(proj.output_tokens)) + '</td>'
-                                + '<td class="num">' + escapeHtml(formatTokenCount(proj.cache_read_tokens)) + '</td>'
-                                + '<td class="num"><strong>' + escapeHtml(formatTokenCount(proj.total_tokens)) + '</strong></td>'
-                                + '<td class="num">' + escapeHtml(formatUsdCost(proj.cost_usd, proj.has_cost)) + '</td>'
-                                + '</tr>';
-                        }).join('');
-                        container.innerHTML = '<table class="finops-table">'
-                            + '<thead><tr><th>Project</th><th class="num">Tasks / Stages</th><th>Models</th><th class="num">Input</th><th class="num">Output</th><th class="num">Cache Read</th><th class="num">Total</th><th class="num">Est. Cost</th></tr></thead>'
-                            + '<tbody>' + rowsHtml + '</tbody></table>';
-                    })
-                    .catch(err => {
-                        if (seq !== finopsRequestSeq) return;
-                        if (container) container.innerHTML = '<div class="empty-placeholder">Error loading global FinOps telemetry: ' + escapeHtml(err.message) + '</div>';
-                    });
-                return;
+        function loadFinOpsGlobalProjectTasksView(seq, { titleEl, backBtn, subtitleEl, container }) {
+            const projRoot = currentFinOpsProjectRoot;
+            const projLabel = currentFinOpsProjectName || projRoot;
+            if (titleEl) titleEl.textContent = 'FinOps Telemetry — ' + projLabel;
+            if (backBtn) {
+                backBtn.textContent = '← All Projects';
+                if (backBtn.style) backBtn.style.display = 'inline-flex';
             }
+            duskyFetch('/api/finops?scope=global&project=' + encodeURIComponent(projRoot))
+                .then(r => {
+                    if (!r.ok) throw new Error('Failed to load project FinOps telemetry');
+                    return r.json();
+                })
+                .then(overview => {
+                    if (seq !== finopsRequestSeq) return;
+                    const list = Array.isArray(overview.tasks) ? overview.tasks : [];
+                    const anyCost = list.some(item => item && item.has_cost);
+                    renderFinOpsKpis(
+                        overview.total_input_tokens,
+                        overview.total_output_tokens,
+                        overview.total_cache_read_tokens,
+                        overview.total_cache_write_tokens,
+                        overview.total_cost_usd,
+                        anyCost
+                    );
+                    if (subtitleEl) {
+                        subtitleEl.textContent = 'Project: ' + projRoot + ' • Tasks: ' + (overview.tracked_tasks || 0) + ' • Total tokens: ' + formatTokenCount(overview.total_tokens) + ' • Click any task for per-stage spend.';
+                    }
+                    if (container) renderFinOpsTaskTable(container, list, projRoot);
+                })
+                .catch(err => {
+                    if (seq !== finopsRequestSeq) return;
+                    if (container) container.innerHTML = '<div class="empty-placeholder">Error loading project FinOps telemetry: ' + escapeHtml(err.message) + '</div>';
+                });
+        }
 
-            // View 4: This Project overview
+        function loadFinOpsGlobalProjectsOverview(seq, { titleEl, backBtn, subtitleEl, container }) {
+            if (titleEl) titleEl.textContent = 'FinOps Telemetry — Global (All Projects)';
+            if (backBtn && backBtn.style) backBtn.style.display = 'none';
+            duskyFetch('/api/finops?scope=global')
+                .then(r => {
+                    if (!r.ok) throw new Error('Failed to load global FinOps overview');
+                    return r.json();
+                })
+                .then(overview => {
+                    if (seq !== finopsRequestSeq) return;
+                    const projects = Array.isArray(overview.projects) ? overview.projects : [];
+                    const anyCost = Boolean(overview.has_cost) || projects.some(p => p && p.has_cost);
+                    renderFinOpsKpis(
+                        overview.total_input_tokens,
+                        overview.total_output_tokens,
+                        overview.total_cache_read_tokens,
+                        overview.total_cache_write_tokens,
+                        overview.total_cost_usd,
+                        anyCost
+                    );
+                    if (subtitleEl) {
+                        const storeHint = overview.store_path ? ' • Store: ' + overview.store_path : '';
+                        subtitleEl.textContent = 'Projects: ' + (overview.tracked_projects || 0) + ' • Tasks: ' + (overview.tracked_tasks || 0) + ' • Total tokens: ' + formatTokenCount(overview.total_tokens) + storeHint;
+                    }
+                    if (!container) return;
+                    if (projects.length === 0) {
+                        container.innerHTML = '<div class="empty-placeholder">No global FinOps telemetry recorded in <code>~/.dusky/finops.db</code> yet. Run a task with <code>dusky --flow</code> from any repository to populate cross-project telemetry.</div>';
+                        return;
+                    }
+                    const rowsHtml = projects.map(proj => {
+                        const modelsText = Array.isArray(proj.models) && proj.models.length > 0 ? proj.models.join(', ') : '-';
+                        const currentBadge = proj.is_current_project ? '<span class="finops-current-pill">Current</span>' : '';
+                        return '<tr>'
+                            + '<td><button type="button" class="finops-task-link" data-finops-project="' + escapeHtml(proj.project_root) + '" data-finops-project-name="' + escapeHtml(proj.project_name) + '">' + escapeHtml(proj.project_name) + '</button>' + currentBadge + '<span class="finops-project-subpath" title="' + escapeHtml(proj.project_root) + '">' + escapeHtml(proj.project_root) + '</span></td>'
+                            + '<td class="num">' + escapeHtml(String(proj.tracked_tasks || 0)) + ' / ' + escapeHtml(String(proj.stages_recorded || 0)) + '</td>'
+                            + '<td><code>' + escapeHtml(modelsText) + '</code></td>'
+                            + '<td class="num">' + escapeHtml(formatTokenCount(proj.input_tokens)) + '</td>'
+                            + '<td class="num">' + escapeHtml(formatTokenCount(proj.output_tokens)) + '</td>'
+                            + '<td class="num">' + escapeHtml(formatTokenCount(proj.cache_read_tokens)) + '</td>'
+                            + '<td class="num"><strong>' + escapeHtml(formatTokenCount(proj.total_tokens)) + '</strong></td>'
+                            + '<td class="num">' + escapeHtml(formatUsdCost(proj.cost_usd, proj.has_cost)) + '</td>'
+                            + '</tr>';
+                    }).join('');
+                    container.innerHTML = '<table class="finops-table">'
+                        + '<thead><tr><th>Project</th><th class="num">Tasks / Stages</th><th>Models</th><th class="num">Input</th><th class="num">Output</th><th class="num">Cache Read</th><th class="num">Total</th><th class="num">Est. Cost</th></tr></thead>'
+                        + '<tbody>' + rowsHtml + '</tbody></table>';
+                })
+                .catch(err => {
+                    if (seq !== finopsRequestSeq) return;
+                    if (container) container.innerHTML = '<div class="empty-placeholder">Error loading global FinOps telemetry: ' + escapeHtml(err.message) + '</div>';
+                });
+        }
+
+        function loadFinOpsCurrentProjectOverview(seq, { titleEl, backBtn, subtitleEl, container }) {
             if (titleEl) titleEl.textContent = 'FinOps Telemetry — This Project';
             if (backBtn && backBtn.style) backBtn.style.display = 'none';
             duskyFetch('/api/finops')
@@ -4633,6 +4634,33 @@
                     if (seq !== finopsRequestSeq) return;
                     if (container) container.innerHTML = '<div class="empty-placeholder">Error loading FinOps telemetry: ' + escapeHtml(err.message) + '</div>';
                 });
+        }
+
+        function refreshFinOpsModal() {
+            const seq = ++finopsRequestSeq;
+            const elements = {
+                titleEl: document.getElementById('finops-modal-title'),
+                backBtn: document.getElementById('finops-back-btn'),
+                subtitleEl: document.getElementById('finops-subtitle'),
+                container: document.getElementById('finops-table-container'),
+            };
+            syncFinOpsScopeButtons();
+            if (elements.container) {
+                elements.container.innerHTML = '<div class="empty-placeholder">Loading FinOps telemetry...</div>';
+            }
+            if (currentFinOpsTaskCode) {
+                loadFinOpsTaskStageDetailView(seq, elements);
+                return;
+            }
+            if (currentFinOpsScope === 'global' && currentFinOpsProjectRoot) {
+                loadFinOpsGlobalProjectTasksView(seq, elements);
+                return;
+            }
+            if (currentFinOpsScope === 'global') {
+                loadFinOpsGlobalProjectsOverview(seq, elements);
+                return;
+            }
+            loadFinOpsCurrentProjectOverview(seq, elements);
         }
 
         function updateReposHeaderBadge(repos) {

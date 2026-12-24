@@ -1,7 +1,3 @@
-//! Two-process offline tests for per-task execution claims (T21).
-//!
-//! Fake providers are bash stubs. Synchronisation uses `ran-*` rendezvous files and a
-//! `release` file, polled with a bounded deadline.
 #![cfg(unix)]
 
 use dusky_core::model::{TaskCode, TaskEntry, TaskStatus};
@@ -253,7 +249,6 @@ fn test_cli_flow_owner_blocks_inbox_task_and_flow_then_stale_claim_recovers() {
     assert_eq!(second_flow.status.code(), Some(75));
     assert_eq!(fx.ran("T99"), 1);
 
-    // Abrupt owner termination leaves a claim naming a dead pid.
     flow_owner.kill().unwrap();
     flow_owner.wait().unwrap();
     assert!(fx.lock("T99").is_file());
@@ -310,7 +305,6 @@ fn test_cli_claim_released_after_provider_failure_and_in_progress_resumes() {
     assert_eq!(out.status.code(), Some(1), "{}", text(&out));
     assert!(!fx.lock("T99").exists());
 
-    // Fallback chain failure also releases.
     let mut chain = fx.cmd(
         "",
         &[
@@ -329,7 +323,6 @@ fn test_cli_claim_released_after_provider_failure_and_in_progress_resumes() {
     assert_eq!(chain.output().unwrap().status.code(), Some(1));
     assert!(!fx.lock("T99").exists());
 
-    // Interrupted work (`in_progress`, no claim file) resumes.
     fs::write(
         fx.task_dir("T99").join("status.state"),
         "STATUS=\"in_progress\"\n",

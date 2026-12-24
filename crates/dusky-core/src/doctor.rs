@@ -4,7 +4,6 @@ use crate::telegram::{TelegramConfig, TelegramTransport};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
-/// Status outcome for an individual diagnostic check.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum CheckStatus {
@@ -23,7 +22,6 @@ impl CheckStatus {
     }
 }
 
-/// An individual diagnostic check item.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DoctorItem {
     pub category: String,
@@ -80,7 +78,6 @@ impl DoctorItem {
     }
 }
 
-/// Aggregated doctor diagnostic report.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DoctorReport {
     pub checks: Vec<DoctorItem>,
@@ -116,7 +113,6 @@ impl DoctorReport {
     }
 }
 
-/// Validates workspace repository root directory.
 pub fn check_workspace(repo_root: &Path) -> DoctorItem {
     if !repo_root.exists() {
         return DoctorItem::error(
@@ -142,7 +138,6 @@ pub fn check_workspace(repo_root: &Path) -> DoctorItem {
     )
 }
 
-/// Validates task queue storage at `agent-work/log/index.json`.
 pub fn check_task_queue(repo_root: &Path) -> DoctorItem {
     check_task_queue_with(repo_root, None)
 }
@@ -202,7 +197,6 @@ pub fn check_task_queue_with(
     }
 }
 
-/// Validates whether a specific executable binary is discoverable in PATH or env override.
 pub fn check_binary_executable(
     name: &str,
     candidates: &[&str],
@@ -245,7 +239,6 @@ pub fn check_binary_executable(
     }
 }
 
-/// Checks Telegram Bot API connectivity via `/getMe`.
 pub fn check_telegram_bot<T: TelegramTransport>(
     transport: &T,
     config: Option<&TelegramConfig>,
@@ -283,7 +276,6 @@ pub fn check_telegram_bot<T: TelegramTransport>(
     }
 }
 
-/// Helper struct for Ollama tags API response.
 #[derive(Debug, Deserialize)]
 struct OllamaTagsResponse {
     #[serde(default)]
@@ -295,7 +287,6 @@ struct OllamaModelItem {
     name: String,
 }
 
-/// Validates local LLM endpoint (Ollama) tags and model availability.
 pub fn check_local_llm<F: Fn(&str) -> Result<String>>(
     probe_fn: F,
     base_url: &str,
@@ -369,7 +360,6 @@ pub fn check_local_llm<F: Fn(&str) -> Result<String>>(
     }
 }
 
-/// Validates MCP configuration file `.mcp.json` if present.
 pub fn check_mcp_config(repo_root: &Path) -> DoctorItem {
     let mcp_path = repo_root.join(".mcp.json");
     if !mcp_path.exists() {
@@ -413,7 +403,6 @@ pub fn check_mcp_config(repo_root: &Path) -> DoctorItem {
     }
 }
 
-/// Resolves a binary name in the system `PATH`.
 pub fn find_in_path(binary_name: &str) -> Option<std::path::PathBuf> {
     let path_var = std::env::var_os("PATH")?;
     for dir in std::env::split_paths(&path_var) {

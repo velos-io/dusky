@@ -1,5 +1,3 @@
-//! Load `.agent.env`, apply CLI overrides, and resolve provider/MCP for orchestration (T350).
-
 use super::cli::{Cli, Commands};
 use super::util::normalize_path;
 use dusky_core::config::AgentConfig;

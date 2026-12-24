@@ -74,8 +74,6 @@ fn spawn_child_helper(
     cmd.spawn().expect("spawn child helper process")
 }
 
-/// Child helper: acquires the index lock via `TaskQueue::update_index` and terminates abruptly
-/// with exit code 73 inside the mutation callback (skipping Rust destructors).
 #[test]
 fn t149_child_abrupt_exit_helper() {
     if std::env::var("DUSKY_T149_ROLE").as_deref() != Ok("abrupt_exit") {
@@ -87,8 +85,6 @@ fn t149_child_abrupt_exit_helper() {
     });
 }
 
-/// Child helper: acquires the index lock, signals readiness via a handshake file, waits for a
-/// release file, and completes an atomic update adding `T2`.
 #[test]
 fn t149_child_live_holder_helper() {
     if std::env::var("DUSKY_T149_ROLE").as_deref() != Ok("live_holder") {
@@ -110,8 +106,6 @@ fn t149_child_live_holder_helper() {
     .expect("live holder update must succeed");
 }
 
-/// Child helper: waits for a start barrier file, then recovers and updates the index with its
-/// assigned task code.
 #[test]
 fn t149_child_recover_worker_helper() {
     if std::env::var("DUSKY_T149_ROLE").as_deref() != Ok("recover_worker") {
@@ -155,7 +149,6 @@ fn test_t149_multiprocess_abrupt_owner_exit_recovers_and_preserves_entries() {
     let status = child.wait().expect("reap abrupt child");
     assert_eq!(status.code(), Some(73), "child must exit abruptly with 73");
 
-    // Lockfile remains behind with the dead child's PID, and index JSON is untouched.
     assert!(
         lock_path.is_file(),
         "abandoned lockfile must remain after exit(73)"
@@ -171,7 +164,6 @@ fn test_t149_multiprocess_abrupt_owner_exit_recovers_and_preserves_entries() {
         "original index bytes must be untouched after abrupt exit"
     );
 
-    // Subsequent Rust transaction automatically recovers the abandoned lock.
     TaskQueue::update_index(&index_path, |tasks| {
         tasks.push(sample_entry("T2"));
         Ok(())
@@ -215,7 +207,6 @@ fn test_t149_multiprocess_live_owner_retains_exclusive_ownership() {
         panic!("timed out waiting for live holder child to acquire lock");
     }
 
-    // Contending transaction must time out without stealing the live owner's lock.
     let err = TaskQueue::update_index_with_hook(
         &index_path,
         Duration::from_millis(80),
@@ -238,12 +229,10 @@ fn test_t149_multiprocess_live_owner_retains_exclusive_ownership() {
     }
     assert!(lock_path.is_file(), "live owner lockfile must stay intact");
 
-    // Signal child to complete and reap it.
     fs::write(&release_file, "go").expect("write release signal");
     let status = child.wait().expect("reap live holder child");
     assert!(status.success(), "live holder child must succeed");
 
-    // Subsequent update succeeds after live owner releases cleanly.
     TaskQueue::update_index(&index_path, |tasks| {
         tasks.push(sample_entry("T3"));
         Ok(())
@@ -263,7 +252,6 @@ fn test_t149_multiprocess_competing_recoverers_and_concurrent_reader() {
     let lock_path = lock_path_for(&index_path);
     TaskQueue::save_index(&index_path, &[sample_entry("T1")]).expect("seed index");
 
-    // 1. Leave a real abandoned lockfile via abrupt child exit.
     let mut crashed = spawn_child_helper(
         "t149_child_abrupt_exit_helper",
         "abrupt_exit",
@@ -274,7 +262,6 @@ fn test_t149_multiprocess_competing_recoverers_and_concurrent_reader() {
     assert_eq!(crashed_status.code(), Some(73));
     assert!(lock_path.is_file());
 
-    // 2. Spawn two competing recoverer processes synchronised on a go file.
     let ready1 = tmp.path().join("worker1.ready");
     let ready2 = tmp.path().join("worker2.ready");
     let go_file = tmp.path().join("workers.go");
@@ -303,8 +290,6 @@ fn test_t149_multiprocess_competing_recoverers_and_concurrent_reader() {
     assert!(wait_for_file(&ready1, Duration::from_secs(5)));
     assert!(wait_for_file(&ready2, Duration::from_secs(5)));
 
-    // Release both competing recoverers simultaneously and continuously read index.json
-    // to verify readers always observe valid JSON preserving T1.
     fs::write(&go_file, "go").expect("signal go");
 
     let deadline = Instant::now() + Duration::from_secs(10);

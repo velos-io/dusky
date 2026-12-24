@@ -5,7 +5,6 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-/// Status label mapping to appropriate Unicode emoji icon.
 pub fn telegram_icon(label: &str) -> &'static str {
     match label.trim().to_lowercase().as_str() {
         "started" | "start" => "🚀",
@@ -17,7 +16,6 @@ pub fn telegram_icon(label: &str) -> &'static str {
     }
 }
 
-/// Formats a Telegram notification message with optional icon, domain header, and length truncation.
 pub fn format_telegram_notification(
     label: Option<&str>,
     body: &str,
@@ -45,7 +43,6 @@ pub fn format_telegram_notification(
     message
 }
 
-/// Configuration settings for Telegram bot operations.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TelegramConfig {
     pub bot_token: String,
@@ -69,7 +66,6 @@ impl TelegramConfig {
         }
     }
 
-    /// Attempts to read Telegram configuration from standard environment variables.
     pub fn from_env() -> Option<Self> {
         let token = std::env::var("BOT_TOKEN")
             .or_else(|_| std::env::var("AGENT_TELEGRAM_BOT_TOKEN"))
@@ -90,7 +86,6 @@ impl TelegramConfig {
     }
 }
 
-/// Strongly typed user intents parsed from natural language.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UserIntent {
     Create {
@@ -104,7 +99,6 @@ pub enum UserIntent {
     Chatter,
 }
 
-/// Extracts a task code (`T<N>`) from text if present.
 pub fn extract_task_code(text: &str) -> Option<String> {
     for word in text.split_whitespace() {
         let clean = word.trim_matches(|c: char| !c.is_alphanumeric());
@@ -118,17 +112,8 @@ pub fn extract_task_code(text: &str) -> Option<String> {
     None
 }
 
-/// Deterministically classifies incoming user messages into intents.
-pub fn classify_user_intent(input: &str) -> UserIntent {
-    let trimmed = input.trim();
-    if trimmed.is_empty() {
-        return UserIntent::Chatter;
-    }
-
-    let lower = trimmed.to_lowercase();
-
-    // 1. Chatter detection
-    let chatter_tokens = [
+fn is_chatter(lower: &str) -> bool {
+    const CHATTER_TOKENS: &[&str] = &[
         "hi",
         "hello",
         "hey",
@@ -143,12 +128,11 @@ pub fn classify_user_intent(input: &str) -> UserIntent {
         "bye",
         "test",
     ];
-    if chatter_tokens.iter().any(|&c| lower == c) {
-        return UserIntent::Chatter;
-    }
+    CHATTER_TOKENS.contains(&lower)
+}
 
-    // 2. List / status detection
-    let list_patterns = [
+fn is_list_command(lower: &str) -> bool {
+    const LIST_PATTERNS: &[&str] = &[
         "list",
         "tasks",
         "status",
@@ -160,16 +144,22 @@ pub fn classify_user_intent(input: &str) -> UserIntent {
         "what's active",
         "queue",
     ];
-    if list_patterns
+    LIST_PATTERNS
         .iter()
-        .any(|&p| lower == p || lower == format!("/{}", p))
-    {
-        return UserIntent::List;
-    }
+        .any(|&p| lower == p || lower.strip_prefix('/') == Some(p))
+}
 
-    // 3. Edit / clarification / start detection
-    let task_code = extract_task_code(trimmed);
-    let approval_words = [
+fn starts_with_phrase(lower: &str, phrases: &[&str]) -> bool {
+    phrases.iter().any(|&phrase| {
+        lower == phrase
+            || lower
+                .strip_prefix(phrase)
+                .is_some_and(|rest| rest.starts_with(' '))
+    })
+}
+
+fn is_edit_approval(lower: &str) -> bool {
+    const APPROVAL_WORDS: &[&str] = &[
         "start",
         "ready",
         "proceed",
@@ -180,24 +170,50 @@ pub fn classify_user_intent(input: &str) -> UserIntent {
         "continue",
         "go ahead",
     ];
-    let is_approval = approval_words
-        .iter()
-        .any(|&w| lower == w || lower.starts_with(&format!("{} ", w)));
+    starts_with_phrase(lower, APPROVAL_WORDS)
+}
 
-    if task_code.is_some() || is_approval {
+fn is_readiness_approval(lower: &str) -> bool {
+    const APPROVAL_TERMS: &[&str] = &[
+        "start",
+        "ready",
+        "proceed",
+        "approve",
+        "approved",
+        "looks good",
+        "done",
+        "continue",
+    ];
+    starts_with_phrase(lower, APPROVAL_TERMS)
+}
+
+pub fn classify_user_intent(input: &str) -> UserIntent {
+    let trimmed = input.trim();
+    if trimmed.is_empty() {
+        return UserIntent::Chatter;
+    }
+
+    let lower = trimmed.to_lowercase();
+    if is_chatter(&lower) {
+        return UserIntent::Chatter;
+    }
+    if is_list_command(&lower) {
+        return UserIntent::List;
+    }
+
+    let task_code = extract_task_code(trimmed);
+    if task_code.is_some() || is_edit_approval(&lower) {
         return UserIntent::Edit {
             task_code,
             text: trimmed.to_string(),
         };
     }
 
-    // 4. Default: Create new requirement
     UserIntent::Create {
         prompt: trimmed.to_string(),
     }
 }
 
-/// Derives a clean kebab-case slug (2 to 5 words) from natural language text.
 pub fn derive_slug(text: &str) -> String {
     let words: Vec<&str> = text
         .split(|c: char| !c.is_alphanumeric())
@@ -226,7 +242,6 @@ pub fn derive_slug(text: &str) -> String {
     slug
 }
 
-/// Payload sent to Telegram Bot API `/sendMessage`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TelegramMessagePayload {
     pub chat_id: String,
@@ -234,28 +249,24 @@ pub struct TelegramMessagePayload {
     pub parse_mode: String,
 }
 
-/// Single update event from Telegram `/getUpdates`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TelegramUpdate {
     pub update_id: u64,
     pub message: Option<TelegramIncomingMessage>,
 }
 
-/// Incoming Telegram message details.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TelegramIncomingMessage {
     pub message_id: u64,
     pub text: Option<String>,
 }
 
-/// Telegram API response wrapper for `/getUpdates`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TelegramUpdatesResponse {
     pub ok: bool,
     pub result: Vec<TelegramUpdate>,
 }
 
-/// Telegram user / bot profile returned by `/getMe`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TelegramUser {
     pub id: u64,
@@ -266,14 +277,12 @@ pub struct TelegramUser {
     pub username: Option<String>,
 }
 
-/// Telegram API response wrapper for `/getMe`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TelegramGetMeResponse {
     pub ok: bool,
     pub result: TelegramUser,
 }
 
-/// Abstract transport trait for sending messages and querying updates.
 pub trait TelegramTransport: Send + Sync {
     fn send_message(&self, token: &str, payload: &TelegramMessagePayload) -> Result<()>;
     fn get_updates(
@@ -285,7 +294,6 @@ pub trait TelegramTransport: Send + Sync {
     fn get_me(&self, token: &str) -> Result<TelegramUser>;
 }
 
-/// In-memory mock transport for testing Telegram operations without network access.
 #[derive(Debug, Default)]
 pub struct MockTelegramTransport {
     pub sent: std::sync::Mutex<Vec<(String, TelegramMessagePayload)>>,
@@ -359,7 +367,6 @@ impl TelegramTransport for MockTelegramTransport {
     }
 }
 
-/// Persistent store for Telegram message offset tracking (`.telegram-offset.txt`).
 pub struct OffsetStore;
 
 impl OffsetStore {
@@ -384,7 +391,6 @@ impl OffsetStore {
     }
 }
 
-/// Intake proposal containing extracted task parameters and clarifying questionnaire.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IntakeProposal {
     pub slug: String,
@@ -393,7 +399,6 @@ pub struct IntakeProposal {
     pub questions: Vec<String>,
 }
 
-/// Extracts an intake proposal from raw user message using deterministic heuristics.
 pub fn heuristic_intake_parse(user_msg: &str) -> IntakeProposal {
     let slug = derive_slug(user_msg);
     let first_line = user_msg.lines().next().unwrap_or(&slug).trim();
@@ -419,7 +424,6 @@ pub fn heuristic_intake_parse(user_msg: &str) -> IntakeProposal {
     }
 }
 
-/// Parses an intake proposal using an LLM caller closure, falling back to heuristics on failure.
 pub fn parse_intake_proposal<F: Fn(&str, &str) -> Result<String>>(
     llm_caller: Option<F>,
     user_msg: &str,
@@ -467,11 +471,65 @@ pub fn parse_intake_proposal<F: Fn(&str, &str) -> Result<String>>(
 
 type ProposalParser<'a> = Box<dyn Fn(&str) -> IntakeProposal + Send + Sync + 'a>;
 
-/// Interactive intake questionnaire engine managing task creation and clarification cycles.
 pub struct IntakeEngine<'a> {
     index_path: &'a Path,
     active_dir: &'a Path,
     proposal_parser: Option<ProposalParser<'a>>,
+}
+
+fn deliver_waiting_answer(task_dir: &Path, user_msg: &str) -> Result<bool> {
+    if !task_dir.join(".waiting-answer").is_file() {
+        return Ok(false);
+    }
+    let answer_file = task_dir.join(".answer");
+    fs::write(&answer_file, format!("{}\n", user_msg.trim())).map_err(|e| {
+        OrchestratorError::Io {
+            context: format!("writing answer to {}", answer_file.display()),
+            source: e,
+        }
+    })?;
+    Ok(true)
+}
+
+fn append_clarification_to_spec(
+    task_dir: &Path,
+    user_msg: &str,
+    now_iso: &str,
+    mark_checked: bool,
+) {
+    let req_spec = task_dir.join("requirement-spec.md");
+    if !req_spec.is_file() {
+        return;
+    }
+    let update_text = format!("\n\n### Clarification ({})\n{}\n", now_iso, user_msg.trim());
+    let existing = fs::read_to_string(&req_spec).unwrap_or_default();
+    let resolved_spec = if mark_checked {
+        existing.replace("- [ ]", "- [x]") + &update_text
+    } else {
+        existing + &update_text
+    };
+    let _ = fs::write(&req_spec, resolved_spec);
+}
+
+fn append_initial_questions_to_spec(task_dir: &Path, questions: &[String]) -> Result<()> {
+    let req_spec = task_dir.join("requirement-spec.md");
+    if !req_spec.is_file() || questions.is_empty() {
+        return Ok(());
+    }
+    let mut questions_md = String::from("\n## Initial Clarifying Questions\n");
+    for q in questions {
+        questions_md.push_str(&format!("- [ ] {}\n", q));
+    }
+    let mut file = fs::OpenOptions::new()
+        .append(true)
+        .open(&req_spec)
+        .map_err(|e| OrchestratorError::Io {
+            context: format!("appending questions to {}", req_spec.display()),
+            source: e,
+        })?;
+    use std::io::Write;
+    let _ = file.write_all(questions_md.as_bytes());
+    Ok(())
 }
 
 impl<'a> IntakeEngine<'a> {
@@ -491,7 +549,51 @@ impl<'a> IntakeEngine<'a> {
         self
     }
 
-    /// Handles `list` intent by querying the task index.
+    fn resolve_edit_target_code(&self, target_code: Option<&str>) -> Option<String> {
+        if let Some(code) = target_code {
+            return Some(code.to_string());
+        }
+        let tasks = TaskQueue::load_index(self.index_path).unwrap_or_default();
+        tasks
+            .iter()
+            .rev()
+            .find(|t| t.status.lifecycle() != TaskStatus::Completed)
+            .map(|t| t.code.as_str().to_string())
+    }
+
+    fn find_task_workspace_dir(&self, code: &str) -> Result<Option<PathBuf>> {
+        let entries = fs::read_dir(self.active_dir).map_err(|e| OrchestratorError::Io {
+            context: format!("listing task directory {}", self.active_dir.display()),
+            source: e,
+        })?;
+        let prefix = format!("{}-", code);
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+                    if name == code || name.starts_with(&prefix) {
+                        return Ok(Some(path));
+                    }
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    fn transition_task_to_backlog(&self, code: &str, now_iso: &str) -> Result<()> {
+        let target_code_parsed = TaskCode::new(code)?;
+        TaskQueue::update_index(self.index_path, |tasks| {
+            if let Some(t) = tasks
+                .iter_mut()
+                .find(|entry| entry.code == target_code_parsed)
+            {
+                t.status = TaskStatus::Backlog;
+                t.last_updated = now_iso.to_string();
+            }
+            Ok(())
+        })
+    }
+
     pub fn handle_list(&self) -> Result<String> {
         if !self.index_path.is_file() {
             return Ok("📋 No active tasks found (index.json does not exist).".to_string());
@@ -528,116 +630,35 @@ impl<'a> IntakeEngine<'a> {
         Ok(lines.join("\n"))
     }
 
-    /// Handles `edit` intent by appending clarifications or delivering answers to waiting tasks.
     pub fn handle_edit(
         &self,
         target_code: Option<&str>,
         user_msg: &str,
         now_iso: &str,
     ) -> Result<String> {
-        let code_str = match target_code {
-            Some(c) => c.to_string(),
-            None => {
-                // If code not provided, find the latest active task in index
-                let tasks = TaskQueue::load_index(self.index_path).unwrap_or_default();
-                let latest = tasks
-                    .iter()
-                    .rev()
-                    .find(|t| t.status.lifecycle() != TaskStatus::Completed);
-                match latest {
-                    Some(t) => t.code.as_str().to_string(),
-                    None => return Ok("⚠️ No active task found to update.".to_string()),
-                }
-            }
+        let Some(code_str) = self.resolve_edit_target_code(target_code) else {
+            return Ok("⚠️ No active task found to update.".to_string());
         };
 
-        // Locate task workspace directory
-        let entries = fs::read_dir(self.active_dir).map_err(|e| OrchestratorError::Io {
-            context: format!("listing task directory {}", self.active_dir.display()),
-            source: e,
-        })?;
-
-        let mut task_dir: Option<PathBuf> = None;
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.is_dir() {
-                if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
-                    if name == code_str || name.starts_with(&format!("{}-", code_str)) {
-                        task_dir = Some(path);
-                        break;
-                    }
-                }
-            }
-        }
-
-        let task_dir = match task_dir {
-            Some(d) => d,
-            None => {
-                return Ok(format!(
-                    "⚠️ Task {} workspace directory not found.",
-                    code_str
-                ))
-            }
+        let Some(task_dir) = self.find_task_workspace_dir(&code_str)? else {
+            return Ok(format!(
+                "⚠️ Task {} workspace directory not found.",
+                code_str
+            ));
         };
 
-        // 1. Check if task is waiting for an in-flight answer (.waiting-answer)
-        let waiting_answer_file = task_dir.join(".waiting-answer");
-        if waiting_answer_file.is_file() {
-            let answer_file = task_dir.join(".answer");
-            fs::write(&answer_file, format!("{}\n", user_msg.trim())).map_err(|e| {
-                OrchestratorError::Io {
-                    context: format!("writing answer to {}", answer_file.display()),
-                    source: e,
-                }
-            })?;
+        if deliver_waiting_answer(&task_dir, user_msg)? {
             return Ok(format!(
                 "✅ Answer delivered to {}. Resuming flow execution.",
                 code_str
             ));
         }
 
-        // 2. Check for readiness approval
-        let lower = user_msg.trim().to_lowercase();
-        let approval_terms = [
-            "start",
-            "ready",
-            "proceed",
-            "approve",
-            "approved",
-            "looks good",
-            "done",
-            "continue",
-        ];
-        let is_ready = approval_terms
-            .iter()
-            .any(|&term| lower == term || lower.starts_with(&format!("{} ", term)));
-
-        // 3. Append clarification to requirement-spec.md and mark checklist items
-        let req_spec = task_dir.join("requirement-spec.md");
-        if req_spec.is_file() {
-            let update_text = format!("\n\n### Clarification ({})\n{}\n", now_iso, user_msg.trim());
-            let existing = fs::read_to_string(&req_spec).unwrap_or_default();
-            let resolved_spec = if is_ready {
-                existing.replace("- [ ]", "- [x]") + &update_text
-            } else {
-                existing + &update_text
-            };
-            let _ = fs::write(&req_spec, resolved_spec);
-        }
+        let is_ready = is_readiness_approval(&user_msg.trim().to_lowercase());
+        append_clarification_to_spec(&task_dir, user_msg, now_iso, is_ready);
 
         if is_ready {
-            // Transition task to BACKLOG in index.json
-            let target_code_parsed = TaskCode::new(&code_str)?;
-            TaskQueue::update_index(self.index_path, |tasks| {
-                if let Some(t) = tasks
-                    .iter_mut()
-                    .find(|entry| entry.code == target_code_parsed)
-                {
-                    t.status = TaskStatus::Backlog;
-                    t.last_updated = now_iso.to_string();
-                }
-                Ok(())
-            })?;
+            self.transition_task_to_backlog(&code_str, now_iso)?;
             Ok(format!(
                 "✅ Task {} transitioned to BACKLOG. Ready for flow execution.",
                 code_str
@@ -650,7 +671,6 @@ impl<'a> IntakeEngine<'a> {
         }
     }
 
-    /// Handles `create` intent by scaffolding a new task under lock with questionnaire proposals.
     pub fn handle_create(&self, user_msg: &str, now_iso: &str) -> Result<String> {
         let proposal = match &self.proposal_parser {
             Some(p) => p(user_msg),
@@ -683,24 +703,8 @@ impl<'a> IntakeEngine<'a> {
         )?;
         let code = entry.code.as_str();
 
-        // Append initial questions checklist to requirement-spec.md
         let task_dir = self.active_dir.join(format!("{}-{}", code, proposal.slug));
-        let req_spec = task_dir.join("requirement-spec.md");
-        if req_spec.is_file() && !proposal.questions.is_empty() {
-            let mut questions_md = String::from("\n## Initial Clarifying Questions\n");
-            for q in &proposal.questions {
-                questions_md.push_str(&format!("- [ ] {}\n", q));
-            }
-            let mut file = fs::OpenOptions::new()
-                .append(true)
-                .open(&req_spec)
-                .map_err(|e| OrchestratorError::Io {
-                    context: format!("appending questions to {}", req_spec.display()),
-                    source: e,
-                })?;
-            use std::io::Write;
-            let _ = file.write_all(questions_md.as_bytes());
-        }
+        append_initial_questions_to_spec(&task_dir, &proposal.questions)?;
 
         let reply = if initial_status == TaskStatus::TaskCreated {
             let mut q_lines = String::new();
@@ -731,7 +735,6 @@ impl<'a> IntakeEngine<'a> {
         Ok(reply)
     }
 
-    /// Dispatches an incoming user message through the intent classifier and returns the optional reply.
     pub fn process_message(&self, message_text: &str, now_iso: &str) -> Result<Option<String>> {
         let intent = classify_user_intent(message_text);
         match intent {
@@ -857,11 +860,9 @@ mod tests {
 
         let engine = IntakeEngine::new(&index_path, &active_dir);
 
-        // Initially empty
         let list_res = engine.handle_list().unwrap();
         assert!(list_res.contains("No active tasks"));
 
-        // Create new task
         let reply = engine
             .process_message(
                 "Add Prometheus metrics exporter endpoint",
@@ -873,18 +874,15 @@ mod tests {
         assert!(reply.contains("Created task T1-add-prometheus-metrics-exporter-endpoint"));
         assert!(reply.contains("Status: TASK_CREATED"));
 
-        // Initially in holding review state (TASK_CREATED)
         let list_res_init = engine.handle_list().unwrap();
         assert!(list_res_init.contains("CREATED"));
 
-        // When user replies 'start T1', task transitions to BACKLOG
         let start_reply = engine
             .process_message("start T1", "2026-11-08T10:05:00Z")
             .unwrap()
             .expect("reply expected");
         assert!(start_reply.contains("transitioned to BACKLOG"));
 
-        // Now list should display BACKLOG
         let list_res2 = engine.handle_list().unwrap();
         assert!(list_res2.contains("T1: add-prometheus-metrics-exporter-endpoint"));
         assert!(list_res2.contains("BACKLOG"));
@@ -927,7 +925,6 @@ mod tests {
 
         let engine = IntakeEngine::new(&index_path, &active_dir);
 
-        // Create task
         engine
             .process_message("Support webhook notifications", "2026-11-08T10:00:00Z")
             .unwrap();
@@ -936,7 +933,6 @@ mod tests {
         let waiting_file = task_dir.join(".waiting-answer");
         fs::write(&waiting_file, "Which format?").unwrap();
 
-        // Deliver answer
         let reply = engine
             .process_message(
                 "T1: We want JSON format with HMAC header",

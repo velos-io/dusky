@@ -1,13 +1,3 @@
-//! Global FinOps telemetry store (`~/.dusky/finops.db`).
-//!
-//! Persists per-stage token and USD cost telemetry across every project in a
-//! single owner-only (`0600`) SQLite WAL database under `~/.dusky/finops.db`,
-//! enabling both project-scoped and cross-project global FinOps reporting from
-//! whichever workspace `dusky` is currently serving.
-//!
-//! Tests and advanced setups may override the path via `DUSKY_FINOPS_DB_PATH`
-//! (or disable global persistence with `DUSKY_FINOPS_DB_PATH=disabled`).
-
 use crate::db::{
     FinOpsOverview, FinOpsPhaseEntry, FinOpsTaskDetail, FinOpsTaskSummary, SqliteStore,
 };
@@ -20,10 +10,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-/// Environment variable overriding the default `~/.dusky/finops.db` path.
 pub const FINOPS_DB_PATH_ENV: &str = "DUSKY_FINOPS_DB_PATH";
 
-/// Aggregated FinOps summary for a single project stored in `~/.dusky/finops.db`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FinOpsProjectSummary {
     pub project_root: String,
@@ -44,7 +32,6 @@ pub struct FinOpsProjectSummary {
     pub last_activity: Option<String>,
 }
 
-/// Cross-project FinOps overview returned by `GET /api/finops?scope=global`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct GlobalFinOpsOverview {
     pub scope: String,
@@ -83,7 +70,6 @@ impl GlobalFinOpsOverview {
     }
 }
 
-/// Parameters for recording a single stage FinOps event in `~/.dusky/finops.db`.
 #[derive(Debug, Clone)]
 pub struct NewGlobalFinOpsEvent<'a> {
     pub project_root: &'a Path,
@@ -102,7 +88,6 @@ pub struct NewGlobalFinOpsEvent<'a> {
     pub completed_at: Option<&'a str>,
 }
 
-/// Resolve the active global FinOps database path given explicit override and home dir.
 pub fn resolve_finops_db_path_from(
     override_env: Option<&str>,
     home_dir: Option<&str>,
@@ -121,12 +106,6 @@ pub fn resolve_finops_db_path_from(
     Some(PathBuf::from(home).join(".dusky").join("finops.db"))
 }
 
-/// Resolve the active global FinOps database path:
-/// - `DUSKY_FINOPS_DB_PATH` if set (`"disabled"` / `"none"` opts out),
-/// - otherwise `$HOME/.dusky/finops.db` (or `%USERPROFILE%\.dusky\finops.db`).
-///
-/// Under `#[cfg(test)]`, returns `None` when `DUSKY_FINOPS_DB_PATH` is unset so
-/// unit tests never read or pollute the operator's real `~/.dusky/finops.db`.
 pub fn resolve_finops_db_path() -> Option<PathBuf> {
     if let Ok(override_path) = std::env::var(FINOPS_DB_PATH_ENV) {
         return resolve_finops_db_path_from(Some(&override_path), None);
@@ -149,7 +128,6 @@ pub fn resolve_finops_db_path() -> Option<PathBuf> {
     }
 }
 
-/// Canonicalise a repository root into a stable `(project_root, project_name)` pair.
 pub fn canonical_project_identity(repo_root: &Path) -> (String, String) {
     let resolved = fs::canonicalize(repo_root).unwrap_or_else(|_| repo_root.to_path_buf());
     let root_str = resolved.to_string_lossy().to_string();
@@ -187,7 +165,6 @@ fn ensure_not_symlink(path: &Path) -> Result<()> {
     }
 }
 
-/// Thread-safe handle to the global `~/.dusky/finops.db` SQLite store.
 #[derive(Clone)]
 pub struct GlobalFinOpsStore {
     conn: Arc<Mutex<Connection>>,
@@ -195,8 +172,6 @@ pub struct GlobalFinOpsStore {
 }
 
 impl GlobalFinOpsStore {
-    /// Open or create the global FinOps SQLite database at `path` with owner-only
-    /// permissions (`0700` parent directory, `0600` database file on Unix).
     pub fn open(path: &Path) -> Result<Self> {
         if let Some(parent) = path.parent() {
             if !parent.as_os_str().is_empty() {
@@ -273,8 +248,6 @@ impl GlobalFinOpsStore {
         })
     }
 
-    /// Open the default `~/.dusky/finops.db` (or `DUSKY_FINOPS_DB_PATH`), returning
-    /// `Ok(None)` when disabled or no home directory is available.
     pub fn open_default() -> Result<Option<Self>> {
         match resolve_finops_db_path() {
             Some(path) => Ok(Some(Self::open(&path)?)),
@@ -286,7 +259,6 @@ impl GlobalFinOpsStore {
         &self.path
     }
 
-    /// Idempotently upsert a single FinOps phase event into `~/.dusky/finops.db`.
     pub fn record_event(&self, event: NewGlobalFinOpsEvent<'_>) -> Result<()> {
         let (project_root, project_name) = canonical_project_identity(event.project_root);
         let conn = self.conn.lock().map_err(|_| {
@@ -337,8 +309,6 @@ impl GlobalFinOpsStore {
         Ok(())
     }
 
-    /// Record a `TokenUsage` struct into `~/.dusky/finops.db` if it contains any token
-    /// or cost telemetry. Returns `Ok(true)` if persisted, `Ok(false)` if skipped.
     #[allow(clippy::too_many_arguments)]
     pub fn record_usage(
         &self,
@@ -377,10 +347,6 @@ impl GlobalFinOpsStore {
         Ok(true)
     }
 
-    /// Idempotently backfill FinOps phase rows from a project-local `SqliteStore` into
-    /// `~/.dusky/finops.db` in a single atomic SQLite transaction. Existing rows with the
-    /// same `(project_root, run_id, task_code, phase, started_at)` are updated cleanly
-    /// without duplication.
     pub fn sync_from_project_db(
         &self,
         project_root: &Path,
@@ -459,7 +425,6 @@ impl GlobalFinOpsStore {
         Ok(synced)
     }
 
-    /// Aggregate cross-project FinOps totals and per-project summaries from `~/.dusky/finops.db`.
     pub fn query_global_overview(
         &self,
         current_project_root: Option<&Path>,
@@ -656,7 +621,6 @@ impl GlobalFinOpsStore {
         })
     }
 
-    /// Query per-task FinOps totals for a specific project from `~/.dusky/finops.db`.
     pub fn query_project_overview(&self, project_root: &str) -> Result<FinOpsOverview> {
         let conn = self.conn.lock().map_err(|_| {
             OrchestratorError::Database("Poisoned lock on global FinOps database".to_string())
@@ -840,8 +804,6 @@ impl GlobalFinOpsStore {
         })
     }
 
-    /// Query per-stage FinOps breakdown for a specific `(project_root, task_code)` pair
-    /// from `~/.dusky/finops.db`.
     pub fn query_project_task_detail(
         &self,
         project_root: &str,
@@ -1038,7 +1000,6 @@ mod tests {
             assert_eq!(file_mode, 0o600);
         }
 
-        // Record stage usage for repo_a
         let usage_a = TokenUsage {
             input_tokens: Some(4000),
             output_tokens: Some(1000),
@@ -1061,7 +1022,6 @@ mod tests {
             )
             .unwrap());
 
-        // Duplicate write with identical key must upsert without doubling totals
         assert!(store
             .record_usage(
                 &repo_a,
@@ -1076,7 +1036,6 @@ mod tests {
             )
             .unwrap());
 
-        // Sync project-local DB for repo_b into ~/.dusky/finops.db
         let local_b = SqliteStore::open_in_memory().unwrap();
         let usage_b = TokenUsage {
             input_tokens: Some(2000),
@@ -1105,7 +1064,6 @@ mod tests {
 
         let synced_first = store.sync_from_project_db(&repo_b, &local_b).unwrap();
         assert_eq!(synced_first, 1);
-        // Syncing a second time must remain idempotent
         let _ = store.sync_from_project_db(&repo_b, &local_b).unwrap();
 
         let overview = store.query_global_overview(Some(&repo_a)).unwrap();
@@ -1126,7 +1084,6 @@ mod tests {
         assert_eq!(overview.projects[1].project_name, "beta-portal");
         assert!(!overview.projects[1].is_current_project);
 
-        // Drill down into repo_b's tasks and task T9's per-stage breakdown
         let b_root = &overview.projects[1].project_root;
         let b_overview = store.query_project_overview(b_root).unwrap();
         assert_eq!(b_overview.tasks.len(), 1);

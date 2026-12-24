@@ -1,5 +1,3 @@
-//! Telegram `listen` / `notify` and curl-backed transport (T347).
-
 use crate::runner::{CommandSpec, ProcessRunner};
 use dusky_core::config::AgentConfig;
 use dusky_core::error::{OrchestratorError, Result};

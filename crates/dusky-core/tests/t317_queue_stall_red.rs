@@ -1,15 +1,3 @@
-//! T317 offline regression suite: reproduces the single-slot queue stall (T316 D1/D2)
-//! and records the AC-2 state matrix empirically.
-//!
-//! Uses a local fake runner executable via `DUSKY_BIN` so no live LLM provider,
-//! credentials, or network access is required. All phases run sequentially inside
-//! one `#[test]` because `DUSKY_BIN` is process-global environment state (design DD-1).
-//!
-//! Phase order matters: the control phase proves harness soundness, the matrix rows
-//! record which planted states suppress the drain today, and the red gate runs last so
-//! a single execution against unfixed code produces all evidence before failing on the
-//! recorded reason (design DD-5).
-
 #![cfg(unix)]
 
 use dusky_core::db::SqliteStore;
@@ -23,9 +11,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-/// Observation window for matrix rows: 14 dispatch ticks at 250 ms (design DD-7).
 const ROW_WINDOW: Duration = Duration::from_millis(3_500);
-/// Observation window for the control and red-gate phases (t279 budget).
 const GATE_WINDOW: Duration = Duration::from_secs(10);
 
 struct EnvRestoreGuard {
@@ -121,10 +107,6 @@ fn wait_for(predicate: impl Fn() -> bool, timeout: Duration) -> bool {
 }
 
 fn write_fake_worker(script_path: &Path, active_lock_dir: &Path, violation_file: &Path) {
-    // The worker parses `--flow <CODE>` and `--dir <ACTIVE_DIR>`, enforces single-slot
-    // mutual exclusion via atomic `mkdir`, sleeps briefly so queued requests accumulate,
-    // logs its execution order inside `$ACTIVE_DIR/execution-order.log`, and marks the
-    // task TASK_COMPLETED in index.json.
     let script = format!(
         r#"#!/bin/sh
 set -eu
@@ -190,8 +172,6 @@ exit 0
     std::fs::set_permissions(script_path, perms).expect("chmod +x fake worker");
 }
 
-/// One isolated environment per phase (design DD-2): fresh tempdir, SQLite store with
-/// `parallelism = 1`, ephemeral-port server and its serve_loop thread.
 struct PhaseEnv {
     _tmp: tempfile::TempDir,
     db: SqliteStore,
@@ -243,8 +223,6 @@ impl PhaseEnv {
         self.active_dir.join("index.json")
     }
 
-    /// Create tasks through the HTTP API so canonical entries exist with auto-assigned
-    /// codes (design DD-3: no invented codes, allocation stays T1..T(N)).
     fn create_tasks(&self, slugs: &[&str]) -> Vec<String> {
         let mut codes = Vec::new();
         for slug in slugs {
@@ -263,7 +241,6 @@ impl PhaseEnv {
         codes
     }
 
-    /// Start the first task (runs, occupies the sole slot) and queue the rest behind it.
     fn start_first_and_queue_rest(&self, codes: &[String]) -> Vec<String> {
         let (st1, body1) = http_request(
             self.addr,
@@ -297,8 +274,6 @@ impl PhaseEnv {
         queued
     }
 
-    /// Patch fields on one index.json entry atomically (design DD-3). Used to plant the
-    /// historical states under test; the entry itself is never started or queued.
     fn patch_entry(&self, code: &str, fields: serde_json::Value) {
         let path = self.index_path();
         for attempt in 0..2 {
@@ -318,8 +293,6 @@ impl PhaseEnv {
                 .expect("stage patched index.json");
             std::fs::rename(&staged, &path).expect("atomically replace index.json");
 
-            // Sanity check (design DD-6): the plant must survive at least two dispatch
-            // ticks before any observation begins; a clobbered plant is retried once.
             std::thread::sleep(Duration::from_millis(600));
             let reloaded: Vec<serde_json::Value> = serde_json::from_str(
                 &std::fs::read_to_string(&path).expect("index.json still readable"),
@@ -346,7 +319,6 @@ impl PhaseEnv {
         }
     }
 
-    /// Create the `.waiting-answer` marker file in a planted entry's task directory.
     fn plant_waiting_answer_file(&self, code: &str, slug: &str) {
         let dir = self.active_dir.join(format!("{code}-{slug}"));
         std::fs::create_dir_all(&dir).expect("create planted task dir");
@@ -359,8 +331,6 @@ impl PhaseEnv {
             .unwrap_or_default()
     }
 
-    /// True when every queued target has executed: the order log holds them all, the
-    /// SQLite queue is empty and no slot remains occupied.
     fn drain_complete(&self, expected_codes: &[String]) -> bool {
         let executed = self.order_log_lines();
         expected_codes
@@ -383,18 +353,11 @@ impl PhaseEnv {
     }
 }
 
-/// A matrix row definition (design §6): the six FR-2-pinned states are hard-asserted to
-/// not suppress; the probe rows are observation-only because their post-T318 semantics
-/// belong to T318's requirement phase (design DD-4).
 struct MatrixRow {
     name: &'static str,
-    /// Fields patched onto the planted historical entry in index.json.
     fields: serde_json::Value,
-    /// Slug of the planted task; also determines its `{code}-{slug}` directory.
     slug: &'static str,
-    /// Plant a `.waiting-answer` file in the planted entry's task directory.
     waiting_answer_file: bool,
-    /// Hard-assert non-suppression (FR-2 pins these both today and after T318).
     assert_no_suppression: bool,
 }
 
@@ -495,7 +458,6 @@ fn test_t317_queue_stall_red_reproduces_single_slot_hold() {
     let violation_file = tmp.path().join("concurrency-violation.log");
     write_fake_worker(&worker_script, &active_lock_dir, &violation_file);
 
-    // Guarantee an accessible provider even in minimal environments without modifying host tools.
     let bin_dir = tmp.path().join("fake-bin");
     let chosen_provider = dusky_core::provider::detect_accessible_providers()
         .into_iter()
@@ -515,7 +477,6 @@ fn test_t317_queue_stall_red_reproduces_single_slot_hold() {
     };
     let _env_guard = EnvRestoreGuard::set(&worker_script, extra_path);
 
-    // ---- Phase A: control — a clean index drains all four targets in strict FIFO order.
     {
         let env = PhaseEnv::new(provider_id.clone());
         let codes = env.create_tasks(&["first", "second", "third", "fourth"]);
@@ -543,11 +504,9 @@ fn test_t317_queue_stall_red_reproduces_single_slot_hold() {
         env.stop_join();
     }
 
-    // ---- Phases B–M: the AC-2 state matrix, one isolated environment per row.
     for row in matrix_rows() {
         let env = PhaseEnv::new(provider_id.clone());
         let codes = env.create_tasks(&["target-a", "target-b", row.slug]);
-        // The planted historical entry is the last created task; drain targets are T1/T2.
         let plant_code = codes.last().cloned().expect("plant code");
         assert_eq!(codes, vec!["T1", "T2", "T3"], "{} phase codes", row.name);
 
@@ -581,10 +540,6 @@ fn test_t317_queue_stall_red_reproduces_single_slot_hold() {
         env.stop_join();
     }
 
-    // ---- Phase L (red gate, AC-1): a historical FAILED+paused entry must not hold the
-    // slot. This is the faithful production shape (FlowEngine auto-pauses on failure) and
-    // the state T316 FR-2 / T318 pin as never holding. It fails against 943a5f5 for the
-    // recorded reason: the guard's status check fires regardless of `paused` (D1/D2).
     {
         let env = PhaseEnv::new(provider_id.clone());
         let codes = env.create_tasks(&["red-a", "red-b", "red-c", "red-d", "plant-failed-paused"]);

@@ -1,12 +1,9 @@
-//! Queue subcommands: `list`, `new`, `next-code` (T345).
-
 use dusky_core::config::AgentConfig;
 use dusky_core::model::TaskStatus;
 use dusky_core::queue::{NewTaskParams, TaskQueue};
 use dusky_core::traits::{Clock, OutputSink};
 use dusky_core::TaskWriter;
 
-/// Parsed `dusky new` subcommand fields.
 pub(crate) struct NewTaskOptions<'a> {
     pub slug: &'a str,
     pub title: Option<&'a str>,

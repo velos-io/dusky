@@ -8,7 +8,6 @@ pub fn default_queue_database_path(active_dir: &Path) -> PathBuf {
     active_dir.join("dusky.db")
 }
 
-/// Create parent directories if needed and open the default wall orchestration database.
 pub fn prepare_wall_database(repo_root: Option<&Path>) -> std::result::Result<PathBuf, String> {
     let path = crate::dusky_home::resolve_wall_database_path()
         .ok_or_else(|| "wall database path is disabled".to_string())?;
@@ -28,21 +27,14 @@ pub fn prepare_wall_database(repo_root: Option<&Path>) -> std::result::Result<Pa
     Ok(path)
 }
 
-/// Outcome of resolving the default SQLite database for a task queue.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum QueueDatabaseResolution {
-    /// The queue already has its own SQLite database at `<active_dir>/dusky.db`.
     ExistingQueueDb(PathBuf),
-    /// No queue database or parent legacy database exists; start a fresh queue store.
     FreshQueueDb(PathBuf),
-    /// A single-queue legacy `<parent>/dusky.db` was proven to belong exclusively to
-    /// `active_dir` and was adopted non-destructively into `<active_dir>/dusky.db`.
     AdoptedFromLegacy {
         queue_db: PathBuf,
         legacy_db: PathBuf,
     },
-    /// A parent legacy `<parent>/dusky.db` belongs exclusively to another sibling queue
-    /// that has already adopted it; start a fresh isolated store for `active_dir`.
     FreshQueueDbPreservingSiblingLegacy {
         queue_db: PathBuf,
         legacy_db: PathBuf,
@@ -61,7 +53,6 @@ impl QueueDatabaseResolution {
     }
 }
 
-/// Error returned when a legacy parent database cannot be safely attributed or adopted.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum QueueDatabaseError {
     AmbiguousLegacy {
@@ -269,6 +260,12 @@ fn has_queue_markers(dir: &Path) -> bool {
     false
 }
 
+fn probe_sqlite_master(conn: &Connection) -> rusqlite::Result<i64> {
+    conn.query_row("SELECT count(*) FROM sqlite_master", [], |row| {
+        row.get::<_, i64>(0)
+    })
+}
+
 fn open_legacy_connection(
     legacy_db: &Path,
     read_only_query: bool,
@@ -279,13 +276,7 @@ fn open_legacy_connection(
     );
     if let Ok(conn) = ro {
         let _ = conn.busy_timeout(std::time::Duration::from_secs(5));
-        // Probe sqlite_master to catch unrecovered WAL files that need RW shm creation
-        if conn
-            .query_row("SELECT count(*) FROM sqlite_master", [], |row| {
-                row.get::<_, i64>(0)
-            })
-            .is_ok()
-        {
+        if probe_sqlite_master(&conn).is_ok() {
             return Ok(conn);
         }
     }
@@ -300,10 +291,8 @@ fn open_legacy_connection(
         rw.execute_batch("PRAGMA query_only = ON;")
             .map_err(|e| format!("failed to enable read-only mode on legacy database: {e}"))?;
     }
-    rw.query_row("SELECT count(*) FROM sqlite_master", [], |row| {
-        row.get::<_, i64>(0)
-    })
-    .map_err(|e| format!("legacy database is unreadable or corrupt: {e}"))?;
+    probe_sqlite_master(&rw)
+        .map_err(|e| format!("legacy database is unreadable or corrupt: {e}"))?;
     Ok(rw)
 }
 
@@ -542,12 +531,88 @@ fn adopt_legacy_database_atomic(
     }
 }
 
-/// Resolve and prepare the default queue-scoped SQLite database for `active_dir`.
-///
-/// Uses `<active_dir>/dusky.db`. When `<active_dir>/dusky.db` does not yet exist and a
-/// legacy parent `<parent>/dusky.db` exists, proves single-queue ownership before adopting
-/// non-destructively via SQLite `VACUUM INTO` and atomic publication. Preserves the legacy
-/// database untouched and reports an error whenever ownership cannot be proven safely.
+fn collect_candidate_queue_dirs(active_dir: &Path, parent_dir: &Path) -> Vec<PathBuf> {
+    let active_canonical = canonical_or_original(active_dir);
+    let mut candidates = vec![active_dir.to_path_buf()];
+    if let Ok(entries) = std::fs::read_dir(parent_dir) {
+        let mut siblings = Vec::new();
+        for entry in entries.flatten() {
+            let Ok(ft) = entry.file_type() else {
+                continue;
+            };
+            if !ft.is_dir() {
+                continue;
+            }
+            let path = entry.path();
+            if canonical_or_original(&path) == active_canonical {
+                continue;
+            }
+            if has_queue_markers(&path) {
+                siblings.push(path);
+            }
+        }
+        siblings.sort();
+        candidates.extend(siblings);
+    }
+    candidates
+}
+
+fn find_adopted_sibling_owner(
+    assessments: &[(PathBuf, QueueDirectoryEvidence, AttributionAssessment)],
+) -> Option<&Path> {
+    for idx in 1..assessments.len() {
+        if is_proven_sole_owner(idx, assessments) {
+            let owner_dir = assessments[idx].0.as_path();
+            if default_queue_database_path(owner_dir).is_file() {
+                return Some(owner_dir);
+            }
+        }
+    }
+    None
+}
+
+fn describe_ambiguous_legacy_reason(
+    active_dir: &Path,
+    assessments: &[(PathBuf, QueueDirectoryEvidence, AttributionAssessment)],
+) -> String {
+    let (_, ref active_ev, ref active_assessment) = assessments[0];
+    if active_ev.index_unreadable {
+        format!(
+            "queue index at {} could not be read to verify legacy ownership",
+            active_dir.join("index.json").display()
+        )
+    } else if assessments
+        .iter()
+        .skip(1)
+        .any(|(_, sib_ev, _)| sib_ev.index_unreadable)
+    {
+        "a sibling queue index could not be read to rule out competing ownership".to_string()
+    } else if assessments
+        .iter()
+        .skip(1)
+        .any(|(_, _, sib)| sib.strong_matches > 0 || sib.bare_run_code_overlaps > 0)
+    {
+        let competing: Vec<String> = assessments
+            .iter()
+            .skip(1)
+            .filter(|(_, _, sib)| sib.strong_matches > 0 || sib.bare_run_code_overlaps > 0)
+            .map(|(dir, _, _)| dir.display().to_string())
+            .collect();
+        format!(
+            "legacy history also matches sibling queue(s): {}",
+            competing.join(", ")
+        )
+    } else if active_assessment.contradictions > 0 {
+        "legacy task or run slugs conflict with this queue's index (matching task codes alone do not prove ownership)".to_string()
+    } else if active_assessment.unmatched_active_tasks > 0
+        || active_assessment.unmatched_slugged_runs > 0
+    {
+        "legacy database contains tasks or runs not attributable to this queue".to_string()
+    } else {
+        "legacy database has no distinguishing task or run slug matching this queue".to_string()
+    }
+}
+
 pub fn prepare_default_queue_database(
     active_dir: &Path,
 ) -> std::result::Result<QueueDatabaseResolution, QueueDatabaseError> {
@@ -585,37 +650,15 @@ pub fn prepare_default_queue_database(
         });
     }
 
-    let active_canonical = canonical_or_original(active_dir);
-    let mut candidates: Vec<PathBuf> = vec![active_dir.to_path_buf()];
-    if let Ok(entries) = std::fs::read_dir(parent_dir) {
-        let mut siblings = Vec::new();
-        for entry in entries.flatten() {
-            let Ok(ft) = entry.file_type() else {
-                continue;
-            };
-            if !ft.is_dir() {
-                continue;
-            }
-            let path = entry.path();
-            if canonical_or_original(&path) == active_canonical {
-                continue;
-            }
-            if has_queue_markers(&path) {
-                siblings.push(path);
-            }
-        }
-        siblings.sort();
-        candidates.extend(siblings);
-    }
-
-    let assessments: Vec<(PathBuf, QueueDirectoryEvidence, AttributionAssessment)> = candidates
-        .into_iter()
-        .map(|dir| {
-            let evidence = collect_queue_directory_evidence(&dir);
-            let assessment = assess_directory_against_legacy(&legacy_evidence, &evidence);
-            (dir, evidence, assessment)
-        })
-        .collect();
+    let assessments: Vec<(PathBuf, QueueDirectoryEvidence, AttributionAssessment)> =
+        collect_candidate_queue_dirs(active_dir, parent_dir)
+            .into_iter()
+            .map(|dir| {
+                let evidence = collect_queue_directory_evidence(&dir);
+                let assessment = assess_directory_against_legacy(&legacy_evidence, &evidence);
+                (dir, evidence, assessment)
+            })
+            .collect();
 
     if is_proven_sole_owner(0, &assessments) {
         adopt_legacy_database_atomic(&legacy_db, &queue_db).map_err(|reason| {
@@ -631,63 +674,19 @@ pub fn prepare_default_queue_database(
         });
     }
 
-    // If another sibling queue is the proven exclusive owner AND has already adopted it,
-    // this queue can safely start its own fresh isolated store without touching legacy_db.
-    for idx in 1..assessments.len() {
-        if is_proven_sole_owner(idx, &assessments) {
-            let owner_dir = &assessments[idx].0;
-            if default_queue_database_path(owner_dir).is_file() {
-                return Ok(
-                    QueueDatabaseResolution::FreshQueueDbPreservingSiblingLegacy {
-                        queue_db,
-                        legacy_db,
-                        owner_dir: owner_dir.clone(),
-                    },
-                );
-            }
-        }
+    if let Some(owner_dir) = find_adopted_sibling_owner(&assessments) {
+        return Ok(
+            QueueDatabaseResolution::FreshQueueDbPreservingSiblingLegacy {
+                queue_db,
+                legacy_db,
+                owner_dir: owner_dir.to_path_buf(),
+            },
+        );
     }
-
-    let (_, ref active_ev, ref active_assessment) = assessments[0];
-    let reason = if active_ev.index_unreadable {
-        format!(
-            "queue index at {} could not be read to verify legacy ownership",
-            active_dir.join("index.json").display()
-        )
-    } else if assessments
-        .iter()
-        .skip(1)
-        .any(|(_, sib_ev, _)| sib_ev.index_unreadable)
-    {
-        "a sibling queue index could not be read to rule out competing ownership".to_string()
-    } else if assessments
-        .iter()
-        .skip(1)
-        .any(|(_, _, sib)| sib.strong_matches > 0 || sib.bare_run_code_overlaps > 0)
-    {
-        let competing: Vec<String> = assessments
-            .iter()
-            .skip(1)
-            .filter(|(_, _, sib)| sib.strong_matches > 0 || sib.bare_run_code_overlaps > 0)
-            .map(|(dir, _, _)| dir.display().to_string())
-            .collect();
-        format!(
-            "legacy history also matches sibling queue(s): {}",
-            competing.join(", ")
-        )
-    } else if active_assessment.contradictions > 0 {
-        "legacy task or run slugs conflict with this queue's index (matching task codes alone do not prove ownership)".to_string()
-    } else if active_assessment.unmatched_active_tasks > 0
-        || active_assessment.unmatched_slugged_runs > 0
-    {
-        "legacy database contains tasks or runs not attributable to this queue".to_string()
-    } else {
-        "legacy database has no distinguishing task or run slug matching this queue".to_string()
-    };
 
     Err(QueueDatabaseError::AmbiguousLegacy {
         legacy_db,
         active_dir: active_dir.to_path_buf(),
-        reason,
+        reason: describe_ambiguous_legacy_reason(active_dir, &assessments),
     })
 }

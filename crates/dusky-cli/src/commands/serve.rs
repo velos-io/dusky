@@ -1,5 +1,3 @@
-//! `serve` / `stop` subcommands and server database helpers (T348).
-
 use crate::commands::is_process_alive;
 use crate::daemon;
 use dusky_core::config::AgentConfig;

@@ -1,5 +1,3 @@
-//! T321 — queue dispatch rejections are logged; queued tasks expose hold reasons on the board API.
-
 use dusky_core::db::SqliteStore;
 use dusky_core::model::{TaskCode, TaskEntry, TaskStatus};
 use dusky_core::queue::TaskQueue;

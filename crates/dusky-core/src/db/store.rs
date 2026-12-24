@@ -5,7 +5,6 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-/// Thread-safe SQLite storage for Dusky runs and stage logs.
 #[derive(Clone)]
 pub struct SqliteStore {
     conn: Arc<Mutex<Connection>>,
@@ -21,7 +20,6 @@ pub const MAX_ARTIFACT_PATH_BYTES: usize = 1024;
 pub const MAX_ARTIFACT_RETAINED_CONTENT_BYTES: usize = 2 * 1024 * 1024;
 
 impl SqliteStore {
-    /// Open or create an SQLite database file at `path`.
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
         let path = path.as_ref();
         if let Some(parent) = path.parent() {
@@ -50,7 +48,6 @@ impl SqliteStore {
         Ok(store)
     }
 
-    /// Open an in-memory SQLite database, primarily for testing.
     pub fn open_in_memory() -> Result<Self> {
         let conn = Connection::open_in_memory().map_err(|e| {
             OrchestratorError::Database(format!("Failed to open in-memory SQLite database: {e}"))
@@ -73,7 +70,6 @@ impl SqliteStore {
             .map_err(|e| OrchestratorError::Database(e.to_string()))
     }
 
-    /// Absolute path of the backing SQLite file, if not in-memory.
     pub fn path(&self) -> Option<&Path> {
         self.path.as_deref()
     }
@@ -85,7 +81,6 @@ impl SqliteStore {
         super::schema::configure_and_migrate(&mut conn)
     }
 
-    /// Record the commencement of an orchestration run.
     pub fn record_run_start(&self, params: NewRunParams<'_>) -> Result<i64> {
         let conn = self.conn.lock().map_err(|_| {
             OrchestratorError::Database("Poisoned lock on SQLite connection".to_string())
@@ -115,7 +110,6 @@ impl SqliteStore {
         Ok(conn.last_insert_rowid())
     }
 
-    /// Update the final completion status of an orchestration run.
     pub fn record_run_complete(
         &self,
         run_id: &str,
@@ -142,7 +136,6 @@ impl SqliteStore {
         Ok(())
     }
 
-    /// Idempotent FIFO insertion: pressing Start again never changes queue order.
     pub fn enqueue_task(&self, task_code: &str) -> Result<()> {
         self.enqueue_task_for_repo(task_code, None)
     }
@@ -281,8 +274,6 @@ impl SqliteStore {
         Ok(())
     }
 
-    /// Record a task's initial ISO-8601 creation timestamp in SQLite without
-    /// overwriting an already-recorded exact `created_at`.
     pub fn record_task_created_at(&self, task_code: &str, created_at_iso: &str) -> Result<()> {
         let trimmed = created_at_iso.trim();
         if trimmed.is_empty() {
@@ -303,8 +294,6 @@ impl SqliteStore {
         Ok(())
     }
 
-    /// Reconcile a task's blocked state in SQLite, accumulating elapsed blocked
-    /// time whenever a task exits a blocked state.
     pub fn update_task_blocked_state(
         &self,
         task_code: &str,
@@ -390,7 +379,6 @@ impl SqliteStore {
         Ok(())
     }
 
-    /// Query lifecycle timestamps and cumulative blocked duration for all non-deleted tasks.
     pub fn query_task_lifecycle_metrics(
         &self,
     ) -> Result<std::collections::HashMap<String, TaskLifecycleMetrics>> {
@@ -422,7 +410,6 @@ impl SqliteStore {
         Ok(map)
     }
 
-    /// Persist a task's decomposition scope (`auto`, `single`, `epic`) and optional `parent_code`.
     pub fn set_task_decomposition_meta(
         &self,
         task_code: &str,
@@ -457,7 +444,6 @@ impl SqliteStore {
         Ok(())
     }
 
-    /// Query persisted decomposition metadata (`parent_code`, `scope`) for all non-deleted tasks.
     pub fn query_task_decomposition_meta(
         &self,
     ) -> Result<std::collections::HashMap<String, TaskDecompositionMeta>> {
@@ -485,7 +471,6 @@ impl SqliteStore {
         Ok(map)
     }
 
-    /// List all registered repositories ordered by creation time / insertion order.
     pub fn list_repositories(&self) -> Result<Vec<RepositoryRecord>> {
         let conn = self.conn.lock().map_err(|_| {
             OrchestratorError::Database("Poisoned lock on SQLite connection".to_string())
@@ -513,7 +498,6 @@ impl SqliteStore {
             .map_err(|e| OrchestratorError::Database(e.to_string()))
     }
 
-    /// Look up a single registered repository by its `id`.
     pub fn get_repository(&self, id: &str) -> Result<Option<RepositoryRecord>> {
         let trimmed = id.trim();
         if trimmed.is_empty() {
@@ -543,7 +527,6 @@ impl SqliteStore {
         .map_err(|e| OrchestratorError::Database(e.to_string()))
     }
 
-    /// Register a new Git repository with a friendly name and recycled 7-colour pastel index.
     pub fn register_repository(
         &self,
         name: &str,
@@ -623,7 +606,6 @@ impl SqliteStore {
         })
     }
 
-    /// Auto-register a Git workspace directory if it is not yet in `repositories`.
     pub fn ensure_repository_registered(
         &self,
         repo_root: &Path,
@@ -651,7 +633,6 @@ impl SqliteStore {
         }
     }
 
-    /// Update a registered repository's friendly name and/or `selected` visibility flag.
     pub fn update_repository(
         &self,
         id: &str,
@@ -721,7 +702,6 @@ impl SqliteStore {
         Ok(Some(rec))
     }
 
-    /// Unregister a repository from SQLite without deleting any files on disk.
     pub fn delete_repository(&self, id: &str) -> Result<bool> {
         let conn = self.conn.lock().map_err(|_| {
             OrchestratorError::Database("Poisoned lock on SQLite connection".to_string())
@@ -734,8 +714,6 @@ impl SqliteStore {
         Ok(deleted > 0)
     }
 
-    /// Record a task's initial slot-assignment start timestamp in SQLite without
-    /// overwriting an already-recorded `started_at`.
     pub fn record_task_started_at(&self, task_code: &str, started_at_iso: &str) -> Result<()> {
         let trimmed = started_at_iso.trim();
         if trimmed.is_empty() {
@@ -794,7 +772,6 @@ impl SqliteStore {
         })
     }
 
-    /// List all scheduled task templates ordered by creation time.
     pub fn list_scheduled_tasks(&self) -> Result<Vec<ScheduledTaskRecord>> {
         let conn = self.conn.lock().map_err(|_| {
             OrchestratorError::Database("Poisoned lock on SQLite connection".to_string())
@@ -824,7 +801,6 @@ impl SqliteStore {
         Ok(out)
     }
 
-    /// Fetch a single scheduled task template by ID.
     pub fn get_scheduled_task(&self, id: &str) -> Result<Option<ScheduledTaskRecord>> {
         let conn = self.conn.lock().map_err(|_| {
             OrchestratorError::Database("Poisoned lock on SQLite connection".to_string())
@@ -842,7 +818,6 @@ impl SqliteStore {
         .map_err(|e| OrchestratorError::Database(format!("Failed to get scheduled_task {id}: {e}")))
     }
 
-    /// Create a new scheduled task template, enforcing the 15-minute minimum cadence.
     pub fn create_scheduled_task(
         &self,
         input: &UpsertScheduleInput,
@@ -925,7 +900,6 @@ impl SqliteStore {
         })
     }
 
-    /// Update an existing scheduled task template by ID.
     pub fn update_scheduled_task(
         &self,
         id: &str,
@@ -995,7 +969,6 @@ impl SqliteStore {
             .map_err(|e| StoreMutationError::Internal(e.to_string()))
     }
 
-    /// Enable or pause an existing scheduled task template.
     pub fn toggle_scheduled_task(
         &self,
         id: &str,
@@ -1028,7 +1001,6 @@ impl SqliteStore {
             .map_err(|e| StoreMutationError::Internal(e.to_string()))
     }
 
-    /// Delete a scheduled task template by ID, returning the removed record if it existed.
     pub fn delete_scheduled_task(&self, id: &str) -> Result<Option<ScheduledTaskRecord>> {
         let existing = self.get_scheduled_task(id)?;
         if existing.is_none() {
@@ -1044,7 +1016,6 @@ impl SqliteStore {
         Ok(existing)
     }
 
-    /// Return all enabled scheduled tasks whose `next_run_at <= now_iso`.
     pub fn due_scheduled_tasks(&self, now_iso: &str) -> Result<Vec<ScheduledTaskRecord>> {
         let all = self.list_scheduled_tasks()?;
         let now_unix = crate::traits::SystemClock::parse_iso8601_to_unix_secs(now_iso).unwrap_or(0);
@@ -1062,7 +1033,6 @@ impl SqliteStore {
             .collect())
     }
 
-    /// Record a scheduled task tick (either a minted task run or an overlap-skipped advance).
     pub fn record_scheduled_task_run(
         &self,
         id: &str,
@@ -1094,7 +1064,6 @@ impl SqliteStore {
         Ok(())
     }
 
-    /// Atomically persist declarative scheduled task templates to `<dir>/scheduled.json`.
     pub fn write_scheduled_json_for_dir(
         dir: &Path,
         schedules: &[ScheduledTaskRecord],
@@ -1126,8 +1095,6 @@ impl SqliteStore {
         Ok(())
     }
 
-    /// Bootstrap missing schedules into SQLite from `<dir>/scheduled.json`.
-    /// Existing schedule IDs in SQLite are preserved untouched so runtime timestamps are never clobbered.
     pub fn bootstrap_schedules_from_json(
         &self,
         dir: &Path,
@@ -1228,7 +1195,6 @@ impl SqliteStore {
         Ok(imported)
     }
 
-    /// Upsert a task record into the SQLite tasks table.
     pub fn upsert_task(&self, task: &crate::model::TaskEntry) -> Result<()> {
         let conn = self.conn.lock().map_err(|_| {
             OrchestratorError::Database("Poisoned lock on SQLite connection".to_string())
@@ -1236,10 +1202,6 @@ impl SqliteStore {
         Self::upsert_task_with_conn(&conn, task)
     }
 
-    /// Import a slice of task entries atomically in a single SQLite transaction.
-    ///
-    /// An empty slice is a no-op. If any upsert fails, the transaction rolls back
-    /// all preceding changes and releases the connection guard before returning.
     pub(crate) fn import_tasks(&self, tasks: &[crate::model::TaskEntry]) -> Result<usize> {
         if tasks.is_empty() {
             return Ok(0);
@@ -1265,7 +1227,6 @@ impl SqliteStore {
         Ok(tasks.len())
     }
 
-    /// Read index.json and migrate/sync all tasks into SQLite atomically.
     pub fn migrate_tasks_from_index(&self, index_path: &Path) -> Result<usize> {
         if !index_path.is_file() {
             return Ok(0);
@@ -1274,7 +1235,67 @@ impl SqliteStore {
         self.import_tasks(&entries)
     }
 
-    /// Query all active tasks stored in SQLite (excluding soft-deleted tasks).
+    fn row_to_task_entry(row: &rusqlite::Row<'_>) -> rusqlite::Result<crate::model::TaskEntry> {
+        let code_raw: String = row.get(0)?;
+        let slug: String = row.get(1)?;
+        let title: String = row.get(2)?;
+        let status_raw: String = row.get(3)?;
+        let priority: String = row.get(4)?;
+        let created: String = row.get(5)?;
+        let last_updated: String = row.get(6)?;
+        let description: Option<String> = row.get(7)?;
+        let commit: Option<String> = row.get(8)?;
+        let user_input: Option<String> = row.get(9)?;
+        let paused_int: i32 = row.get(10)?;
+        let pid: Option<u32> = row.get(11)?;
+        let blocked_by_raw: Option<String> = row.get(12)?;
+        let mode: Option<String> = row.get(13)?;
+        let cli_override: Option<String> = row.get(14)?;
+        let archived_int: i32 = row.get(15).unwrap_or(0);
+        let started_at: Option<String> = row.get(16).unwrap_or(None);
+        let archived_at: Option<String> = row.get(17).unwrap_or(None);
+        let deleted_at: Option<String> = row.get(18).unwrap_or(None);
+
+        let code = crate::model::TaskCode::new(&code_raw).map_err(|e| {
+            rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, Box::new(e))
+        })?;
+        let status = crate::model::TaskStatus::from_str_relaxed(&status_raw)
+            .unwrap_or(crate::model::TaskStatus::Pending);
+        let blocked_by = blocked_by_raw
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default();
+
+        Ok(crate::model::TaskEntry {
+            code,
+            slug,
+            title,
+            status,
+            priority,
+            created,
+            last_updated,
+            description,
+            commit,
+            user_input,
+            paused: paused_int != 0,
+            pid,
+            blocked_by,
+            mode,
+            cli_override,
+            archived: archived_int != 0,
+            started_at,
+            archived_at,
+            deleted_at,
+            target_repos: Vec::new(),
+            worktree_name: None,
+            worktree_path: None,
+            worktree_key: None,
+            branch: None,
+            rebase_on_complete: None,
+            merge_on_complete: None,
+            merged_at: None,
+        })
+    }
+
     pub fn query_tasks(&self) -> Result<Vec<crate::model::TaskEntry>> {
         let conn = self.conn.lock().map_err(|_| {
             OrchestratorError::Database("Poisoned lock on SQLite connection".to_string())
@@ -1290,76 +1311,12 @@ impl SqliteStore {
             )
             .map_err(|e| OrchestratorError::Database(e.to_string()))?;
         let rows = stmt
-            .query_map([], |row| {
-                let code_raw: String = row.get(0)?;
-                let slug: String = row.get(1)?;
-                let title: String = row.get(2)?;
-                let status_raw: String = row.get(3)?;
-                let priority: String = row.get(4)?;
-                let created: String = row.get(5)?;
-                let last_updated: String = row.get(6)?;
-                let description: Option<String> = row.get(7)?;
-                let commit: Option<String> = row.get(8)?;
-                let user_input: Option<String> = row.get(9)?;
-                let paused_int: i32 = row.get(10)?;
-                let pid: Option<u32> = row.get(11)?;
-                let blocked_by_raw: Option<String> = row.get(12)?;
-                let mode: Option<String> = row.get(13)?;
-                let cli_override: Option<String> = row.get(14)?;
-                let archived_int: i32 = row.get(15).unwrap_or(0);
-                let started_at: Option<String> = row.get(16).unwrap_or(None);
-                let archived_at: Option<String> = row.get(17).unwrap_or(None);
-                let deleted_at: Option<String> = row.get(18).unwrap_or(None);
-
-                let code = crate::model::TaskCode::new(&code_raw).map_err(|e| {
-                    rusqlite::Error::FromSqlConversionFailure(
-                        0,
-                        rusqlite::types::Type::Text,
-                        Box::new(e),
-                    )
-                })?;
-                let status = crate::model::TaskStatus::from_str_relaxed(&status_raw)
-                    .unwrap_or(crate::model::TaskStatus::Pending);
-                let blocked_by = blocked_by_raw
-                    .and_then(|s| serde_json::from_str(&s).ok())
-                    .unwrap_or_default();
-
-                Ok(crate::model::TaskEntry {
-                    code,
-                    slug,
-                    title,
-                    status,
-                    priority,
-                    created,
-                    last_updated,
-                    description,
-                    commit,
-                    user_input,
-                    paused: paused_int != 0,
-                    pid,
-                    blocked_by,
-                    mode,
-                    cli_override,
-                    archived: archived_int != 0,
-                    started_at,
-                    archived_at,
-                    deleted_at,
-                    target_repos: Vec::new(),
-                    worktree_name: None,
-                    worktree_path: None,
-                    worktree_key: None,
-                    branch: None,
-                    rebase_on_complete: None,
-                    merge_on_complete: None,
-                    merged_at: None,
-                })
-            })
+            .query_map([], Self::row_to_task_entry)
             .map_err(|e| OrchestratorError::Database(e.to_string()))?;
         rows.collect::<std::result::Result<Vec<_>, _>>()
             .map_err(|e| OrchestratorError::Database(e.to_string()))
     }
 
-    /// Query soft-deleted tasks currently resting in the recycle bin.
     pub fn query_bin_tasks(&self) -> Result<Vec<crate::model::TaskEntry>> {
         let conn = self.conn.lock().map_err(|_| {
             OrchestratorError::Database("Poisoned lock on SQLite connection".to_string())
@@ -1375,76 +1332,12 @@ impl SqliteStore {
             )
             .map_err(|e| OrchestratorError::Database(e.to_string()))?;
         let rows = stmt
-            .query_map([], |row| {
-                let code_raw: String = row.get(0)?;
-                let slug: String = row.get(1)?;
-                let title: String = row.get(2)?;
-                let status_raw: String = row.get(3)?;
-                let priority: String = row.get(4)?;
-                let created: String = row.get(5)?;
-                let last_updated: String = row.get(6)?;
-                let description: Option<String> = row.get(7)?;
-                let commit: Option<String> = row.get(8)?;
-                let user_input: Option<String> = row.get(9)?;
-                let paused_int: i32 = row.get(10)?;
-                let pid: Option<u32> = row.get(11)?;
-                let blocked_by_raw: Option<String> = row.get(12)?;
-                let mode: Option<String> = row.get(13)?;
-                let cli_override: Option<String> = row.get(14)?;
-                let archived_int: i32 = row.get(15).unwrap_or(0);
-                let started_at: Option<String> = row.get(16).unwrap_or(None);
-                let archived_at: Option<String> = row.get(17).unwrap_or(None);
-                let deleted_at: Option<String> = row.get(18).unwrap_or(None);
-
-                let code = crate::model::TaskCode::new(&code_raw).map_err(|e| {
-                    rusqlite::Error::FromSqlConversionFailure(
-                        0,
-                        rusqlite::types::Type::Text,
-                        Box::new(e),
-                    )
-                })?;
-                let status = crate::model::TaskStatus::from_str_relaxed(&status_raw)
-                    .unwrap_or(crate::model::TaskStatus::Pending);
-                let blocked_by = blocked_by_raw
-                    .and_then(|s| serde_json::from_str(&s).ok())
-                    .unwrap_or_default();
-
-                Ok(crate::model::TaskEntry {
-                    code,
-                    slug,
-                    title,
-                    status,
-                    priority,
-                    created,
-                    last_updated,
-                    description,
-                    commit,
-                    user_input,
-                    paused: paused_int != 0,
-                    pid,
-                    blocked_by,
-                    mode,
-                    cli_override,
-                    archived: archived_int != 0,
-                    started_at,
-                    archived_at,
-                    deleted_at,
-                    target_repos: Vec::new(),
-                    worktree_name: None,
-                    worktree_path: None,
-                    worktree_key: None,
-                    branch: None,
-                    rebase_on_complete: None,
-                    merge_on_complete: None,
-                    merged_at: None,
-                })
-            })
+            .query_map([], Self::row_to_task_entry)
             .map_err(|e| OrchestratorError::Database(e.to_string()))?;
         rows.collect::<std::result::Result<Vec<_>, _>>()
             .map_err(|e| OrchestratorError::Database(e.to_string()))
     }
 
-    /// Soft delete a task by marking deleted_at with the current timestamp.
     pub fn soft_delete_task(&self, task_code: &str, deleted_at_iso: &str) -> Result<()> {
         let conn = self.conn.lock().map_err(|_| {
             OrchestratorError::Database("Poisoned lock on SQLite connection".to_string())
@@ -1463,7 +1356,6 @@ impl SqliteStore {
         Ok(())
     }
 
-    /// Restore a soft-deleted task back to active state.
     pub fn restore_task(&self, task_code: &str) -> Result<()> {
         let conn = self.conn.lock().map_err(|_| {
             OrchestratorError::Database("Poisoned lock on SQLite connection".to_string())
@@ -1478,7 +1370,6 @@ impl SqliteStore {
         Ok(())
     }
 
-    /// Queries the highest numeric task code number across tasks, task_runs, task_artifacts, and phase_logs.
     pub fn query_max_task_code_number(&self) -> Result<u32> {
         let conn = self.conn.lock().map_err(|_| {
             OrchestratorError::Database("Poisoned lock on SQLite connection".to_string())
@@ -1520,7 +1411,6 @@ impl SqliteStore {
         Ok(max_num)
     }
 
-    /// Set or toggle the archived flag for a task.
     pub fn archive_task(
         &self,
         task_code: &str,
@@ -1542,7 +1432,6 @@ impl SqliteStore {
         Ok(())
     }
 
-    /// Permanently purge a task and its associated logs, commentary, artifacts, and runs.
     pub fn hard_delete_task(&self, task_code: &str) -> Result<()> {
         let canonical_code = task_code.trim();
         let upper_code = canonical_code.to_uppercase();
@@ -1644,9 +1533,6 @@ impl SqliteStore {
         Ok(())
     }
 
-    /// Find all tasks in the bin where `deleted_at` is older than `retention_days`, hard delete them,
-    /// and return both purged task identities and diagnostics for any tasks skipped due to invalid
-    /// timestamps.
     pub fn purge_expired_bin_detailed(
         &self,
         retention_days: u32,
@@ -1682,8 +1568,6 @@ impl SqliteStore {
         Ok(report)
     }
 
-    /// Find all tasks in the bin where deleted_at is older than retention_days, hard delete them,
-    /// and return the purged task codes (and slugs) so filesystem cleanup can be performed.
     pub fn purge_expired_bin(
         &self,
         retention_days: u32,
@@ -1694,8 +1578,6 @@ impl SqliteStore {
             .purged)
     }
 
-    /// Automatically archive completed tasks where `last_updated` (or `created`) is older than
-    /// `archive_days`, returning archived counts and diagnostics for skipped invalid timestamps.
     pub fn archive_completed_tasks_older_than_detailed(
         &self,
         archive_days: u32,
@@ -1766,8 +1648,6 @@ impl SqliteStore {
         })
     }
 
-    /// Automatically archive completed tasks where last_updated (or created) is older than archive_days.
-    /// Returns the number of tasks archived.
     pub fn archive_completed_tasks_older_than(
         &self,
         archive_days: u32,
@@ -1797,8 +1677,6 @@ impl SqliteStore {
         Ok(())
     }
 
-    /// Persist text files recursively without following symlinks or hidden directories.
-    /// Existing snapshots remain available when the workspace is archived or removed.
     pub fn sync_task_artifacts(&self, task_code: &str, task_dir: &Path) -> Result<()> {
         let meta = std::fs::symlink_metadata(task_dir).map_err(|e| OrchestratorError::Io {
             context: format!("inspecting task directory root {}", task_dir.display()),
@@ -2088,12 +1966,10 @@ impl SqliteStore {
         Ok(artifacts)
     }
 
-    /// Insert a phase log entry.
     pub fn record_phase_log(&self, params: NewPhaseLogParams<'_>) -> Result<i64> {
         self.record_phase_log_with_usage(params, None)
     }
 
-    /// Insert a phase log entry along with optional FinOps token and cost telemetry.
     pub fn record_phase_log_with_usage(
         &self,
         params: NewPhaseLogParams<'_>,
@@ -2145,7 +2021,6 @@ impl SqliteStore {
         Ok(conn.last_insert_rowid())
     }
 
-    /// Query runs for a given task code, sorted newest to oldest.
     pub fn query_task_runs(&self, task_code: &str) -> Result<Vec<TaskRunRecord>> {
         let conn = self.conn.lock().map_err(|_| {
             OrchestratorError::Database("Poisoned lock on SQLite connection".to_string())
@@ -2190,7 +2065,82 @@ impl SqliteStore {
         Ok(records)
     }
 
-    /// Query phase logs for a specific run ID, sorted chronological.
+    fn row_to_phase_log(row: &rusqlite::Row<'_>) -> rusqlite::Result<PhaseLogRecord> {
+        Ok(PhaseLogRecord {
+            id: row.get(0)?,
+            run_id: row.get(1)?,
+            task_code: row.get(2)?,
+            phase: row.get(3)?,
+            status: row.get(4)?,
+            verdict: row.get(5)?,
+            log_output: row.get(6)?,
+            started_at: row.get(7)?,
+            completed_at: row.get(8)?,
+            duration_ms: row.get(9)?,
+        })
+    }
+
+    fn run_belongs_to_task(conn: &Connection, task_code: &str, run_id: &str) -> Result<bool> {
+        let mut stmt = conn
+            .prepare(
+                r#"
+                SELECT 1 FROM task_runs WHERE run_id = ?1 AND task_code = ?2
+                UNION ALL
+                SELECT 1 FROM phase_logs WHERE run_id = ?1 AND task_code = ?2
+                LIMIT 1
+                "#,
+            )
+            .map_err(|e| {
+                OrchestratorError::Database(format!("Failed to prepare run ownership query: {e}"))
+            })?;
+
+        let mut rows = stmt
+            .query_map(params![run_id, task_code], |_| Ok(()))
+            .map_err(|e| {
+                OrchestratorError::Database(format!("Failed to execute run ownership query: {e}"))
+            })?;
+
+        Ok(rows.next().is_some())
+    }
+
+    fn query_latest_orphan_phase_run_id(
+        conn: &Connection,
+        task_code: &str,
+    ) -> Result<Option<String>> {
+        let mut stmt = conn
+            .prepare(
+                r#"
+                SELECT run_id
+                FROM phase_logs
+                WHERE task_code = ?1
+                ORDER BY id DESC
+                LIMIT 1
+                "#,
+            )
+            .map_err(|e| {
+                OrchestratorError::Database(format!(
+                    "Failed to prepare orphan phase run query: {e}"
+                ))
+            })?;
+
+        let mut rows = stmt
+            .query_map(params![task_code], |row| row.get::<_, String>(0))
+            .map_err(|e| {
+                OrchestratorError::Database(format!(
+                    "Failed to execute orphan phase run query: {e}"
+                ))
+            })?;
+
+        if let Some(run_id_res) = rows.next() {
+            let run_id = run_id_res.map_err(|e| {
+                OrchestratorError::Database(format!("Failed to read orphan run_id: {e}"))
+            })?;
+            return Ok(Some(run_id));
+        }
+
+        Ok(None)
+    }
+
     pub fn query_phase_logs(&self, run_id: &str) -> Result<Vec<PhaseLogRecord>> {
         let conn = self.conn.lock().map_err(|_| {
             OrchestratorError::Database("Poisoned lock on SQLite connection".to_string())
@@ -2208,20 +2158,7 @@ impl SqliteStore {
             .map_err(|e| OrchestratorError::Database(format!("Failed to prepare phase query: {e}")))?;
 
         let rows = stmt
-            .query_map(params![run_id], |row| {
-                Ok(PhaseLogRecord {
-                    id: row.get(0)?,
-                    run_id: row.get(1)?,
-                    task_code: row.get(2)?,
-                    phase: row.get(3)?,
-                    status: row.get(4)?,
-                    verdict: row.get(5)?,
-                    log_output: row.get(6)?,
-                    started_at: row.get(7)?,
-                    completed_at: row.get(8)?,
-                    duration_ms: row.get(9)?,
-                })
-            })
+            .query_map(params![run_id], Self::row_to_phase_log)
             .map_err(|e| {
                 OrchestratorError::Database(format!("Failed to execute phase query: {e}"))
             })?;
@@ -2235,13 +2172,6 @@ impl SqliteStore {
         Ok(records)
     }
 
-    /// Query the phase logs for a specific run belonging to a specific task code.
-    ///
-    /// Returns:
-    /// - `Ok(Some(Vec<PhaseLogRecord>))` if the run is confirmed to belong to `task_code`
-    ///   (the vector will be empty if the run exists for this task but has recorded no phases).
-    /// - `Ok(None)` if the run does not exist or does not belong to `task_code`.
-    /// - `Err(...)` on SQLite failure.
     pub fn query_task_phase_logs_by_run(
         &self,
         task_code: &str,
@@ -2251,32 +2181,10 @@ impl SqliteStore {
             OrchestratorError::Database("Poisoned lock on SQLite connection".to_string())
         })?;
 
-        // Check if an execution run exists for this task_code and run_id in task_runs,
-        // or in phase_logs for legacy orphan phase records.
-        let mut check_stmt = conn
-            .prepare(
-                r#"
-                SELECT 1 FROM task_runs WHERE run_id = ?1 AND task_code = ?2
-                UNION ALL
-                SELECT 1 FROM phase_logs WHERE run_id = ?1 AND task_code = ?2
-                LIMIT 1
-                "#,
-            )
-            .map_err(|e| {
-                OrchestratorError::Database(format!("Failed to prepare run ownership query: {e}"))
-            })?;
-
-        let mut check_rows = check_stmt
-            .query_map(params![run_id, task_code], |_| Ok(()))
-            .map_err(|e| {
-                OrchestratorError::Database(format!("Failed to execute run ownership query: {e}"))
-            })?;
-
-        if check_rows.next().is_none() {
+        if !Self::run_belongs_to_task(&conn, task_code, run_id)? {
             return Ok(None);
         }
 
-        // Fetch phase logs filtered by both run_id and task_code
         let mut stmt = conn
             .prepare(
                 r#"
@@ -2289,20 +2197,7 @@ impl SqliteStore {
             .map_err(|e| OrchestratorError::Database(format!("Failed to prepare phase query: {e}")))?;
 
         let rows = stmt
-            .query_map(params![run_id, task_code], |row| {
-                Ok(PhaseLogRecord {
-                    id: row.get(0)?,
-                    run_id: row.get(1)?,
-                    task_code: row.get(2)?,
-                    phase: row.get(3)?,
-                    status: row.get(4)?,
-                    verdict: row.get(5)?,
-                    log_output: row.get(6)?,
-                    started_at: row.get(7)?,
-                    completed_at: row.get(8)?,
-                    duration_ms: row.get(9)?,
-                })
-            })
+            .query_map(params![run_id, task_code], Self::row_to_phase_log)
             .map_err(|e| {
                 OrchestratorError::Database(format!("Failed to execute phase query: {e}"))
             })?;
@@ -2316,7 +2211,6 @@ impl SqliteStore {
         Ok(Some(records))
     }
 
-    /// Query the most recent phase logs for initial SSE stream replay in ascending order.
     pub fn query_initial_phase_replay(
         &self,
         task_code: &str,
@@ -2348,20 +2242,10 @@ impl SqliteStore {
             .map_err(|e| OrchestratorError::Database(format!("Failed to prepare initial replay query: {e}")))?;
 
         let rows = stmt
-            .query_map(params![task_code, run_id, limit as i64], |row| {
-                Ok(PhaseLogRecord {
-                    id: row.get(0)?,
-                    run_id: row.get(1)?,
-                    task_code: row.get(2)?,
-                    phase: row.get(3)?,
-                    status: row.get(4)?,
-                    verdict: row.get(5)?,
-                    log_output: row.get(6)?,
-                    started_at: row.get(7)?,
-                    completed_at: row.get(8)?,
-                    duration_ms: row.get(9)?,
-                })
-            })
+            .query_map(
+                params![task_code, run_id, limit as i64],
+                Self::row_to_phase_log,
+            )
             .map_err(|e| {
                 OrchestratorError::Database(format!("Failed to execute initial replay query: {e}"))
             })?;
@@ -2375,7 +2259,6 @@ impl SqliteStore {
         Ok(records)
     }
 
-    /// Query incremental phase logs strictly greater than `after_id` for a specific task and run in ascending order.
     pub fn query_phase_logs_after(
         &self,
         task_code: &str,
@@ -2404,20 +2287,10 @@ impl SqliteStore {
             .map_err(|e| OrchestratorError::Database(format!("Failed to prepare phase after query: {e}")))?;
 
         let rows = stmt
-            .query_map(params![task_code, run_id, after_id, limit as i64], |row| {
-                Ok(PhaseLogRecord {
-                    id: row.get(0)?,
-                    run_id: row.get(1)?,
-                    task_code: row.get(2)?,
-                    phase: row.get(3)?,
-                    status: row.get(4)?,
-                    verdict: row.get(5)?,
-                    log_output: row.get(6)?,
-                    started_at: row.get(7)?,
-                    completed_at: row.get(8)?,
-                    duration_ms: row.get(9)?,
-                })
-            })
+            .query_map(
+                params![task_code, run_id, after_id, limit as i64],
+                Self::row_to_phase_log,
+            )
             .map_err(|e| {
                 OrchestratorError::Database(format!("Failed to execute phase after query: {e}"))
             })?;
@@ -2431,11 +2304,6 @@ impl SqliteStore {
         Ok(records)
     }
 
-    /// Query the latest run ID for a task code.
-    ///
-    /// Selects from `task_runs` ordered by `started_at DESC, id DESC`.
-    /// If no record exists in `task_runs`, falls back to looking for orphan rows
-    /// in `phase_logs` ordered by `id DESC`.
     pub fn query_latest_run_id(&self, task_code: &str) -> Result<Option<String>> {
         let conn = self.conn.lock().map_err(|_| {
             OrchestratorError::Database("Poisoned lock on SQLite connection".to_string())
@@ -2467,46 +2335,9 @@ impl SqliteStore {
             return Ok(Some(run_id));
         }
 
-        // Fallback for orphan phase logs with no corresponding task_runs entry:
-        let mut orphan_stmt = conn
-            .prepare(
-                r#"
-                SELECT run_id
-                FROM phase_logs
-                WHERE task_code = ?1
-                ORDER BY id DESC
-                LIMIT 1
-                "#,
-            )
-            .map_err(|e| {
-                OrchestratorError::Database(format!(
-                    "Failed to prepare orphan phase run query: {e}"
-                ))
-            })?;
-
-        let mut orphan_rows = orphan_stmt
-            .query_map(params![task_code], |row| row.get::<_, String>(0))
-            .map_err(|e| {
-                OrchestratorError::Database(format!(
-                    "Failed to execute orphan phase run query: {e}"
-                ))
-            })?;
-
-        if let Some(run_id_res) = orphan_rows.next() {
-            let run_id = run_id_res.map_err(|e| {
-                OrchestratorError::Database(format!("Failed to read orphan run_id: {e}"))
-            })?;
-            return Ok(Some(run_id));
-        }
-
-        Ok(None)
+        Self::query_latest_orphan_phase_run_id(&conn, task_code)
     }
 
-    /// Query the latest run ID and status for a task code.
-    ///
-    /// Selects from `task_runs` ordered by `started_at DESC, id DESC`.
-    /// If no record exists in `task_runs`, falls back to looking for orphan rows
-    /// in `phase_logs` ordered by `id DESC` with status "unknown".
     pub fn query_latest_run_and_status(&self, task_code: &str) -> Result<Option<(String, String)>> {
         let conn = self.conn.lock().map_err(|_| {
             OrchestratorError::Database("Poisoned lock on SQLite connection".to_string())
@@ -2545,42 +2376,10 @@ impl SqliteStore {
             return Ok(Some(pair));
         }
 
-        // Fallback for orphan phase logs with no corresponding task_runs entry:
-        let mut orphan_stmt = conn
-            .prepare(
-                r#"
-                SELECT run_id
-                FROM phase_logs
-                WHERE task_code = ?1
-                ORDER BY id DESC
-                LIMIT 1
-                "#,
-            )
-            .map_err(|e| {
-                OrchestratorError::Database(format!(
-                    "Failed to prepare orphan phase run query: {e}"
-                ))
-            })?;
-
-        let mut orphan_rows = orphan_stmt
-            .query_map(params![task_code], |row| row.get::<_, String>(0))
-            .map_err(|e| {
-                OrchestratorError::Database(format!(
-                    "Failed to execute orphan phase run query: {e}"
-                ))
-            })?;
-
-        if let Some(run_id_res) = orphan_rows.next() {
-            let run_id = run_id_res.map_err(|e| {
-                OrchestratorError::Database(format!("Failed to read orphan run_id: {e}"))
-            })?;
-            return Ok(Some((run_id, "unknown".to_string())));
-        }
-
-        Ok(None)
+        Ok(Self::query_latest_orphan_phase_run_id(&conn, task_code)?
+            .map(|run_id| (run_id, "unknown".to_string())))
     }
 
-    /// Query task pause state and status from SQLite if present.
     pub fn query_task_control_state(&self, task_code: &str) -> Result<Option<(bool, String)>> {
         let conn = self.conn.lock().map_err(|_| {
             OrchestratorError::Database("Poisoned lock on SQLite connection".to_string())
@@ -2623,11 +2422,6 @@ impl SqliteStore {
         Ok(None)
     }
 
-    /// Query the phase logs for the latest execution run of a task code.
-    ///
-    /// If no run exists for the task, returns an empty vector.
-    /// If the latest run has no phase logs yet, returns an empty vector.
-    /// Never combines phase logs across different execution runs.
     pub fn query_latest_phase_logs(&self, task_code: &str) -> Result<Vec<PhaseLogRecord>> {
         let latest_run_id = match self.query_latest_run_id(task_code)? {
             Some(rid) => rid,
@@ -2637,7 +2431,6 @@ impl SqliteStore {
         self.query_phase_logs(&latest_run_id)
     }
 
-    /// Insert an operator steering commentary entry.
     pub fn record_commentary(&self, params: NewCommentaryParams<'_>) -> Result<i64> {
         let conn = self.conn.lock().map_err(|_| {
             OrchestratorError::Database("Poisoned lock on SQLite connection".to_string())
@@ -2666,7 +2459,6 @@ impl SqliteStore {
         Ok(conn.last_insert_rowid())
     }
 
-    /// Query all commentary for a task code.
     pub fn query_commentary(&self, task_code: &str) -> Result<Vec<PhaseCommentaryRecord>> {
         let conn = self.conn.lock().map_err(|_| {
             OrchestratorError::Database("Poisoned lock on SQLite connection".to_string())
@@ -2711,7 +2503,6 @@ impl SqliteStore {
         Ok(records)
     }
 
-    /// Query unconsumed commentary matching a target phase (or "any") for prompt injection.
     pub fn query_unconsumed_commentary(
         &self,
         task_code: &str,
@@ -2763,7 +2554,6 @@ impl SqliteStore {
         Ok(records)
     }
 
-    /// Mark a commentary entry as consumed.
     pub fn mark_commentary_consumed(&self, id: i64) -> Result<()> {
         let conn = self.conn.lock().map_err(|_| {
             OrchestratorError::Database("Poisoned lock on SQLite connection".to_string())
@@ -2780,7 +2570,6 @@ impl SqliteStore {
         Ok(())
     }
 
-    /// Mark all commentary entries for a task code as consumed.
     pub fn mark_all_commentary_consumed(&self, task_code: &str) -> Result<()> {
         let conn = self.conn.lock().map_err(|_| {
             OrchestratorError::Database("Poisoned lock on SQLite connection".to_string())
@@ -2799,7 +2588,6 @@ impl SqliteStore {
         Ok(())
     }
 
-    /// Reset all commentary entries for a task code to unconsumed (e.g. on stage rerun / rollback).
     pub fn reset_commentary_consumed(&self, task_code: &str) -> Result<()> {
         let conn = self.conn.lock().map_err(|_| {
             OrchestratorError::Database("Poisoned lock on SQLite connection".to_string())
@@ -2818,7 +2606,6 @@ impl SqliteStore {
         Ok(())
     }
 
-    /// Aggregated analytics for a task across its runs and latest phase timings.
     pub fn query_task_analytics(&self, task_code: &str) -> Result<TaskExecutionAnalytics> {
         let runs = self.query_task_runs(task_code)?;
         let total_runs = runs.len();
@@ -2836,7 +2623,6 @@ impl SqliteStore {
         })
     }
 
-    /// Query workspace-wide FinOps token and cost telemetry aggregated per task.
     pub fn query_finops_overview(&self) -> Result<FinOpsOverview> {
         let conn = self.conn.lock().map_err(|_| {
             OrchestratorError::Database("Poisoned lock on SQLite connection".to_string())
@@ -2991,8 +2777,6 @@ impl SqliteStore {
         })
     }
 
-    /// Export all phase rows with FinOps token or cost telemetry for synchronization
-    /// into the global `~/.dusky/finops.db` store.
     pub fn query_finops_export_rows(&self) -> Result<Vec<FinOpsExportRow>> {
         let conn = self.conn.lock().map_err(|_| {
             OrchestratorError::Database("Poisoned lock on SQLite connection".to_string())
@@ -3049,7 +2833,6 @@ impl SqliteStore {
         Ok(out)
     }
 
-    /// Query detailed per-stage FinOps telemetry for a specific task.
     pub fn query_task_finops(&self, task_code: &str) -> Result<FinOpsTaskDetail> {
         let conn = self.conn.lock().map_err(|_| {
             OrchestratorError::Database("Poisoned lock on SQLite connection".to_string())
@@ -3180,7 +2963,6 @@ impl SqliteStore {
             .map_err(|e| OrchestratorError::Database(format!("Failed to read phase timing: {e}")))
     }
 
-    /// Insert a manual gate override record.
     pub fn record_gate_override(&self, params: NewGateOverrideParams<'_>) -> Result<i64> {
         let conn = self.conn.lock().map_err(|_| {
             OrchestratorError::Database("Poisoned lock on SQLite connection".to_string())
@@ -3210,7 +2992,6 @@ impl SqliteStore {
         Ok(conn.last_insert_rowid())
     }
 
-    /// Query all manual gate overrides for a task code.
     pub fn query_gate_overrides(&self, task_code: &str) -> Result<Vec<GateOverrideRecord>> {
         let conn = self.conn.lock().map_err(|_| {
             OrchestratorError::Database("Poisoned lock on SQLite connection".to_string())
@@ -3254,7 +3035,6 @@ impl SqliteStore {
         Ok(records)
     }
 
-    /// Read a runtime setting from `app_settings` by key.
     pub fn get_setting(&self, key: &str) -> Result<Option<String>> {
         let conn = self.conn.lock().map_err(|_| {
             OrchestratorError::Database("Poisoned lock on SQLite connection".to_string())
@@ -3283,7 +3063,6 @@ impl SqliteStore {
         }
     }
 
-    /// Set a runtime setting in `app_settings`.
     pub fn set_setting(&self, key: &str, value: &str) -> Result<()> {
         let conn = self.conn.lock().map_err(|_| {
             OrchestratorError::Database("Poisoned lock on SQLite connection".to_string())
@@ -3306,7 +3085,6 @@ impl SqliteStore {
         Ok(())
     }
 
-    /// Retrieve strongly typed application settings, defaulting when unconfigured.
     pub fn get_app_settings(&self) -> Result<AppSettings> {
         let conn = self.conn.lock().map_err(|_| {
             OrchestratorError::Database("Poisoned lock on SQLite connection".to_string())
@@ -3422,7 +3200,6 @@ impl SqliteStore {
         })
     }
 
-    /// Persist strongly typed application settings atomically in a single transaction.
     pub fn update_app_settings(&self, settings: &AppSettings) -> Result<()> {
         let theme = if settings.theme.eq_ignore_ascii_case("light") {
             "light"
@@ -3517,7 +3294,6 @@ impl SqliteStore {
         Ok(())
     }
 
-    /// Persist or clear per-task CLI provider override.
     pub fn set_task_cli_override(&self, task_code: &str, provider: Option<&str>) -> Result<()> {
         let conn = self.conn.lock().map_err(|_| {
             OrchestratorError::Database("Poisoned lock on SQLite connection".to_string())
@@ -3556,7 +3332,6 @@ impl SqliteStore {
         Ok(())
     }
 
-    /// Retrieve per-task CLI provider override if set.
     pub fn get_task_cli_override(&self, task_code: &str) -> Result<Option<String>> {
         let conn = self.conn.lock().map_err(|_| {
             OrchestratorError::Database("Poisoned lock on SQLite connection".to_string())
@@ -3584,7 +3359,6 @@ impl SqliteStore {
         }
     }
 
-    /// Retrieve all per-task CLI provider overrides as a map.
     pub fn query_all_task_cli_overrides(&self) -> Result<HashMap<String, String>> {
         let conn = self.conn.lock().map_err(|_| {
             OrchestratorError::Database("Poisoned lock on SQLite connection".to_string())

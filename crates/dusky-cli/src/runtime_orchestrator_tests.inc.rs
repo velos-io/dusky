@@ -397,19 +397,15 @@ fn test_is_verified_for_spec_requires_matching_hash() {
     let fx = fixture(TaskStatus::Pending);
     let stub = fx.marker.with_file_name("stub.sh");
     with_runtime(&fx, &stub, |rt, _sink| {
-        // No verification marker on disk
         assert!(!rt.is_verified_for_spec(&fx.dir, &fx.spec));
 
-        // Mark raw verification but without .verified_spec_hash
         fs::write(fx.dir.join(".verified"), "").unwrap();
         assert!(rt.is_verified_raw(&fx.dir));
         assert!(!rt.is_verified_for_spec(&fx.dir, &fx.spec));
 
-        // Record matching spec hash
         OrchestratorRuntime::record_verified_spec_hash(&fx.dir, &fx.spec);
         assert!(rt.is_verified_for_spec(&fx.dir, &fx.spec));
 
-        // Modify spec: verification is invalidated
         fs::write(&fx.spec, "# T5 modified requirements").unwrap();
         assert!(!rt.is_verified_for_spec(&fx.dir, &fx.spec));
     });
@@ -448,19 +444,14 @@ fn test_is_deferred_for_spec_requires_matching_hash() {
     let fx = fixture(TaskStatus::Pending);
     let stub = fx.marker.with_file_name("stub.sh");
     with_runtime(&fx, &stub, |rt, _sink| {
-        // Not skipped yet
         assert!(!rt.is_deferred_for_spec(&fx.dir, &fx.spec));
 
-        // Set state to skipped with arbiter deferred
         rt.set_state_file(&fx.dir, "T5", "skipped", "arbiter deferred");
-        // No hash recorded yet
         assert!(!rt.is_deferred_for_spec(&fx.dir, &fx.spec));
 
-        // Record matching hash
         OrchestratorRuntime::record_deferred_spec_hash(&fx.dir, &fx.spec);
         assert!(rt.is_deferred_for_spec(&fx.dir, &fx.spec));
 
-        // Modify spec: deferral is invalidated
         fs::write(&fx.spec, "# T5 modified requirements for deferral test").unwrap();
         assert!(!rt.is_deferred_for_spec(&fx.dir, &fx.spec));
     });
@@ -524,56 +515,79 @@ fn test_t278_execute_invocation_marks_truncated_streams_in_transcript_and_diagno
 #[test]
 fn test_t292_agy_model_run_cache_hit_ttl_expiry_and_rate_limit_eviction() {
     let mut cache = AgyModelRunCache::with_ttl(Duration::from_secs(600));
-    let empty = HashSet::new();
-    let t0 = std::time::Instant::now();
+    let no_exclusions = HashSet::new();
+    let initial_time = std::time::Instant::now();
 
     assert_eq!(
-        cache.lookup(PickStrategy::Best, &empty, t0),
+        cache.lookup(PickStrategy::Best, &no_exclusions, initial_time),
         AgyCacheLookup::Miss
     );
 
-    // Store and hit within TTL
-    cache.store(PickStrategy::Best, "claude-opus-4-6".to_string(), t0);
-    assert_eq!(
-        cache.lookup(PickStrategy::Best, &empty, t0 + Duration::from_secs(120)),
-        AgyCacheLookup::Hit("claude-opus-4-6".to_string())
-    );
-
-    // Strategy change is a cache miss
-    assert_eq!(
-        cache.lookup(PickStrategy::Flash, &empty, t0 + Duration::from_secs(120)),
-        AgyCacheLookup::Miss
-    );
-
-    // TTL expiry evicts and returns Expired
-    assert_eq!(
-        cache.lookup(PickStrategy::Best, &empty, t0 + Duration::from_secs(601)),
-        AgyCacheLookup::Expired("claude-opus-4-6".to_string())
-    );
-    assert_eq!(
-        cache.lookup(PickStrategy::Best, &empty, t0 + Duration::from_secs(602)),
-        AgyCacheLookup::Miss
-    );
-
-    // Re-populate and test immediate rate-limit invalidation + run-level exclusion
     cache.store(
         PickStrategy::Best,
         "claude-opus-4-6".to_string(),
-        t0 + Duration::from_secs(602),
+        initial_time,
+    );
+    assert_eq!(
+        cache.lookup(
+            PickStrategy::Best,
+            &no_exclusions,
+            initial_time + Duration::from_secs(120)
+        ),
+        AgyCacheLookup::Hit("claude-opus-4-6".to_string())
+    );
+
+    assert_eq!(
+        cache.lookup(
+            PickStrategy::Flash,
+            &no_exclusions,
+            initial_time + Duration::from_secs(120)
+        ),
+        AgyCacheLookup::Miss
+    );
+
+    assert_eq!(
+        cache.lookup(
+            PickStrategy::Best,
+            &no_exclusions,
+            initial_time + Duration::from_secs(601)
+        ),
+        AgyCacheLookup::Expired("claude-opus-4-6".to_string())
+    );
+    assert_eq!(
+        cache.lookup(
+            PickStrategy::Best,
+            &no_exclusions,
+            initial_time + Duration::from_secs(602)
+        ),
+        AgyCacheLookup::Miss
+    );
+
+    cache.store(
+        PickStrategy::Best,
+        "claude-opus-4-6".to_string(),
+        initial_time + Duration::from_secs(602),
     );
     cache.invalidate_rate_limited("claude-opus-4-6");
     assert_eq!(
-        cache.lookup(PickStrategy::Best, &empty, t0 + Duration::from_secs(603)),
+        cache.lookup(
+            PickStrategy::Best,
+            &no_exclusions,
+            initial_time + Duration::from_secs(603)
+        ),
         AgyCacheLookup::Miss
     );
-    let combined = cache.combined_excluded(&empty);
+    let combined = cache.combined_excluded(&no_exclusions);
     assert!(combined.contains("claude-opus-4-6"));
 
-    // Zero TTL disables caching
     let mut disabled = AgyModelRunCache::with_ttl(Duration::ZERO);
-    disabled.store(PickStrategy::Best, "gemini-3-flash".to_string(), t0);
+    disabled.store(
+        PickStrategy::Best,
+        "gemini-3-flash".to_string(),
+        initial_time,
+    );
     assert_eq!(
-        disabled.lookup(PickStrategy::Best, &empty, t0),
+        disabled.lookup(PickStrategy::Best, &no_exclusions, initial_time),
         AgyCacheLookup::Miss
     );
 }
