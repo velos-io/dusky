@@ -1,0 +1,1141 @@
+<!DOCTYPE html>
+<html lang="en-AU">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Dusky — User Guide</title>
+  <style>
+    :root {
+      --bg-page: #f5efe6;
+      --bg-surface: #fbf8f1;
+      --bg-elevated: #efe6d5;
+      --bg-code: #23201c;
+      --bg-inline-code: #e9decb;
+      --text-primary: #1f1d1a;
+      --text-secondary: #4e473f;
+      --text-muted: #6e655a;
+      --text-code: #f5efe6;
+      --accent: #7c3f1d;
+      --accent-soft: #9b552d;
+      --border: #d8ccb8;
+      --border-strong: #bfae93;
+      --badge-ok-bg: #dcebd9;
+      --badge-ok-fg: #1f4d20;
+      --badge-warn-bg: #f3e2c3;
+      --badge-warn-fg: #6b430e;
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    html {
+      scroll-behavior: smooth;
+    }
+
+    body {
+      margin: 0;
+      background-color: var(--bg-page);
+      color: var(--text-primary);
+      font-family: "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, "Times New Roman", serif;
+      font-size: 1.05rem;
+      line-height: 1.65;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    .layout {
+      max-width: 1180px;
+      margin: 0 auto;
+      padding: 2.5rem 1.5rem 4rem;
+      display: grid;
+      grid-template-columns: 260px minmax(0, 1fr);
+      gap: 2.5rem;
+      align-items: start;
+    }
+
+    @media (max-width: 900px) {
+      .layout {
+        grid-template-columns: 1fr;
+        gap: 1.5rem;
+        padding: 1.5rem 1rem 3rem;
+      }
+      .sidebar {
+        position: static !important;
+      }
+    }
+
+    .sidebar {
+      position: sticky;
+      top: 1.75rem;
+      background: var(--bg-surface);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 1.25rem 1.15rem;
+      box-shadow: 0 2px 6px rgba(31, 29, 26, 0.04);
+    }
+
+    .sidebar-title {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      font-size: 0.78rem;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: var(--accent);
+      margin: 0 0 0.75rem;
+    }
+
+    .sidebar nav ul {
+      list-style: none;
+      margin: 0;
+      padding: 0;
+    }
+
+    .sidebar nav li {
+      margin: 0.35rem 0;
+    }
+
+    .sidebar nav a {
+      display: block;
+      text-decoration: none;
+      color: var(--text-secondary);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      font-size: 0.88rem;
+      line-height: 1.35;
+      padding: 0.25rem 0.45rem;
+      border-radius: 4px;
+      transition: background-color 0.15s ease, color 0.15s ease;
+    }
+
+    .sidebar nav a:hover,
+    .sidebar nav a:focus {
+      background: var(--bg-elevated);
+      color: var(--accent);
+    }
+
+    main {
+      background: var(--bg-surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 2.5rem 2.75rem;
+      box-shadow: 0 4px 14px rgba(31, 29, 26, 0.05);
+      max-width: 860px;
+    }
+
+    @media (max-width: 640px) {
+      main {
+        padding: 1.5rem 1.25rem;
+      }
+    }
+
+    header.hero {
+      border-bottom: 2px solid var(--border);
+      padding-bottom: 1.5rem;
+      margin-bottom: 2rem;
+    }
+
+    .eyebrow {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      font-size: 0.8rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.09em;
+      color: var(--accent);
+      margin: 0 0 0.4rem;
+    }
+
+    h1 {
+      font-size: 2.15rem;
+      line-height: 1.2;
+      margin: 0 0 0.75rem;
+      font-weight: 700;
+      color: var(--text-primary);
+    }
+
+    .subtitle {
+      margin: 0;
+      color: var(--text-secondary);
+      font-size: 1.1rem;
+      max-width: 68ch;
+    }
+
+    section {
+      margin-bottom: 2.75rem;
+      scroll-margin-top: 1.5rem;
+    }
+
+    h2 {
+      font-size: 1.45rem;
+      line-height: 1.3;
+      margin: 2.25rem 0 0.75rem;
+      padding-bottom: 0.35rem;
+      border-bottom: 1px solid var(--border);
+      color: var(--text-primary);
+    }
+
+    h3 {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      font-size: 1.05rem;
+      font-weight: 600;
+      margin: 1.5rem 0 0.5rem;
+      color: var(--accent);
+    }
+
+    p {
+      margin: 0 0 1rem;
+      max-width: 72ch;
+    }
+
+    ul, ol {
+      margin: 0 0 1.15rem;
+      padding-left: 1.4rem;
+      max-width: 72ch;
+    }
+
+    li {
+      margin-bottom: 0.35rem;
+    }
+
+    code {
+      font-family: "SFMono-Regular", Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+      font-size: 0.86em;
+      background: var(--bg-inline-code);
+      color: var(--text-primary);
+      padding: 0.14em 0.38em;
+      border-radius: 4px;
+    }
+
+    pre {
+      background: var(--bg-code);
+      color: var(--text-code);
+      padding: 1rem 1.15rem;
+      border-radius: 6px;
+      overflow-x: auto;
+      margin: 0.75rem 0 1.35rem;
+      line-height: 1.5;
+      border: 1px solid #3a342d;
+    }
+
+    pre code {
+      background: transparent;
+      color: inherit;
+      padding: 0;
+      font-size: 0.85rem;
+    }
+
+    .callout {
+      background: var(--bg-elevated);
+      border-left: 4px solid var(--accent);
+      padding: 0.95rem 1.15rem;
+      border-radius: 0 6px 6px 0;
+      margin: 1.15rem 0;
+      max-width: 72ch;
+    }
+
+    .callout strong {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      font-size: 0.88rem;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--accent);
+      display: block;
+      margin-bottom: 0.25rem;
+    }
+
+    .table-wrap {
+      overflow-x: auto;
+      margin: 1rem 0 1.5rem;
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.93rem;
+      background: var(--bg-surface);
+    }
+
+    th, td {
+      text-align: left;
+      padding: 0.6rem 0.75rem;
+      border-bottom: 1px solid var(--border);
+      vertical-align: top;
+    }
+
+    th {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      font-size: 0.8rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      background: var(--bg-elevated);
+      color: var(--text-primary);
+      border-bottom: 2px solid var(--border-strong);
+    }
+
+    .badge {
+      display: inline-block;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      font-size: 0.75rem;
+      font-weight: 600;
+      padding: 0.1rem 0.45rem;
+      border-radius: 4px;
+    }
+
+    .badge-ok {
+      background: var(--badge-ok-bg);
+      color: var(--badge-ok-fg);
+    }
+
+    .badge-warn {
+      background: var(--badge-warn-bg);
+      color: var(--badge-warn-fg);
+    }
+
+    footer {
+      margin-top: 3rem;
+      padding-top: 1.25rem;
+      border-top: 1px solid var(--border);
+      font-size: 0.88rem;
+      color: var(--text-muted);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+  </style>
+</head>
+<body>
+  <div class="layout">
+    <aside class="sidebar" aria-label="Document navigation">
+      <div class="sidebar-title">Contents</div>
+      <nav>
+        <ul>
+          <li><a href="#overview">1. Overview</a></li>
+          <li><a href="#compatibility">2. Commands &amp; Options</a></li>
+          <li><a href="#providers">3. Providers &amp; Failover</a></li>
+          <li><a href="#codex">4. OpenAI / Codex Setup</a></li>
+          <li><a href="#config">5. Configuration Precedence</a></li>
+          <li><a href="#strategies">6. Model Selection Strategies</a></li>
+          <li><a href="#mcp">7. MCP Server Integration</a></li>
+          <li><a href="#modes">8. Execution Modes &amp; SDLC Flow</a></li>
+          <li><a href="#gates">9. State &amp; Evidence Gates</a></li>
+          <li><a href="#watch-telegram">10. Watch &amp; Telegram Daemon</a></li>
+          <li><a href="#recipes">11. Practical Recipes &amp; Troubleshooting</a></li>
+        </ul>
+      </nav>
+    </aside>
+
+    <main>
+      <header class="hero">
+        <p class="eyebrow">Dusky</p>
+        <h1>User Guide</h1>
+        <p class="subtitle">
+          A practical reference for configuring and operating the Rust autonomous orchestration engine
+          across Gemini, Qwen, Claude, Cursor, and OpenAI Codex providers.
+        </p>
+      </header>
+
+      <section id="overview">
+        <h2>1. Overview</h2>
+        <p>
+          <span class="cli-exe">dusky</span> coordinates coding agents across single-shot prompts,
+          review loops and multi-stage software delivery pipelines. Choose a provider, configure its
+          settings and run work from a prompt or task queue.
+        </p>
+
+        <h3>Installation via Homebrew Tap (velos-io/tap)</h3>
+        <p>
+          Install the pre-compiled, standalone <code>dusky</code> binary on macOS (Apple Silicon or Intel) via the official Velos tap. Linux binaries are available when included in the release:
+        </p>
+        <pre><code># Install directly via tap
+brew install velos-io/tap/dusky
+
+# Or tap explicitly then install
+brew tap velos-io/tap
+brew install dusky
+
+# Verify installation
+dusky --version
+dusky doctor</code></pre>
+        <p>
+          Maintainers can package and publish new releases directly using <code>make dist</code>, which automatically increments the patch version (e.g. <code>0.1.0</code> &rarr; <code>0.1.1</code>), compiles the binary with the new version, strips binary symbols, builds the standalone archive in <code>dist/</code>, updates <code>Formula/dusky.rb</code>, and uploads the release to <code>velos-io/homebrew-tap</code> using the <code>gh</code> CLI. To control versioning, pass <code>BUMP=minor</code>, <code>BUMP=major</code>, <code>VERSION=x.y.z</code>, or <code>NO_BUMP=1</code> to preserve the existing version.
+        </p>
+
+        <h3>Prerequisites</h3>
+        <ul>
+          <li>At least one supported provider CLI on your <code>PATH</code> (or configured in <code>.agent.env</code>):
+            <code>agy</code>/<code>gemini</code>, <code>qwen</code>, <code>claude</code>, <code>cursor-agent</code>, or <code>codex</code>.</li>
+        </ul>
+      </section>
+
+      <section id="compatibility">
+        <h2>2. CLI Command &amp; Option Reference</h2>
+        <p>
+          The orchestrator provides structured subcommands (<code>doc</code>, <code>flow</code>, <code>list</code>, <code>watch</code>) alongside drop-in flags:
+        </p>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Command / Flag</th>
+                <th>Status</th>
+                <th>Behaviour</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><code>doc</code></td>
+                <td><span class="badge badge-ok">Supported</span></td>
+                <td>Opens this user and operations guide in the default web browser showing the active binary name.</td>
+              </tr>
+              <tr>
+                <td><code>flow [CODE] [--all] [--watch] [--watch-interval SECS]</code></td>
+                <td><span class="badge badge-ok">Supported</span></td>
+                <td>Runs the full 6-stage SDLC pipeline (<code>requirement &rarr; design &rarr; implement &rarr; verify &rarr; review &rarr; git-commit</code>), optionally watching the queue continuously in daemon mode.</td>
+              </tr>
+              <tr>
+                <td><code>list</code></td>
+                <td><span class="badge badge-ok">Supported</span></td>
+                <td>Lists pending tasks eligible for flow execution.</td>
+              </tr>
+              <tr>
+                <td><code>new &lt;SLUG&gt; [--title &lt;TITLE&gt;] [--description &lt;DESC&gt;] [--created] [--status &lt;STATUS&gt;]</code></td>
+                <td><span class="badge badge-ok">Supported</span></td>
+                <td>Atomically registers a new task under lock, computes sequential <code>T&lt;N&gt;</code> code, scaffolds workspace directory, and supports initial <code>TASK_CREATED</code> review holding state via <code>--created</code>.</td>
+              </tr>
+              <tr>
+                <td><code>next-code</code></td>
+                <td><span class="badge badge-ok">Supported</span></td>
+                <td>Prints the next available task code (e.g. <code>T64</code>) based on the active index.</td>
+              </tr>
+              <tr>
+                <td><code>watch</code></td>
+                <td><span class="badge badge-ok">Supported</span></td>
+                <td>Runs daemon supervision loop: drains inbox, executes optional default-task, and sleeps.</td>
+              </tr>
+              <tr>
+                <td><code>--flow [CODE|all] [--watch]</code></td>
+                <td><span class="badge badge-ok">Supported</span></td>
+                <td>Top-level flag alias for flow execution; supports <code>--watch</code> daemon mode when targeting <code>all</code>.</td>
+              </tr>
+              <tr>
+                <td><code>-t, --task CODE</code></td>
+                <td><span class="badge badge-ok">Supported</span></td>
+                <td>Resolves task folder <code>&lt;dir&gt;/&lt;CODE&gt;-*</code> and runs its <code>requirement-spec.md</code>.</td>
+              </tr>
+              <tr>
+                <td><code>--dir PATH</code></td>
+                <td><span class="badge badge-ok">Supported</span></td>
+                <td>Sets active task directory (default: <code>~/.dusky/&lt;project&gt;/main/agent-work/log</code>; on first use, copies in-repo <code>agent-work/log</code> and <code>agent-work/dusky*</code> when the external queue is still empty; override with <code>DUSKY_HOME</code> or <code>AGENT_ACTIVE_DIR</code>; alias <code>--active-dir</code>).</td>
+              </tr>
+              <tr>
+                <td><code>--file PATH</code></td>
+                <td><span class="badge badge-ok">Supported</span></td>
+                <td>Processes a single explicit Markdown requirement file.</td>
+              </tr>
+              <tr>
+                <td><code>--provider NAME</code></td>
+                <td><span class="badge badge-ok">Supported</span></td>
+                <td>Selects primary provider: <code>gemini</code> (<code>agy</code>), <code>local</code> (<code>qwen</code>), <code>claude</code>, <code>cursor</code>, <code>openai</code> (<code>codex</code>).</td>
+              </tr>
+              <tr>
+                <td><code>--fallback NAME</code></td>
+                <td><span class="badge badge-ok">Supported</span></td>
+                <td>Configures automatic failover backend when primary provider fails or encounters rate limits.</td>
+              </tr>
+              <tr>
+                <td><code>--claude-settings PATH</code></td>
+                <td><span class="badge badge-ok">Supported</span></td>
+                <td>Passes explicit settings JSON file to Claude via <code>--settings &lt;path&gt;</code>.</td>
+              </tr>
+              <tr>
+                <td><code>--agy-settings PATH</code></td>
+                <td><span class="badge badge-ok">Supported</span></td>
+                <td>Passes explicit session settings JSON file to agy via <code>--settings &lt;path&gt;</code>.</td>
+              </tr>
+              <tr>
+                <td><code>--codex-profile NAME</code></td>
+                <td><span class="badge badge-ok">Supported</span></td>
+                <td>Passes named profile to Codex via <code>--profile &lt;name&gt;</code>.</td>
+              </tr>
+              <tr>
+                <td><code>--strategy NAME</code></td>
+                <td><span class="badge badge-ok">Supported</span></td>
+                <td>Dynamic model selection strategy for agy: <code>best</code> (default), <code>flash</code> (cheapest), <code>safe</code>.</td>
+              </tr>
+              <tr>
+                <td><code>--session-mode MODE</code></td>
+                <td><span class="badge badge-ok">Supported</span></td>
+                <td>Controls flow session reuse across SDLC stages: <code>build</code> (default), <code>plan-build</code>, <code>isolated</code>, or <code>single</code>. Overrides <code>AGENT_SESSION_MODE</code> and Web Settings.</td>
+              </tr>
+              <tr>
+                <td><code>--review</code> / <code>--pipeline</code></td>
+                <td><span class="badge badge-ok">Supported</span></td>
+                <td>Enables multi-pass adversarial review loop (Task &rarr; Reviewer &rarr; Rebuttal &rarr; Arbiter).</td>
+              </tr>
+              <tr>
+                <td><code>-p, --prompt TEXT</code></td>
+                <td><span class="badge badge-ok">Supported</span></td>
+                <td>Runs an ad-hoc request from inline text, <code>@path/to/file.md</code>, an existing file path, or <code>-</code> (stdin).</td>
+              </tr>
+              <tr>
+                <td><code>--watch</code></td>
+                <td><span class="badge badge-ok">Supported</span></td>
+                <td>Repeats inbox drain and optional default-task cycles, pausing for <code>--watch-interval</code> seconds (default: 300s) between cycles.</td>
+              </tr>
+              <tr>
+                <td><code>--watch-interval SECS</code></td>
+                <td><span class="badge badge-ok">Supported</span></td>
+                <td>Pause in seconds between watch cycles (default: 300; alias: <code>--watch-pause</code>; env: <code>WATCH_IDLE_SLEEP_SEC</code>).</td>
+              </tr>
+              <tr>
+                <td><code>--default-task</code></td>
+                <td><span class="badge badge-ok">Supported</span></td>
+                <td>Runs <code>requirements/default-task.md</code> after draining the inbox.</td>
+              </tr>
+              <tr>
+                <td><code>--skip-inbox</code></td>
+                <td><span class="badge badge-ok">Supported</span></td>
+                <td>Skips scanning the task directory (useful with <code>--default-task</code> or <code>--file</code>).</td>
+              </tr>
+              <tr>
+                <td><code>--listen</code></td>
+                <td><span class="badge badge-ok">Supported</span></td>
+                <td>Launches the Telegram requirement receiver daemon to capture incoming tasks.</td>
+              </tr>
+              <tr>
+                <td><code>-h, --help</code></td>
+                <td><span class="badge badge-ok">Supported</span></td>
+                <td>Displays usage, provider reference, environment variables, and MCP notes.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section id="providers">
+        <h2>3. Providers &amp; Automatic Failover</h2>
+        <p>
+          Every provider invocation is assembled as a discrete argument vector (never concatenated into an
+          unquoted shell string), preserving paths with spaces and multi-line prompts.
+        </p>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Canonical Name</th>
+                <th>Accepted Aliases</th>
+                <th>Default Binary</th>
+                <th>Model Override Env</th>
+                <th>Invocation Pattern</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><code>gemini</code></td>
+                <td><code>antigravity</code>, <code>agy</code></td>
+                <td><code>GEMINI_BIN</code> (<code>agy</code>)</td>
+                <td><code>AGENT_MODEL_GEMINI</code></td>
+                <td><code>agy [--settings &lt;path&gt;] --model &lt;model&gt; --print-timeout 1h --dangerously-skip-permissions -p &lt;prompt&gt;</code></td>
+              </tr>
+              <tr>
+                <td><code>local</code></td>
+                <td><code>qwen</code></td>
+                <td><code>QWEN_BIN</code> (<code>qwen</code>)</td>
+                <td><code>AGENT_MODEL_LOCAL</code></td>
+                <td><code>qwen [-m &lt;model&gt;] -p &lt;prompt&gt; --debug --yolo</code></td>
+              </tr>
+              <tr>
+                <td><code>claude</code></td>
+                <td>&mdash;</td>
+                <td><code>CLAUDE_BIN</code> (<code>claude</code>)</td>
+                <td><code>AGENT_MODEL_CLAUDE</code></td>
+                <td><code>claude [--mcp-config &lt;file&gt;] [--settings &lt;path&gt;] [--model &lt;model&gt;] --dangerously-skip-permissions -p &lt;prompt&gt;</code></td>
+              </tr>
+              <tr>
+                <td><code>cursor</code></td>
+                <td>&mdash;</td>
+                <td><code>CURSOR_BIN</code> (<code>cursor-agent</code>)</td>
+                <td><code>AGENT_MODEL_CURSOR</code></td>
+                <td><code>cursor-agent [--trust] [--model &lt;model&gt;] -f --approve-mcps --sandbox disabled -p &lt;prompt&gt;</code></td>
+              </tr>
+              <tr>
+                <td><code>openai</code></td>
+                <td><code>codex</code></td>
+                <td><code>CODEX_BIN</code> (<code>codex</code>)</td>
+                <td><code>AGENT_MODEL_OPENAI</code></td>
+                <td><code>codex exec -s &lt;sandbox&gt; [--profile &lt;name&gt;] [-m &lt;model&gt;] -- &lt;prompt&gt;</code></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3>Provider Settings Files &amp; Configuration Profiles</h3>
+        <p>
+          Provider invocations support explicit session configurations and native profiles via command-line flags and project configuration:
+        </p>
+        <ul>
+          <li><code>--claude-settings &lt;PATH&gt;</code> (or <code>CLAUDE_SETTINGS</code> in <code>.agent.env</code>) &mdash; Passes an explicit settings JSON file to Claude via <code>--settings &lt;path&gt;</code>.</li>
+          <li><code>--agy-settings &lt;PATH&gt;</code> (or <code>AGY_SETTINGS</code> in <code>.agent.env</code>) &mdash; Passes a session settings JSON file to <code>agy</code> via <code>--settings &lt;path&gt;</code>.</li>
+          <li><code>--codex-profile &lt;NAME&gt;</code> (or <code>CODEX_PROFILE</code> in <code>.agent.env</code>) &mdash; Passes a named profile to Codex via <code>--profile &lt;name&gt;</code>.</li>
+        </ul>
+        <p>
+          Relative settings paths are resolved against the repository root. Paths with spaces or Unicode are preserved faithfully without word-splitting. Settings are strictly isolated per provider: during fallback cascades, settings are never leaked across provider boundaries.
+        </p>
+        <pre><code># Claude with custom settings
+<span class="cli-exe">dusky</span> --provider claude --claude-settings ./settings/claude.json -p "Inspect the project"
+
+# Agy with custom session settings
+<span class="cli-exe">dusky</span> --provider agy --agy-settings ./settings/agy.json -p "Inspect the project"
+
+# Codex with a configuration profile
+<span class="cli-exe">dusky</span> --provider codex --codex-profile work -p "Inspect the project"</code></pre>
+
+        <h3>Failover Cascade (<code>--fallback</code>)</h3>
+        <p>
+          When <code>--fallback &lt;provider&gt;</code> (or <code>FALLBACK_PROVIDER</code> in <code>.agent.env</code>)
+          is set to a provider distinct from the primary, any primary failure (missing binary, non-zero exit code,
+          timeout, or detected quota/rate-limit error) logs a diagnostic and immediately retries the stage with the
+          fallback provider:
+        </p>
+        <pre><code><span class="cli-exe">dusky</span> --provider claude --fallback codex -t T19</code></pre>
+      </section>
+
+      <section id="codex">
+        <h2>4. OpenAI / Codex Setup &amp; Authentication</h2>
+        <p>
+          Both <code>--provider openai</code> and <code>--provider codex</code> normalise to the canonical
+          <code>openai</code> provider and execute the non-interactive <code>codex exec</code> subcommand.
+        </p>
+
+        <h3>Authentication</h3>
+        <p>Authenticate the Codex CLI prior to running unattended tasks using either interactive sign-in or an API key:</p>
+        <pre><code># Option A: Interactive ChatGPT / Codex account sign-in
+codex login
+
+# Option B: Headless API key authentication
+export OPENAI_API_KEY="sk-..."</code></pre>
+
+        <h3>Configuration Variables</h3>
+        <ul>
+          <li><code>CODEX_BIN</code> — Path or command name for the Codex executable (default: <code>codex</code>). Paths containing spaces are preserved as a single executable path element.</li>
+          <li><code>CODEX_SANDBOX</code> — Sandbox policy passed via <code>-s</code> (default: <code>workspace-write</code>; also supports <code>read-only</code> and <code>danger-full-access</code>).</li>
+          <li><code>AGENT_MODEL_OPENAI</code> — Optional model override passed via <code>-m &lt;model&gt;</code> (for example, <code>o3-mini</code> or <code>gpt-5-codex</code>). When unset, Codex uses the account or CLI default model.</li>
+        </ul>
+
+        <div class="callout">
+          <strong>Argument Boundary Protection</strong>
+          Dusky places a literal <code>--</code> delimiter before the prompt
+          (<code>codex exec -s workspace-write -- "&lt;prompt&gt;"</code>). Prompts beginning with a hyphen (such as
+          <code>-p</code> or markdown bullet lists) are never misinterpreted as flags by the Codex parser.
+        </div>
+      </section>
+
+      <section id="config">
+        <h2>5. Configuration Precedence</h2>
+        <p>
+          Configuration settings resolve deterministically from four layers, ordered from highest to lowest priority:
+        </p>
+        <ol>
+          <li><strong>Command-Line Flags</strong> (<code>--provider</code>, <code>--fallback</code>, <code>--strategy</code>, <code>--dir</code>, <code>--review</code>).</li>
+          <li><strong>Process Environment Variables</strong> (exported in your shell before invoking the command).</li>
+          <li><strong>Repository <code>.agent.env</code> File</strong> (copied from <code>config/agent.env.example</code> at the repository root).</li>
+          <li><strong>Compiled Defaults</strong> (<code>AGENT_PROVIDER=gemini</code>, <code>PICK_STRATEGY=best</code>, <code>CODEX_SANDBOX=workspace-write</code>, queue under <code>~/.dusky/&lt;project&gt;/main/agent-work/log</code>, wall DB <code>~/.dusky/dusky.db</code>).</li>
+        </ol>
+
+        <pre><code># Example .agent.env configuration
+AGENT_PROVIDER=openai
+FALLBACK_PROVIDER=claude
+CODEX_BIN=codex
+CODEX_SANDBOX=workspace-write
+AGENT_MODEL_OPENAI=gpt-5-codex
+MAX_ATTEMPTS=12
+SLEEP_SEC=5</code></pre>
+      </section>
+
+      <section id="strategies">
+        <h2>6. Model Selection Strategies</h2>
+        <p>
+          For the <code>gemini</code> / <code>antigravity</code> provider, the orchestrator resolves model codes
+          from <code>agy models</code> (cached on disk for 24 hours at
+          <code>&lt;dir&gt;/.done/.agy_models_cache.json</code>) and pairs them with real-time quota availability
+          from <code>antigravity-usage quota --json</code> (queried live on every run and never cached). Exhausted
+          models, autocomplete-only models, and models at or below 5% remaining quota are filtered out automatically.
+        </p>
+        <p>
+          The <code>--strategy</code> flag (or <code>PICK_STRATEGY</code> in <code>.agent.env</code>) controls how
+          available models are ranked when <code>AGENT_MODEL_GEMINI</code> is not pinned:
+        </p>
+        <ul>
+          <li><code>best</code> (default) — Selects the highest-capability available reasoning model first (Claude Opus/Sonnet High/Medium &rarr; Gemini 4 Argon / Pro High/Medium &rarr; Flash), weighted by remaining quota.</li>
+          <li><code>flash</code> (aliases: <code>cheapest</code>, <code>cheap</code>) — Selects low-latency, cost-efficient Flash models first (prioritising <code>gemini-3.8-flash-medium</code>, <code>gemini-3.8-flash-low</code>, and <code>gemini-3.8-flash-high</code>).</li>
+          <li><code>safe</code> — Selects the model with the highest remaining quota percentage across all live models.</li>
+        </ul>
+      </section>
+
+      <section id="mcp">
+        <h2>7. MCP Server Integration</h2>
+        <p>
+          When a <code>.mcp.json</code> file is present at the repository root (or configured via <code>MCP_CONFIG</code>),
+          each provider loads MCP servers according to its native configuration contract:
+        </p>
+        <ul>
+          <li><strong>Claude (<code>claude</code>)</strong>: Appends discrete <code>--mcp-config &lt;path&gt;</code> arguments to the invocation.</li>
+          <li><strong>Gemini (<code>gemini</code>)</strong>: Syncs <code>.mcp.json</code> to <code>.gemini/settings.json</code>.</li>
+          <li><strong>Qwen (<code>local</code>)</strong>: Syncs <code>.mcp.json</code> to <code>.qwen/settings.json</code>.</li>
+          <li><strong>Cursor (<code>cursor</code>)</strong>: Appends <code>--trust</code> and <code>--approve-mcps</code> from the workspace root.</li>
+          <li>
+            <strong>OpenAI / Codex (<code>openai</code> / <code>codex</code>)</strong>: The Codex CLI manages MCP servers
+            globally via <code>~/.codex/config.toml</code> (using <code>codex mcp</code>) and does not accept a
+            <code>--mcp-config</code> flag. When <code>.mcp.json</code> is present, both orchestrators emit an explicit
+            diagnostic:
+            <pre><code>mcp: .mcp.json detected; openai/codex uses ~/.codex/config.toml (codex mcp) rather than --mcp-config</code></pre>
+          </li>
+        </ul>
+      </section>
+
+      <section id="modes">
+        <h2>8. Execution Modes &amp; SDLC Flow</h2>
+
+        <h3>Ad-hoc Prompts (<code>-p</code> / <code>--prompt</code>)</h3>
+        <p>
+          Ad-hoc requests bypass the task queue, write a temporary <code>_adhoc.md</code> file, clear stale
+          verification markers in <code>.done/_adhoc/</code>, archive the prompt to
+          <code>.done/_adhoc/request.md</code> after execution, and remove <code>_adhoc.md</code>:
+        </p>
+        <pre><code># Inline prompt with Codex
+<span class="cli-exe">dusky</span> --provider codex -p "Summarise the status_log module"
+
+# Prompt loaded from a file via @path
+<span class="cli-exe">dusky</span> --provider openai -p @requirements/audit-request.md
+
+# Prompt piped from standard input
+echo "Check clippy warnings" | <span class="cli-exe">dusky</span> --provider codex -p -</code></pre>
+
+        <h3>Single-Shot vs Adversarial Review Pipeline (<code>--review</code>)</h3>
+        <p>
+          By default, tasks run in <strong>single</strong> mode: one execution pass that marks the task complete
+          upon a zero exit code. Passing <code>--review</code> (or <code>--pipeline</code>) enables a bounded
+          multi-agent verification loop (up to <code>MAX_ATTEMPTS</code>):
+        </p>
+        <ol>
+          <li><strong>Task Pass</strong> — Implements the requirement and writes verification evidence.</li>
+          <li><strong>Reviewer Pass</strong> — Audits the implementation; creates <code>.verified</code> on approval or writes actionable findings to <code>review-feedback.md</code>.</li>
+          <li><strong>Rebuttal Pass</strong> — Triggered when <code>review-feedback.md</code> exists without <code>.verified</code>; addresses reviewer defects.</li>
+          <li><strong>Arbiter Pass</strong> — Invoked from attempt <code>ARBITER_MIN_ATTEMPT</code> onwards to break deadlocks with <code>VERDICT=approved</code>, <code>VERDICT=continue</code>, or <code>VERDICT=deferred</code> (which copies the task to <code>agent-work/bugs/</code>).</li>
+        </ol>
+
+        <h3>6-Stage SDLC Flow (<code>--flow</code>)</h3>
+        <p>
+          Structured tasks under <code>agent-work/log/T&lt;number&gt;-&lt;slug&gt;/</code> progress through six sequential
+          stages:
+        </p>
+        <pre><code>requirement &rarr; design &rarr; implement &rarr; verify &rarr; review &rarr; git-commit</code></pre>
+        <pre><code># Run the SDLC pipeline for a specific task with Codex
+<span class="cli-exe">dusky</span> --provider codex --flow T19
+
+# Run all pending tasks in index.json sequentially
+<span class="cli-exe">dusky</span> --provider codex --flow</code></pre>
+
+        <h3>Flow Session Reuse &amp; Cost/Quality Modes (<code>--session-mode</code>)</h3>
+        <p>
+          Launching a cold CLI subprocess for every stage forces each stage to re-read <code>AGENTS.md</code>,
+          the specification, and source files from scratch on an uncached prompt prefix. Conversely, sharing a
+          single session across verification and code review bloats context and risks author confirmation bias.
+          Use <code>--session-mode</code> (or <code>AGENT_SESSION_MODE</code> in <code>.agent.env</code>, or the
+          <strong>Flow Session Mode</strong> selector in Web Settings) to choose the balance of speed, token cost,
+          and adversarial independence:
+        </p>
+        <table>
+          <thead>
+            <tr>
+              <th>Mode</th>
+              <th>Session Grouping</th>
+              <th>Trade-offs &amp; Guidance</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><code>build</code> <em>(default)</em></td>
+              <td><strong>Session 1:</strong> <code>requirement &rarr; research &rarr; design &rarr; implement</code><br/><strong>Fresh isolated:</strong> <code>verify</code>, <code>review</code>, <code>git-commit</code></td>
+              <td>Best default for speed and token efficiency: <code>implement</code> inherits warm prompt cache from discovery/design while <code>verify</code> and <code>review</code> remain strictly independent critics.</td>
+            </tr>
+            <tr>
+              <td><code>plan-build</code></td>
+              <td><strong>Session 1 (Plan):</strong> <code>requirement &rarr; research &rarr; design</code><br/><strong>Session 2 (Build):</strong> <code>implement</code><br/><strong>Fresh isolated:</strong> <code>verify</code>, <code>review</code>, <code>git-commit</code></td>
+              <td>Keeps <code>implement</code> free of early Q&amp;A chatter while still sharing discovery across planning stages and preserving independent gates.</td>
+            </tr>
+            <tr>
+              <td><code>isolated</code></td>
+              <td>Fresh stateless session on every stage</td>
+              <td>Maximum stage isolation and debugging clarity; highest cold-start and re-discovery latency.</td>
+            </tr>
+            <tr>
+              <td><code>single</code></td>
+              <td>One shared session across all stages</td>
+              <td>Fastest wall-clock run for small low-risk changes; lowest adversarial separation on gates.</td>
+            </tr>
+          </tbody>
+        </table>
+        <p>
+          <strong>Provider-Issued Session IDs &amp; Concurrency Safety:</strong> Rather than fabricating session IDs
+          or using unsafe <code>--continue</code>/<code>--last</code> flags, <code>dusky</code> captures the
+          provider's native session identifier via structured JSON output and resumes explicitly per stage group
+          (<code>claude --resume</code>, <code>agy --conversation</code>, <code>codex exec resume</code>,
+          <code>agent --resume</code>, <code>qwen --resume</code>). Session state is scoped per task and provider:
+          fallback cascades never leak session IDs across providers, and a failed resume retries once cleanly in a
+          fresh session.
+        </p>
+        <pre><code># Default build mode (warm authoring session, fresh verify/review/commit)
+<span class="cli-exe">dusky</span> --provider claude --session-mode build --flow T290
+
+# Two-session authoring split (plan vs implement) with fresh gates
+<span class="cli-exe">dusky</span> --provider claude --session-mode plan-build --flow T290
+
+# Full per-stage isolation
+<span class="cli-exe">dusky</span> --provider codex --session-mode isolated --flow T290</code></pre>
+
+        <h3>Zero-Proxy FinOps Token &amp; Cost Telemetry</h3>
+        <p>
+          During <code>--flow</code> runs, <code>dusky</code> captures native token counters (<code>input_tokens</code>,
+          <code>output_tokens</code>, <code>cache_read_tokens</code>, <code>cache_write_tokens</code>) and CLI-reported
+          USD spend directly from each provider's structured JSON/NDJSON stdout — without running an HTTP proxy or calling
+          external billing endpoints. Where a provider emits raw token counts without a USD figure, <code>dusky</code>
+          applies a built-in offline rate table for hosted models (leaving local models such as Qwen/Ollama unpriced rather
+          than guessing).
+        </p>
+        <p>
+          Telemetry is recorded both in the project-local SQLite database and globally in
+          <code>~/.dusky/finops.db</code> (owner-only <code>0600</code> permissions, WAL mode; override with
+          <code>DUSKY_FINOPS_DB_PATH</code> or opt out with <code>DUSKY_FINOPS_DB_PATH=disabled</code>). Click the
+          <strong>FinOps</strong> icon in the Web UI header bar (or on any task card / Inspector header) to open the
+          <strong>FinOps Telemetry</strong> overlay modal and switch between <strong>This Project</strong> and
+          <strong>Global (All Projects)</strong> — inspecting cumulative spend across every repository, drilling into any
+          project's task list, and viewing per-stage token and USD breakdowns from whichever workspace
+          <code>dusky serve</code> is running (also available via <code>GET /api/finops</code>,
+          <code>GET /api/finops?scope=global</code>, and <code>GET /api/tasks/:code/finops</code>).
+        </p>
+
+        <h3>Smart Per-Stage MCP Policy &amp; Verified Tree-Hash Skip</h3>
+        <p>
+          By default, <code>dusky --flow</code> applies a smart per-stage MCP policy to eliminate unnecessary MCP server
+          startup latency: <code>requirement</code>, <code>review</code>, and <code>git-commit</code> launch with
+          <strong>zero MCP servers</strong>; <code>design</code> and <code>implement</code> attach non-Playwright MCP
+          servers only; and <code>research</code> and <code>verify</code> attach Playwright MCP on demand solely for UI
+          tasks. Pass <code>--mcp-all-phases</code> (or set <code>AGENT_MCP_ALL_PHASES=true</code> / enable the toggle in
+          Web Settings) to load configured MCP servers across every phase.
+        </p>
+        <p>
+          When Stage 4 (<code>verify</code>) passes its gate, <code>dusky</code> computes a SHA-256 fingerprint of the
+          Git workspace tree (<code>HEAD</code>, staged diff, unstaged diff, and untracked files, excluding orchestration
+          logs under <code>active_dir</code>) and records it as <code>verified_tree_hash</code> in
+          <code>status.log</code>. If the tree is unchanged at <code>review</code> and <code>git-commit</code>,
+          <code>git-commit</code> skips redundant build/lint/test re-runs and proceeds directly to staging and
+          committing; any post-verify file edit invalidates the fingerprint and requires full verification checks.
+        </p>
+
+        <h3>Per-Run <code>agy</code> Model Cache &amp; Rate-Limit Failover</h3>
+        <p>
+          When auto-picking a live model for <code>agy</code> / <code>gemini</code>, <code>dusky</code> caches the
+          selected model in memory for the duration of the flow run with a bounded 10-minute TTL
+          (configurable via <code>DUSKY_AGY_MODEL_CACHE_TTL_SEC</code>; set to <code>0</code> to probe live before every
+          stage). This avoids repeated <code>antigravity-usage quota --json</code> subprocess probes between stages while
+          keeping failover safe: if a startup or mid-phase rate-limit / quota-exhaustion error occurs,
+          <code>dusky</code> immediately evicts the cached model, adds it to the run's excluded set, clears any resumed
+          session tied to that model, and re-probes live quota to fail over cleanly.
+        </p>
+
+        <h3>Post-Review Observation Stage (<code>--observation-mode</code>)</h3>
+        <p>
+          An optional <code>observation</code> stage can run right after <code>review</code> and before
+          <code>git-commit</code>, controlled via <strong>Settings &rarr; Observation Phase</strong>,
+          <code>--observation-mode</code>, or <code>AGENT_OBSERVATION_MODE</code>:
+        </p>
+        <ul>
+          <li><code>off</code> (default): skip the observation stage.</li>
+          <li><code>write-only</code>: synthesise non-blocking findings from <code>verify-results.md</code>, <code>review-report.md</code>, and ADRs/design docs into <code>observation.md</code> without modifying <code>index.json</code>.</li>
+          <li><code>create-tasks</code>: write <code>observation.md</code> and automatically queue follow-up <code>PENDING</code> tasks in <code>index.json</code> (with scaffolded specs) when substantive follow-up work is identified.</li>
+        </ul>
+
+        <h3>Effort-Based Auto-Decomposition (<code>--auto-decompose</code>, <code>--scope</code>)</h3>
+        <p>
+          Large initiatives can be broken automatically into dependency-chained sibling tickets (culminating in a
+          mandatory integration-verify task) via <strong>Settings &rarr; Auto-decompose big-ticket tasks</strong>
+          (enabled by default), <code>AGENT_AUTO_DECOMPOSE</code>, or <code>--auto-decompose</code> /
+          <code>--no-auto-decompose</code>. Individual tasks can override this in <strong>+ New Task &rarr; Task Scope</strong>
+          or with <code>--scope</code>:
+        </p>
+        <ul>
+          <li><code>auto</code> (default): triage effort and decompose high-effort initiatives automatically when auto-decompose is enabled.</li>
+          <li><code>single</code>: run directly through the single-task pipeline without decomposing (all generated child tasks are locked to <code>single</code>).</li>
+          <li><code>epic</code>: enter decomposition planning immediately, materialise chained sibling tasks in <code>index.json</code>, and automatically close the parent task once every child (including the final verify task) finishes.</li>
+        </ul>
+        <p>
+          The full lifecycle of a decomposed initiative begins with Stage 0 effort triage, which records an effort
+          rating for the task in <code>triage.json</code>. An <code>epic</code>-scope task (or a high-effort
+          <code>auto</code> triage result, when auto-decomposition is enabled) then enters decomposition planning; sibling
+          tasks are materialised in <code>agent-work/log/index.json</code> in dependency order, each recording its
+          prerequisites in a <code>depends_on</code> array of task codes; the chain culminates in a mandatory
+          integration-verify task; and the parent task closes automatically once every child has finished.
+        </p>
+        <table>
+          <thead>
+            <tr>
+              <th>Control surface</th>
+              <th>Governs</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>Settings &rarr; Auto-decompose big-ticket tasks</strong>, <code>AGENT_AUTO_DECOMPOSE</code>, <code>--auto-decompose</code> / <code>--no-auto-decompose</code></td>
+              <td>Whether high-effort initiatives are decomposed automatically (global default: enabled).</td>
+            </tr>
+            <tr>
+              <td><strong>+ New Task &rarr; Task Scope</strong>, <code>--scope &lt;auto|single|epic&gt;</code></td>
+              <td>Per-task override of the decomposition behaviour for a single initiative.</td>
+            </tr>
+            <tr>
+              <td><strong>Settings &rarr; Auto-queue unstarted dependencies when starting a dependent task</strong></td>
+              <td>Whether starting a task with unstarted prerequisites queues its whole dependency chain first (default: off — the board prompts for confirmation instead).</td>
+            </tr>
+          </tbody>
+        </table>
+        <p>
+          Dependencies are visible on the board: each card shows a 🔗 pill per prerequisite (labelled with that task's
+          code and status) and a ↳ badge linking children back to their parent initiative; selecting either scrolls to
+          the referenced card. When auto-queueing is off, starting a task whose prerequisites have not started prompts
+          you to confirm queueing the dependency chain first, in order.
+        </p>
+        <p>
+          Decomposition plans are validated before anything is written: a plan whose children reference an unknown task
+          code, or that contains a dependency cycle, is rejected (for example, <em>&ldquo;decomposition plan contains a
+          dependency cycle&rdquo;</em>) and no sibling tasks are created. Disabling auto-decomposition does not
+          retroactively merge an already-materialised epic — its children continue to run as independent chained tasks.
+        </p>
+      </section>
+
+      <section id="gates">
+        <h2>9. State &amp; Evidence Gates</h2>
+        <p>
+          The flow engine enforces strict evidence invariants before skipping a completed stage or advancing past a
+          verification gate:
+        </p>
+        <ul>
+          <li><strong><code>status.log</code></strong> — YAML-subset stage ledger inside each task folder tracking <code>status</code>, <code>verdict</code>, and <code>commit</code> per stage.</li>
+          <li><strong><code>verify-results.md</code></strong> — Required by the <code>verify</code> stage. The YAML frontmatter must record <code>verdict: pass</code>; a missing file or <code>verdict: fail</code> halts the flow and resets the stage to <code>pending</code> on re-entry.</li>
+          <li><strong><code>review-*.md</code></strong> — Required by the <code>review</code> stage with <code>verdict: pass</code>.</li>
+          <li><strong><code>git-commit</code> Verification</strong> — A completed <code>git-commit</code> stage is only skipped if its recorded commit SHA resolves via <code>git rev-parse --verify &lt;sha&gt;^{commit}</code>; otherwise the stage re-runs.</li>
+          <li><strong><code>agent-work/log/index.json</code></strong> — Master task registry. Each entry records a broad <code>stage</code> and a detailed <code>status</code>; for example, <code>IN_PROGRESS</code> / <code>IMPLEMENT_DONE</code>. Cards use stage for lane placement and show status as a label. Both <code>REVIEW_DONE</code> and <code>TASK_COMPLETED</code> appear in Completed; active review states remain in Review. When a task completes, both fields are synchronised to <code>TASK_COMPLETED</code> with the latest commit SHA and ISO-8601 UTC timestamp. Rust writers coordinate concurrent updates via a short-lived exclusive lockfile (<code>index.json.lock</code>, scoped strictly to the index read/modify/rename transaction and never held during provider execution), optimistic snapshot verification, and atomic sibling temp-file <code>rename</code>. If a worker is terminated with <code>SIGKILL</code> during an index write, inspect the <code>pid=&lt;pid&gt;</code> inside <code>index.json.lock</code> and remove the stale lockfile once no process with that PID is running. Initiative-scope tasks are decomposed into sibling entries whose <code>depends_on</code> arrays record prerequisites by task code — see <a href="#modes">Effort-Based Auto-Decomposition</a>.</li>
+        </ul>
+
+        <h3>Web request origins</h3>
+        <p>By default <code>dusky serve</code> binds to <code>127.0.0.1</code> (override with
+        <code>--bind</code> or <code>BIND_HOST</code>). The server trusts
+        <code>http://localhost</code>, <code>http://127.0.0.1</code>
+        and <code>http://[::1]</code> on its actual listening port. Loopback
+        <code>Host</code> or <code>Origin</code> values are honoured only when the TCP peer
+        is also loopback, so remote clients cannot spoof <code>Host: 127.0.0.1</code>.
+        For direct remote or reverse-proxied access, set <code>DUSKY_TRUSTED_ORIGINS</code> to a
+        comma-separated list of exact public HTTP or HTTPS origins, including any non-default port.
+        An origin contains only the scheme, host and port. Configure a reverse proxy
+        to preserve the public <code>Host</code> header.</p>
+        <pre><code>DUSKY_TRUSTED_ORIGINS=https://dusky.example.test dusky serve -i --bind 0.0.0.0
+DUSKY_SERVE_API_TOKEN=your-secret dusky serve --bind 0.0.0.0</code></pre>
+        <p>For API mutations and board reads that refresh stored state, clients without
+        an <code>Origin</code> header must send <code>X-Dusky-Intent: 1</code> and a trusted
+        <code>Host</code> header. Non-loopback clients may instead send
+        <code>Authorization: Bearer &lt;token&gt;</code> when <code>DUSKY_SERVE_API_TOKEN</code> is set.
+        The bundled web UI supplies the intent header. JSON
+        mutations require <code>Content-Type: application/json</code>, optionally with
+        <code>charset=utf-8</code>. Use network controls and API tokens for remote operators.</p>
+        <p>Task admission endpoints (<code>/start</code>, <code>/resume</code>, <code>/rerun</code>,
+        and <code>/api/schedules/…/run</code>) are rate-limited per client IP or Bearer token
+        (default <code>60</code> requests per minute). Override with
+        <code>DUSKY_ADMISSION_RATE_LIMIT_PER_MIN</code>; set to <code>0</code> to disable.</p>
+
+        <h3>Web execution slots and queue</h3>
+        <p>
+          The web board groups Created and Pending tasks under To Do. Pressing Start launches a task
+          when a slot is free; otherwise it enters a persistent first-in, first-out queue in SQLite.
+          Queued cards show an hourglass and their position. Repeated clicks preserve the original
+          position; Cancel queue removes a waiting task. The server dispatches queued tasks without
+          requiring an open browser and resumes the queue after a server restart. A head task whose
+          prerequisites or provider become unavailable waits until they are resolved or it is cancelled.
+        </p>
+        <p>
+          Capacity cannot be reduced past an occupied slot. A completed task retains its slot until
+          its runner exits and is reaped; only then is that capacity available for another task.
+          In single-slot mode (<code>parallelism = 1</code>), if an active task becomes blocked
+          (<code>WAITING_INPUT</code>, <code>FAILED</code>, <code>VERIFY_FAIL</code>,
+          <code>QUALITY_GATE_FAIL</code>, or <code>TIMED_OUT</code>), it retains the single slot
+          and queued tasks wait until the operator resolves, archives, or deletes the blocked task.
+          Settings lists both occupied and empty slots, and standing operator preferences promoted
+          from the Task Inspector are stored globally in <code>~/.dusky/wwsd</code>.
+        </p>
+        <p>
+          Click the <strong>Help (?)</strong> icon in the Web UI header bar at any time to open this
+          offline User Guide inside the Help overlay modal (or open <code>/docs</code> directly in a
+          new browser tab).
+        </p>
+        <p>
+          The card inspector stores task text files in SQLite and backfills existing folders when
+          opened. Markdown files offer Preview and Source views. Preview renders tables and Mermaid
+          diagrams with pinned libraries bundled into the binary, so no CDN connection is required.
+          HTML and SVG are sanitised, remote images are not fetched, and invalid diagrams retain
+          readable source. Third-party renderer licences are available at
+          <code>/assets/THIRD-PARTY-NOTICES.txt</code> on the web server.
+        </p>
+
+        <h3>Task Execution Claims (<code>.execution.lock</code>)</h3>
+        <p>
+          Before the Rust engine truncates <code>response.txt</code>, writes <code>status.state</code>, loads
+          <code>status.log</code> or invokes a provider, it claims the task by exclusively creating
+          <code>&lt;task-dir&gt;/.execution.lock</code> (JSON: <code>pid</code>, <code>hostname</code>,
+          <code>started_at</code>, <code>token</code>, <code>entry_point</code>). Inbox dispatch, <code>--task</code>/<code>--file</code>,
+          <code>-p</code> and <code>--flow</code> all use the same claim. It is held until completion has been persisted, and is
+          released on success and on handled failure. It is independent of <code>index.json.lock</code>, so distinct tasks run in
+          parallel and index updates stay possible while a provider runs.
+        </p>
+        <ul>
+          <li><strong>Inbox / <code>--flow all</code>:</strong> a busy task is logged (<code>task T21-… busy: owned by pid N …</code>) and skipped; the exit status is unaffected.</li>
+          <li><strong><code>--task</code>, <code>--file</code>, <code>-p</code>, <code>--flow CODE</code>:</strong> fail fast with exit status <code>75</code> and a message naming the owner pid, host, start time and lock path. There is no waiting or retry.</li>
+          <li><strong>Stale claims:</strong> a claim naming this host and a pid that is not running is recovered automatically and logged. A live, foreign-host, empty or unparseable claim is never stolen; remove the lock file manually only after confirming no worker is running the task. A leftover <code>.execution.lock.recover</code> is handled the same way.</li>
+          <li><strong>Limits:</strong> a reused pid makes a dead owner look alive (a false busy, never a double run). Network filesystems with weak <code>O_EXCL</code> semantics are unsupported.</li>
+        </ul>
+      </section>
+
+      <section id="watch-telegram">
+        <h2>10. Watch Daemon &amp; Telegram Integration</h2>
+
+        <h3>Continuous Watch Loop (<code>--watch</code>)</h3>
+        <p>
+          In watch mode, the orchestrator drains pending tasks in <code>agent-work/log</code>, optionally executes
+          <code>requirements/default-task.md</code> when <code>--default-task</code> is supplied, and pauses for
+          the watch interval (default 300 seconds; overrideable with <code>--watch-interval &lt;SECS&gt;</code> or
+          <code>WATCH_IDLE_SLEEP_SEC</code>) before scanning again. Provider retry delays remain governed separately by
+          <code>SLEEP_SEC</code> (default 10 seconds):
+        </p>
+        <pre><code><span class="cli-exe">dusky</span> --provider codex --watch --watch-interval 60 --default-task</code></pre>
+
+        <h3>Native Telegram Requirement Listener (<code>listen</code> / <code>--listen</code>)</h3>
+        <p>
+          The native Rust listener daemon polls Telegram for incoming requirement updates via <code>/getUpdates</code>
+          with persistent offset tracking (<code>.telegram-offset.txt</code>), zero Python or shell dependencies, and
+          deterministic intent parsing:
+        </p>
+        <ul>
+          <li><strong>Intake Questionnaire (Create)</strong>: Automatically scaffolds a new task workspace (<code>T&lt;N&gt;-&lt;slug&gt;</code>) using LLM-assisted or heuristic parsing, writes clarifying questions checklist in <code>requirement-spec.md</code>, and places the task in <code>TASK_CREATED</code> review holding state.</li>
+          <li><strong>In-Flight Clarification &amp; Activation (Edit)</strong>: Delivers answers to pending <code>.waiting-answer</code> sentinels, marks checklist questions <code>- [x]</code>, records requirement updates, and transitions tasks to <code>PENDING</code> upon operator approval (e.g. <code>start T64</code>, <code>ready</code>).</li>
+          <li><strong>Queue Status (List)</strong>: Queries and formats active task progress across the pipeline.</li>
+        </ul>
+        <pre><code># Start the continuous Telegram requirement receiver daemon
+<span class="cli-exe">dusky</span> listen --timeout 60
+
+# Single-cycle polling probe
+<span class="cli-exe">dusky</span> listen --once</code></pre>
+
+        <h3>Native Telegram Notifier (<code>notify</code>)</h3>
+        <p>
+          Dispatches formatted HTML notifications to Telegram with status icon mappings (🚀, ✅, ❌, ⚠️, ℹ️),
+          domain headers, and response length truncation:
+        </p>
+        <pre><code># Send status notification
+<span class="cli-exe">dusky</span> notify done "Task T64 completed and verified"
+
+# Send free-form message
+<span class="cli-exe">dusky</span> notify "System deployment finished successfully"</code></pre>
+
+        <h3>Native Hook Notifications &amp; Response Excerpts</h3>
+        <p>
+          Execution hooks (<code>HOOK_PRE</code> and <code>HOOK_POST</code>) can be set directly to <code>telegram</code>
+          (or configured via standard <code>BOT_TOKEN</code> and <code>CHAT_ID</code> environment variables without an external script).
+          On task completion or failure, the runtime automatically extracts trailing output lines from <code>response.txt</code>
+          (bounded by <code>AGENT_NOTIFY_RESPONSE_MAX</code>) and dispatches the compound notification natively.
+        </p>
+
+        <h3>Environment &amp; Provider Diagnostics (<code>doctor</code>)</h3>
+        <p>
+          The <code>doctor</code> subcommand inspects workspace paths, task queue health, provider binaries,
+          local LLM / Ollama availability, Telegram Bot connectivity (via <code>/getMe</code>), MCP configurations,
+          and Git status with actionable remediation advice:
+        </p>
+        <pre><code># Run human-readable diagnostic checks
+<span class="cli-exe">dusky</span> doctor
+
+# Emit machine-parseable JSON report for CI/CD health checks
+<span class="cli-exe">dusky</span> doctor --json</code></pre>
+      </section>
+
+      <section id="recipes">
+        <h2>11. Practical Recipes &amp; Troubleshooting</h2>
+
+        <h3>Common Workflows</h3>
+        <pre><code># 1. Open this user and operations guide in the default browser
+<span class="cli-exe">dusky</span> doc
+
+# 2. List pending tasks in active queue
+<span class="cli-exe">dusky</span> list
+
+# 3. Run a specific task through the adversarial review loop using Codex
+<span class="cli-exe">dusky</span> --provider codex --review -t T19
+
+# 4. Run an ad-hoc inspection with Claude and automatic fallback to Codex
+<span class="cli-exe">dusky</span> --provider claude --fallback codex -p "Check error handling in runner.rs"
+
+# 5. Inspect full CLI options and help output
+<span class="cli-exe">dusky</span> --help</code></pre>
+
+        <h3>Troubleshooting</h3>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Symptom / Message</th>
+                <th>Cause</th>
+                <th>Resolution</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><code>openai CLI not found (codex)</code></td>
+                <td>The <code>codex</code> binary is not on <code>PATH</code> or <code>CODEX_BIN</code> points to a non-existent path.</td>
+                <td>Install the Codex CLI or set <code>CODEX_BIN=/full/path/to/codex</code> in <code>.agent.env</code>.</td>
+              </tr>
+              <tr>
+                <td><code>cannot combine --watch with -p/--prompt</code></td>
+                <td>Ad-hoc prompts are one-shot executions and cannot run inside a continuous watch loop.</td>
+                <td>Remove <code>--watch</code> for ad-hoc prompts, or place recurring work in <code>requirements/default-task.md</code>.</td>
+              </tr>
+              <tr>
+                <td><code>Stage Verify completed but gate verdict failed</code></td>
+                <td><code>verify-results.md</code> is missing or contains <code>verdict: fail</code>.</td>
+                <td>Inspect <code>verify-results.md</code> in the task folder, fix the failing check, and re-run <code>--flow</code>.</td>
+              </tr>
+              <tr>
+                <td><code>mcp: .mcp.json detected; openai/codex uses ~/.codex/config.toml</code></td>
+                <td>Informational notice when running with <code>--provider openai</code> / <code>codex</code>.</td>
+                <td>Register MCP servers for Codex with <code>codex mcp</code> in <code>~/.codex/config.toml</code>.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <section id="multi-repository">
+          <h2>Multi-Repository Management</h2>
+          <p>
+            Dusky can operate as a global control plane over multiple local Git repositories while keeping each repository&apos;s
+            <code>agent-work/log/</code> artefacts local to its project directory.
+          </p>
+          <ul>
+            <li><strong>Repositories Dialog:</strong> Click the folder icon in the top bar to register Git folders with a friendly name, toggle which repositories are visible on the aggregated board, rename entries, or remove them non-destructively (files on disk are never deleted).</li>
+            <li><strong>Card Identification:</strong> Each registered repository is assigned a colour from a recycled 7-colour pastel palette. Board cards display the repository&apos;s friendly-name badge and a matching pastel bottom border.</li>
+            <li><strong>Streamlined Multi-Repo Task Creation:</strong> <code>+ New Task</code> requires only a <strong>Title</strong> (the kebab-case slug is derived automatically), governs decomposition in Settings, and shows a multi-select <strong>Repositories (Scope)</strong> tag picker whenever more than one repository is configured. The first selected repository hosts <code>agent-work/log/</code> artefacts, while agent reads, edits, tests, and commits are explicitly scoped to the selected repository folders.</li>
+          </ul>
+        </section>
+
+        <footer>
+          Dusky Documentation &middot; Self-contained offline HTML guide (<code>docs/user-guide.html</code>)
+        </footer>
+      </section>
+    </main>
+  </div>
+</body>
+</html>
