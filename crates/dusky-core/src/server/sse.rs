@@ -172,6 +172,7 @@ impl HttpServer {
             None,
             peer,
             admission_rate_limiter,
+            None,
         )
     }
 
@@ -187,6 +188,7 @@ impl HttpServer {
         queue_wake: Option<&Arc<AtomicBool>>,
         peer: SocketAddr,
         admission_rate_limiter: Option<&AdmissionRateLimiter>,
+        control_plane: Option<&Arc<dyn crate::control_plane::TaskControlPlane>>,
     ) -> Result<()> {
         let req = match Self::read_http_request(stream) {
             Ok(Some(req)) => req,
@@ -243,6 +245,7 @@ impl HttpServer {
             queue_wake,
             peer,
             admission_rate_limiter,
+            control_plane,
         );
 
         stream.write_all(&response.to_bytes()).map_err(|e| {

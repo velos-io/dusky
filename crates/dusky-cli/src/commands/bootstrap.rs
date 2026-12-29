@@ -1,12 +1,26 @@
 use super::cli::{Cli, Commands};
 use super::util::normalize_path;
 use dusky_core::config::AgentConfig;
+use dusky_core::control_plane::{LocalControlPlane, TaskControlPlane};
 use dusky_core::mcp::McpConfigResolver;
 use dusky_core::provider::{ProviderKind, SessionMode};
 use dusky_core::traits::OutputSink;
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+pub(crate) fn build_control_plane(
+    repo_root: &Path,
+    active_dir: &Path,
+    db_path: Option<&Path>,
+) -> Arc<dyn TaskControlPlane> {
+    Arc::new(LocalControlPlane::new(
+        repo_root,
+        active_dir,
+        db_path.map(Path::to_path_buf),
+    ))
+}
 
 #[derive(Debug)]
 pub(crate) struct EnvBootstrapMeta {

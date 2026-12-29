@@ -1,8 +1,7 @@
-use dusky_core::config::AgentConfig;
+use dusky_core::control_plane::{CommandEnvelope, SubmitTask, TaskControlPlane};
 use dusky_core::model::TaskStatus;
-use dusky_core::queue::{NewTaskParams, TaskQueue};
-use dusky_core::traits::{Clock, OutputSink};
-use dusky_core::TaskWriter;
+use dusky_core::traits::OutputSink;
+use std::path::Path;
 
 pub(crate) struct NewTaskOptions<'a> {
     pub slug: &'a str,
@@ -13,11 +12,10 @@ pub(crate) struct NewTaskOptions<'a> {
     pub created: bool,
 }
 
-pub(crate) fn run_list(sink: &dyn OutputSink, config: &AgentConfig) {
-    let index_path = config.active_dir.join("index.json");
-    match TaskQueue::load_index(&index_path) {
-        Ok(tasks) => {
-            for code in TaskQueue::list_pending_flow_codes(&tasks) {
+pub(crate) fn run_list(sink: &dyn OutputSink, control_plane: &dyn TaskControlPlane) {
+    match control_plane.list_pending_flow_codes() {
+        Ok(codes) => {
+            for code in codes {
                 sink.write_line(code.as_str());
             }
         }
@@ -28,9 +26,8 @@ pub(crate) fn run_list(sink: &dyn OutputSink, config: &AgentConfig) {
     }
 }
 
-pub(crate) fn run_next_code(sink: &dyn OutputSink, config: &AgentConfig) {
-    let index_path = config.active_dir.join("index.json");
-    match TaskQueue::next_task_code(&index_path) {
+pub(crate) fn run_next_code(sink: &dyn OutputSink, control_plane: &dyn TaskControlPlane) {
+    match control_plane.next_task_code() {
         Ok(code) => sink.write_line(code.as_str()),
         Err(e) => {
             sink.write_err(&format!("Error resolving next task code: {}", e));
@@ -39,38 +36,32 @@ pub(crate) fn run_next_code(sink: &dyn OutputSink, config: &AgentConfig) {
     }
 }
 
-pub(crate) fn run_new<C: Clock>(
+pub(crate) fn run_new(
     sink: &dyn OutputSink,
-    clock: &C,
-    config: &AgentConfig,
+    control_plane: &dyn TaskControlPlane,
+    active_dir: &Path,
     opts: NewTaskOptions<'_>,
 ) {
     let initial_status = resolve_initial_status(sink, opts.created, opts.status);
 
-    let index_path = config.active_dir.join("index.json");
-    let now_iso = clock.now_iso8601();
-    match TaskWriter::create_indexed(
-        &index_path,
-        &config.active_dir,
-        NewTaskParams {
-            slug: opts.slug,
-            title: opts.title,
-            description: opts.description,
-            priority: Some(opts.priority),
-            now_iso: &now_iso,
-            initial_status,
-            paused: None,
-            blocked_by: None,
-            mode: None,
-        },
-        Vec::new(),
-    ) {
+    let cmd = CommandEnvelope::local(SubmitTask {
+        slug: opts.slug.to_string(),
+        title: opts.title.map(str::to_string),
+        description: opts.description.map(str::to_string),
+        priority: Some(opts.priority.to_string()),
+        initial_status,
+        paused: None,
+        blocked_by: None,
+        mode: None,
+        target_repos: Vec::new(),
+    });
+    match control_plane.submit_task(cmd) {
         Ok(entry) => sink.write_line(&format!(
             "Created task {} ({}-{}) in {}",
             entry.code,
             entry.code,
             entry.slug,
-            config.active_dir.display()
+            active_dir.display()
         )),
         Err(e) => {
             sink.write_err(&format!("Error creating task: {}", e));

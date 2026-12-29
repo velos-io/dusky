@@ -2,10 +2,10 @@ use super::cli::{Cli, Commands};
 use super::util::{exit_for, is_busy, normalize_path, to_absolute_path};
 use crate::runtime::OrchestratorRuntime;
 use dusky_core::claim::EntryPoint;
+use dusky_core::control_plane::TaskControlPlane;
 use dusky_core::error::OrchestratorError;
 use dusky_core::flow::{FlowEngine, StageRunner};
 use dusky_core::provider::ProviderKind;
-use dusky_core::queue::TaskQueue;
 use dusky_core::traits::{Clock, GitProvider, OutputSink};
 use std::path::Path;
 use std::thread;
@@ -17,20 +17,19 @@ fn run_flow_all_pass(
     clock: &dyn Clock,
     git: &dyn GitProvider,
     stage_runner: &dyn StageRunner,
+    control_plane: &dyn TaskControlPlane,
     repo_root: &Path,
     active_dir: &Path,
     primary_provider: &str,
     runtime: &OrchestratorRuntime<'_>,
 ) -> Result<(), ()> {
-    let index_path = active_dir.join("index.json");
-    let tasks = match TaskQueue::load_index(&index_path) {
-        Ok(tasks) => tasks,
+    let pending = match control_plane.list_pending_flow_codes() {
+        Ok(codes) => codes,
         Err(err) => {
             sink.write_err(&format!("Error loading index: {err}"));
             return Err(());
         }
     };
-    let pending = TaskQueue::list_pending_flow_codes(&tasks);
     if pending.is_empty() {
         sink.write_line("No pending tasks in queue.");
         return Ok(());
@@ -94,6 +93,7 @@ pub(crate) fn dispatch_orchestration(
     sink: &dyn OutputSink,
     clock: &dyn Clock,
     git: &dyn GitProvider,
+    control_plane: &dyn TaskControlPlane,
     repo_root: &Path,
     runtime: &OrchestratorRuntime<'_>,
     primary_provider: ProviderKind,
@@ -122,6 +122,7 @@ pub(crate) fn dispatch_orchestration(
                         clock,
                         git,
                         stage_runner,
+                        control_plane,
                         repo_root,
                         active_dir,
                         primary_provider.canonical_name(),
@@ -135,6 +136,7 @@ pub(crate) fn dispatch_orchestration(
                 clock,
                 git,
                 stage_runner,
+                control_plane,
                 repo_root,
                 active_dir,
                 primary_provider.canonical_name(),
@@ -163,10 +165,9 @@ pub(crate) fn dispatch_orchestration(
                 std::process::exit(exit_for(&e));
             }
         } else {
-            let index_path = active_dir.join("index.json");
-            match TaskQueue::load_index(&index_path) {
-                Ok(tasks) => {
-                    for c in TaskQueue::list_pending_flow_codes(&tasks) {
+            match control_plane.list_pending_flow_codes() {
+                Ok(codes) => {
+                    for c in codes {
                         sink.write_line(c.as_str());
                     }
                 }
@@ -191,6 +192,7 @@ pub(crate) fn dispatch_orchestration(
                         clock,
                         git,
                         stage_runner,
+                        control_plane,
                         repo_root,
                         active_dir,
                         primary_provider.canonical_name(),
@@ -204,6 +206,7 @@ pub(crate) fn dispatch_orchestration(
                 clock,
                 git,
                 stage_runner,
+                control_plane,
                 repo_root,
                 active_dir,
                 primary_provider.canonical_name(),

@@ -2053,6 +2053,7 @@ fn test_t331_admission_rate_limit_returns_429_with_stable_code() {
         None,
         peer,
         Some(&limiter),
+        None,
     );
     assert_ne!(first.status, HttpStatus::TooManyRequests);
     let second = HttpServer::handle_external_request_with_wake(
@@ -2065,6 +2066,7 @@ fn test_t331_admission_rate_limit_returns_429_with_stable_code() {
         None,
         peer,
         Some(&limiter),
+        None,
     );
     assert_eq!(second.status, HttpStatus::TooManyRequests);
     let body = String::from_utf8(second.body).unwrap();

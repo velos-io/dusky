@@ -4,6 +4,7 @@ use super::process_tree::terminate_pid;
 use super::workspace::*;
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 impl HttpServer {
     fn find_matching_task_dirs(
@@ -561,6 +562,7 @@ impl HttpServer {
         req: &HttpRequest,
         db: Option<&crate::db::SqliteStore>,
         active_dir: Option<&Path>,
+        control_plane: Option<&Arc<dyn crate::control_plane::TaskControlPlane>>,
     ) -> Option<HttpResponse> {
         let resp = match (req.method.clone(), req.path.as_str()) {
             (HttpMethod::Post, p) if p.starts_with("/api/tasks/") && p.ends_with("/verdict") => {
@@ -864,8 +866,8 @@ impl HttpServer {
                     ));
                 }
 
-                let dir = match active_dir {
-                    Some(dir) => dir,
+                let cp = match control_plane {
+                    Some(cp) => cp,
                     None => {
                         return Some(HttpResponse::error(
                             HttpStatus::ServiceUnavailable,
@@ -874,9 +876,9 @@ impl HttpServer {
                     }
                 };
 
-                let task_dir = match find_task_dir(dir, code) {
-                    Some(p) => p,
-                    None => {
+                let task_code = match crate::model::TaskCode::new(code) {
+                    Ok(tc) => tc,
+                    Err(_) => {
                         return Some(HttpResponse::error(
                             HttpStatus::NotFound,
                             format!("Task {} not found", code),
@@ -892,156 +894,61 @@ impl HttpServer {
                         ) {
                             Some(s) if s != crate::model::StageKind::Task => s,
                             _ => {
-                                return Some(HttpResponse::error(HttpStatus::BadRequest, format!("Invalid stage '{}'. Expected one of: requirement, design, implement, verify, review, git-commit",
-                                        rerun_req.phase
-                                    )));
-                            }
-                        };
-
-                        let clock = crate::traits::SystemClock::new();
-                        use crate::traits::Clock;
-                        let _claim_guard = match crate::claim::acquire(
-                            &task_dir,
-                            crate::claim::EntryPoint::Flow,
-                            &clock,
-                        ) {
-                            Ok(crate::claim::ClaimOutcome::Acquired(guard)) => guard,
-                            Ok(crate::claim::ClaimOutcome::Busy(info)) => {
                                 return Some(HttpResponse::error(
-                                    HttpStatus::Conflict,
+                                    HttpStatus::BadRequest,
                                     format!(
-                                        "Task {} is currently being executed ({}); cannot perform stage rollback. Retry after execution finishes.",
-                                        code,
-                                        info.describe_owner()
+                                        "Invalid stage '{}'. Expected one of: requirement, design, implement, verify, review, git-commit",
+                                        rerun_req.phase
                                     ),
                                 ));
                             }
-                            Err(e) => {
-                                return Some(HttpResponse::error(
-                                    HttpStatus::InternalServerError,
-                                    format!("Failed to acquire task execution claim: {}", e),
-                                ));
-                            }
                         };
 
-                        let operator = rerun_req.operator.as_deref().unwrap_or("operator");
-                        let reason = rerun_req
-                            .reason
-                            .as_deref()
-                            .map(|s| s.trim())
-                            .filter(|s| !s.is_empty());
-                        let created_at = clock.now_iso8601();
+                        let operator = rerun_req.operator.unwrap_or_else(|| "operator".to_string());
 
-                        let mut reset_phases: Vec<String> = Vec::new();
-
-                        let status_log_path = task_dir.join("status.log");
-                        if status_log_path.exists() {
-                            if let Ok(mut status_log) =
-                                crate::status_log::StatusLog::load_from_file(&status_log_path)
-                            {
-                                let reset_kinds = status_log.rollback_from_stage(target_stage);
-                                reset_phases =
-                                    reset_kinds.iter().map(|k| k.as_str().to_string()).collect();
-
-                                let _ = status_log.save_to_file(&status_log_path);
-
-                                use std::io::Write;
-                                if let Ok(mut file) = std::fs::OpenOptions::new()
-                                    .append(true)
-                                    .open(&status_log_path)
-                                {
-                                    let sanitized_operator = operator.replace(['\r', '\n'], " ");
-                                    let reason_str = reason.unwrap_or("none");
-                                    let mut lines = reason_str.lines();
-                                    if let Some(first_line) = lines.next() {
-                                        let _ = writeln!(
-                                            file,
-                                            "# manual stage rollback to {} by {}: {} at {}",
-                                            phase_trimmed,
-                                            sanitized_operator,
-                                            first_line,
-                                            created_at
-                                        );
-                                        for line in lines {
-                                            let _ = writeln!(file, "#   {line}");
-                                        }
-                                    }
-                                }
+                        match cp.rerun_stage(crate::control_plane::CommandEnvelope::local(
+                            crate::control_plane::RerunStage {
+                                task_code,
+                                stage: target_stage,
+                                operator,
+                                reason: rerun_req.reason,
+                            },
+                        )) {
+                            Ok(outcome) => {
+                                let res = RerunStageResponse {
+                                    task_code: code.to_string(),
+                                    target_phase: phase_trimmed.clone(),
+                                    status: "rolled_back".to_string(),
+                                    reset_phases: outcome.reset_phases,
+                                    message: format!(
+                                        "Pipeline rolled back to {} for task {code}",
+                                        phase_trimmed
+                                    ),
+                                };
+                                HttpResponse::json(HttpStatus::Ok, &res).unwrap_or_else(|_| {
+                                    HttpResponse::error(
+                                        HttpStatus::InternalServerError,
+                                        "Failed to serialize rerun response",
+                                    )
+                                })
                             }
-                        }
-
-                        let index_path = dir.join("index.json");
-                        if index_path.is_file() {
-                            if let Ok(task_code_obj) = crate::model::TaskCode::new(code) {
-                                let _ =
-                                    crate::queue::TaskQueue::update_index(&index_path, |tasks| {
-                                        for t in tasks.iter_mut() {
-                                            if t.code
-                                                .as_str()
-                                                .eq_ignore_ascii_case(task_code_obj.as_str())
-                                            {
-                                                t.status = crate::model::TaskStatus::TaskStarted;
-                                                t.paused = false;
-                                                t.last_updated = created_at.clone();
-                                                break;
-                                            }
-                                        }
-                                        Ok(())
-                                    });
-                                if let Some(store) = db {
-                                    let _ = store.migrate_tasks_from_index(&index_path);
-                                }
+                            Err(crate::control_plane::ControlPlaneError::NotFound { .. }) => {
+                                HttpResponse::error(
+                                    HttpStatus::NotFound,
+                                    format!("Task {} not found", code),
+                                )
                             }
-                        }
-
-                        let reason_str = reason.unwrap_or("selective rerun requested");
-                        let commentary_msg = format!(
-                            "Stage rollback to {} by {}: {}",
-                            phase_trimmed, operator, reason_str
-                        );
-
-                        if let Some(store) = db {
-                            let _ = store.reset_commentary_consumed(code);
-                            let _ = store.record_commentary(crate::db::NewCommentaryParams {
-                                task_code: code,
-                                target_phase: &phase_trimmed,
-                                commentary: &commentary_msg,
-                                author: operator,
-                                created_at: &created_at,
-                            });
-                        }
-
-                        let commentary_file = task_dir.join("commentary.md");
-                        use std::io::Write;
-                        if let Ok(mut file) = std::fs::OpenOptions::new()
-                            .create(true)
-                            .append(true)
-                            .open(&commentary_file)
-                        {
-                            let _ = writeln!(
-                                file,
-                                "### [{}] Target: {} (by {})\n{}\n",
-                                created_at, phase_trimmed, operator, commentary_msg
-                            );
-                        }
-
-                        let res = RerunStageResponse {
-                            task_code: code.to_string(),
-                            target_phase: phase_trimmed.clone(),
-                            status: "rolled_back".to_string(),
-                            reset_phases: reset_phases.clone(),
-                            message: format!(
-                                "Pipeline rolled back to {} for task {code}",
-                                phase_trimmed
-                            ),
-                        };
-
-                        HttpResponse::json(HttpStatus::Ok, &res).unwrap_or_else(|_| {
-                            HttpResponse::error(
+                            Err(crate::control_plane::ControlPlaneError::InvalidInput(msg)) => {
+                                HttpResponse::error(HttpStatus::BadRequest, msg)
+                            }
+                            Err(crate::control_plane::ControlPlaneError::Conflict(msg)) => {
+                                HttpResponse::error(HttpStatus::Conflict, msg)
+                            }
+                            Err(e) => HttpResponse::error(
                                 HttpStatus::InternalServerError,
-                                "Failed to serialize rerun response",
-                            )
-                        })
+                                format!("Failed to acquire task execution claim: {}", e),
+                            ),
+                        }
                     }
                     Err(e) => HttpResponse::error(
                         HttpStatus::BadRequest,

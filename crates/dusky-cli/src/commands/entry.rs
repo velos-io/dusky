@@ -1,5 +1,6 @@
 use super::bootstrap::{
-    apply_shared_cli_config, load_agent_config, maybe_migrate_in_repo_agent_work, prepare_runtime,
+    apply_shared_cli_config, build_control_plane, load_agent_config,
+    maybe_migrate_in_repo_agent_work, prepare_runtime,
 };
 use super::cli::{Cli, Commands};
 use super::dispatch::dispatch_orchestration;
@@ -14,6 +15,7 @@ use crate::runtime::{AgyModelRunCache, OrchestratorRuntime};
 use crate::terminal::TerminalSink;
 use dusky_core::traits::{OutputSink, SystemClock};
 use std::collections::HashMap;
+use std::sync::Arc;
 
 pub(crate) fn run(cli: Cli) {
     let sink = TerminalSink::new();
@@ -69,14 +71,15 @@ pub(crate) fn run(cli: Cli) {
 
     apply_shared_cli_config(&cli, &mut config, &repo_root, &sink);
     let user_specified_active_dir = cli.dir.is_some() || cli.active_dir.is_some();
+    let control_plane = build_control_plane(&repo_root, &config.active_dir, cli.db.as_deref());
 
     if cli.listen {
-        run_listen_or_exit(&config, 60, false, &sink);
+        run_listen_or_exit(&config, Arc::clone(&control_plane), 60, false, &sink);
         return;
     }
 
     if let Some(Commands::Listen { timeout, once }) = cli.command {
-        run_listen_or_exit(&config, timeout, once, &sink);
+        run_listen_or_exit(&config, Arc::clone(&control_plane), timeout, once, &sink);
         return;
     }
 
@@ -100,12 +103,12 @@ pub(crate) fn run(cli: Cli) {
     }
 
     if matches!(cli.command, Some(Commands::List)) {
-        run_list(&sink, &config);
+        run_list(&sink, control_plane.as_ref());
         return;
     }
 
     if matches!(cli.command, Some(Commands::NextCode)) {
-        run_next_code(&sink, &config);
+        run_next_code(&sink, control_plane.as_ref());
         return;
     }
 
@@ -120,8 +123,8 @@ pub(crate) fn run(cli: Cli) {
     {
         run_new(
             &sink,
-            &clock,
-            &config,
+            control_plane.as_ref(),
+            &config.active_dir,
             NewTaskOptions {
                 slug,
                 title: title.as_deref(),
@@ -158,6 +161,7 @@ pub(crate) fn run(cli: Cli) {
             &config,
             &repo_root,
             user_specified_active_dir,
+            Arc::clone(&control_plane),
             &sink,
         );
         return;
@@ -184,6 +188,7 @@ pub(crate) fn run(cli: Cli) {
         &sink,
         &clock,
         &git,
+        control_plane.as_ref(),
         &repo_root,
         &runtime,
         runtime.primary_provider,

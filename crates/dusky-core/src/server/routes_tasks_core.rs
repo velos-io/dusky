@@ -770,6 +770,7 @@ impl HttpServer {
         repo_root: Option<&Path>,
         worker_db_path: Option<&Path>,
         queue_wake: Option<&Arc<AtomicBool>>,
+        control_plane: Option<&Arc<dyn crate::control_plane::TaskControlPlane>>,
     ) -> Option<HttpResponse> {
         let resp = match (req.method.clone(), req.path.as_str()) {
             (HttpMethod::Get, "/api/tasks") => {
@@ -1174,22 +1175,43 @@ impl HttpServer {
                     }
                 }
 
-                match crate::task_writer::TaskWriter::create_indexed(
-                    &index_path,
-                    dir,
-                    crate::queue::NewTaskParams {
-                        slug: &derived_slug,
-                        title: create_req.title.as_deref(),
-                        description: create_req.description.as_deref(),
-                        priority: Some(priority_str),
-                        now_iso: &now_iso,
+                let scoped_cp: Arc<dyn crate::control_plane::TaskControlPlane> = if sync_high_water
+                {
+                    if let Some(cp) = control_plane {
+                        Arc::clone(cp)
+                    } else {
+                        let root = Self::resolve_effective_project_root(repo_root, Some(dir))
+                            .unwrap_or_else(|| dir.to_path_buf());
+                        Arc::new(crate::control_plane::LocalControlPlane::with_store(
+                            root,
+                            dir,
+                            db.cloned(),
+                            worker_db_path.map(Path::to_path_buf),
+                        ))
+                    }
+                } else {
+                    let root = target_repo
+                        .as_ref()
+                        .map(|r| std::path::PathBuf::from(&r.path))
+                        .unwrap_or_else(|| dir.to_path_buf());
+                    Arc::new(crate::control_plane::LocalControlPlane::new(
+                        root, dir, None,
+                    ))
+                };
+
+                match scoped_cp.submit_task(crate::control_plane::CommandEnvelope::local(
+                    crate::control_plane::SubmitTask {
+                        slug: derived_slug,
+                        title: create_req.title,
+                        description: create_req.description,
+                        priority: Some(priority_str.to_string()),
                         initial_status: Some(crate::model::TaskStatus::TaskCreated),
                         paused: Some(true),
                         blocked_by: create_req.blocked_by,
-                        mode: create_req.mode.as_deref(),
+                        mode: create_req.mode,
+                        target_repos: target_repo_paths,
                     },
-                    target_repo_paths,
-                ) {
+                )) {
                     Ok(created_entry) => {
                         if sync_high_water {
                             if let Some(store) = db {
@@ -1227,12 +1249,15 @@ impl HttpServer {
                             },
                         )
                     }
-                    Err(crate::error::OrchestratorError::TaskInputInvalid { reason, .. }) => {
+                    Err(crate::control_plane::ControlPlaneError::Orchestrator(
+                        crate::error::OrchestratorError::TaskInputInvalid { reason, .. },
+                    )) => HttpResponse::error(HttpStatus::BadRequest, reason),
+                    Err(crate::control_plane::ControlPlaneError::InvalidInput(reason)) => {
                         HttpResponse::error(HttpStatus::BadRequest, reason)
                     }
-                    Err(crate::error::OrchestratorError::TaskCodeAllocationExhausted {
-                        max_code,
-                    }) => HttpResponse::error(
+                    Err(crate::control_plane::ControlPlaneError::Orchestrator(
+                        crate::error::OrchestratorError::TaskCodeAllocationExhausted { max_code },
+                    )) => HttpResponse::error(
                         HttpStatus::Conflict,
                         format!(
                             "Task code allocation exhausted: numeric limit reached at {}",
@@ -1353,8 +1378,19 @@ impl HttpServer {
 
                 if allow_queue_deps {
                     if let Some(store) = db {
-                        let index_path = dir.join("index.json");
-                        if let Ok(tasks_snap) = crate::queue::TaskQueue::load_index(&index_path) {
+                        let tasks_snap_opt = match control_plane {
+                            Some(cp) => cp
+                                .list_tasks(&crate::control_plane::TaskFilter {
+                                    include_archived: true,
+                                    include_deleted: false,
+                                    status: None,
+                                })
+                                .ok(),
+                            None => {
+                                crate::queue::TaskQueue::load_index(&dir.join("index.json")).ok()
+                            }
+                        };
+                        if let Some(tasks_snap) = tasks_snap_opt {
                             let has_unsatisfied = tasks_snap
                                 .iter()
                                 .find(|t| t.code.as_str().eq_ignore_ascii_case(code))
@@ -1648,15 +1684,20 @@ impl HttpServer {
 
                     if index_path.is_file() {
                         if let Ok(tc) = crate::model::TaskCode::new(code) {
-                            let _ = crate::queue::TaskQueue::update_index(&index_path, |tasks| {
-                                if let Some(t) = tasks.iter_mut().find(|t| t.code == tc) {
-                                    t.paused = true;
-                                    if mode == "immediate" && termination_confirmed {
-                                        t.pid = None;
-                                    }
-                                }
-                                Ok(())
-                            });
+                            if let Some(cp) = control_plane {
+                                let _ = cp.pause_task(
+                                    crate::control_plane::CommandEnvelope::local(tc.clone()),
+                                );
+                            }
+                            if mode == "immediate" && termination_confirmed {
+                                let _ = crate::queue::TaskQueue::update_task_execution_state(
+                                    &index_path,
+                                    &tc,
+                                    None,
+                                    Some(true),
+                                    None,
+                                );
+                            }
                         }
                     }
 
@@ -1753,18 +1794,35 @@ impl HttpServer {
                     ));
                 }
 
-                let tasks = match crate::queue::TaskQueue::load_index(&index_path) {
-                    Ok(t) => t,
-                    Err(e) => {
-                        return Some(HttpResponse::error(
-                            HttpStatus::InternalServerError,
-                            format!("Failed to load task index: {}", e),
-                        ));
+                if let Some(cp) = control_plane {
+                    match cp.get_task_detail(&tc) {
+                        Ok(_) => {}
+                        Err(crate::control_plane::ControlPlaneError::NotFound { .. }) => {
+                            return Some(HttpResponse::error(
+                                HttpStatus::NotFound,
+                                "Task not found",
+                            ));
+                        }
+                        Err(e) => {
+                            return Some(HttpResponse::error(
+                                HttpStatus::InternalServerError,
+                                format!("Failed to load task index: {}", e),
+                            ));
+                        }
                     }
-                };
-
-                if !tasks.iter().any(|t| t.code == tc) {
-                    return Some(HttpResponse::error(HttpStatus::NotFound, "Task not found"));
+                } else {
+                    let tasks = match crate::queue::TaskQueue::load_index(&index_path) {
+                        Ok(t) => t,
+                        Err(e) => {
+                            return Some(HttpResponse::error(
+                                HttpStatus::InternalServerError,
+                                format!("Failed to load task index: {}", e),
+                            ));
+                        }
+                    };
+                    if !tasks.iter().any(|t| t.code == tc) {
+                        return Some(HttpResponse::error(HttpStatus::NotFound, "Task not found"));
+                    }
                 }
 
                 let slots_dir = crate::slot::SlotManager::slots_dir(dir);

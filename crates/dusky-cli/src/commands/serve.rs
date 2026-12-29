@@ -103,6 +103,7 @@ pub(crate) fn run_serve(
     config: &AgentConfig,
     repo_root: &Path,
     user_specified_active_dir: bool,
+    control_plane: Arc<dyn dusky_core::TaskControlPlane>,
     sink: &dyn OutputSink,
 ) {
     let resolved_port = match options.port {
@@ -319,6 +320,7 @@ pub(crate) fn run_serve(
         repo_root,
         &config.active_dir,
     ));
+    server.set_control_plane(control_plane);
     sink.write_line(&format!("Task folder: {}", config.active_dir.display()));
 
     let local_addr = match server.local_addr() {

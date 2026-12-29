@@ -10,6 +10,7 @@ use super::process_tree::is_process_active;
 use super::ui::render_agentic_dev_ui;
 use super::workspace::*;
 use crate::admission_rate_limit::AdmissionRateLimiter;
+use crate::control_plane::{LocalControlPlane, TaskControlPlane};
 use crate::error::{OrchestratorError, Result};
 #[cfg(test)]
 use std::io::{Read, Write};
@@ -71,6 +72,7 @@ pub struct HttpServer {
     worker_db_path: Option<PathBuf>,
     active_dir: Option<PathBuf>,
     repo_root: Option<PathBuf>,
+    control_plane: Option<Arc<dyn TaskControlPlane>>,
     coordinator: ExecutionCoordinator,
 }
 
@@ -123,6 +125,7 @@ impl HttpServer {
             worker_db_path: None,
             active_dir: None,
             repo_root: None,
+            control_plane: None,
             coordinator: ExecutionCoordinator::new(),
         })
     }
@@ -153,6 +156,19 @@ impl HttpServer {
 
     pub fn set_worker_database_path(&mut self, path: Option<PathBuf>) {
         self.worker_db_path = path;
+    }
+
+    pub fn with_control_plane(mut self, control_plane: Arc<dyn TaskControlPlane>) -> Self {
+        self.control_plane = Some(control_plane);
+        self
+    }
+
+    pub fn set_control_plane(&mut self, control_plane: Arc<dyn TaskControlPlane>) {
+        self.control_plane = Some(control_plane);
+    }
+
+    pub fn control_plane(&self) -> Option<&Arc<dyn TaskControlPlane>> {
+        self.control_plane.as_ref()
     }
 
     pub fn with_repo_root(mut self, repo_root: impl Into<PathBuf>) -> Self {
@@ -380,6 +396,7 @@ impl HttpServer {
             None,
             peer,
             None,
+            None,
         )
     }
 
@@ -416,6 +433,7 @@ impl HttpServer {
         queue_wake: Option<&Arc<AtomicBool>>,
         peer: SocketAddr,
         admission_rate_limiter: Option<&AdmissionRateLimiter>,
+        control_plane: Option<&Arc<dyn TaskControlPlane>>,
     ) -> HttpResponse {
         if Self::is_malformed_action_route(&req.path) {
             return HttpResponse::error(HttpStatus::BadRequest, "Missing identifier in route");
@@ -433,7 +451,39 @@ impl HttpServer {
         }
         let _control = Self::controls_execution_route(&req.method, &req.path)
             .then(|| ExecutionCoordinator::default_shared().lock());
-        Self::handle_request_unlocked(req, db, active_dir, repo_root, worker_db_path, queue_wake)
+        Self::handle_request_unlocked(
+            req,
+            db,
+            active_dir,
+            repo_root,
+            worker_db_path,
+            queue_wake,
+            control_plane,
+        )
+    }
+
+    pub(super) fn resolve_control_plane(
+        injected: Option<&Arc<dyn TaskControlPlane>>,
+        db: Option<&crate::db::SqliteStore>,
+        active_dir: Option<&Path>,
+        repo_root: Option<&Path>,
+        worker_db_path: Option<&Path>,
+        is_scoped_secondary: bool,
+    ) -> Option<Arc<dyn TaskControlPlane>> {
+        if !is_scoped_secondary {
+            if let Some(cp) = injected {
+                return Some(Arc::clone(cp));
+            }
+        }
+        let dir = active_dir?;
+        let root = Self::resolve_effective_project_root(repo_root, Some(dir))
+            .unwrap_or_else(|| dir.to_path_buf());
+        Some(Arc::new(LocalControlPlane::with_store(
+            root,
+            dir,
+            db.cloned(),
+            worker_db_path.map(Path::to_path_buf),
+        )))
     }
 
     fn resolve_scoped_task_context(
@@ -504,15 +554,25 @@ impl HttpServer {
         repo_root: Option<&Path>,
         worker_db_path: Option<&Path>,
         queue_wake: Option<&Arc<AtomicBool>>,
+        control_plane: Option<&Arc<dyn TaskControlPlane>>,
     ) -> HttpResponse {
         let scoped = match Self::resolve_scoped_task_context(req, db, active_dir, repo_root) {
             Ok(scoped) => scoped,
             Err(resp) => return resp,
         };
+        let is_scoped_secondary = scoped.active_dir.is_some();
         let active_dir = scoped.active_dir.as_deref().or(active_dir);
         let repo_root = scoped.repo_root.as_deref().or(repo_root);
         let worker_db_path = scoped.worker_db_path.as_deref().or(worker_db_path);
         let task_db = scoped.task_db.as_ref().or(db);
+        let effective_cp = Self::resolve_control_plane(
+            control_plane,
+            task_db,
+            active_dir,
+            repo_root,
+            worker_db_path,
+            is_scoped_secondary,
+        );
 
         if let Some(resp) = Self::handle_system_routes(req, db, active_dir, repo_root, queue_wake) {
             return resp;
@@ -525,10 +585,13 @@ impl HttpServer {
             repo_root,
             worker_db_path,
             queue_wake,
+            effective_cp.as_ref(),
         ) {
             return resp;
         }
-        if let Some(resp) = Self::handle_task_action_routes(req, db, active_dir) {
+        if let Some(resp) =
+            Self::handle_task_action_routes(req, db, active_dir, effective_cp.as_ref())
+        {
             return resp;
         }
         HttpResponse::not_found(&req.path)
@@ -633,6 +696,7 @@ impl HttpServer {
                     let active_dir = self.active_dir.clone();
                     let repo_root = self.repo_root.clone();
                     let worker_db_path = self.worker_db_path.clone();
+                    let control_plane = self.control_plane.clone();
                     let worker_wake = Arc::clone(&queue_wake);
 
                     let policy = Arc::clone(&self.mutation_policy);
@@ -649,6 +713,7 @@ impl HttpServer {
                             None,
                             peer_addr,
                             Some(admission.as_ref()),
+                            control_plane.as_ref(),
                         )?;
                         break;
                     } else {
@@ -667,6 +732,7 @@ impl HttpServer {
                                     Some(&worker_wake),
                                     peer_addr,
                                     Some(admission.as_ref()),
+                                    control_plane.as_ref(),
                                 );
                             });
 

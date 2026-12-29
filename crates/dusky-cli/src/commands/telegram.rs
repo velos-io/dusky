@@ -319,6 +319,7 @@ fn call_local_chat_llm(system_prompt: &str, user_message: &str) -> Result<String
 
 pub(crate) fn run_telegram_listen<T: TelegramTransport>(
     config: &AgentConfig,
+    control_plane: std::sync::Arc<dyn dusky_core::TaskControlPlane>,
     transport: &T,
     timeout_secs: u64,
     once: bool,
@@ -337,6 +338,7 @@ pub(crate) fn run_telegram_listen<T: TelegramTransport>(
     };
     run_telegram_listen_with_config(
         config,
+        control_plane,
         &telegram_cfg,
         transport,
         timeout_secs,
@@ -346,8 +348,10 @@ pub(crate) fn run_telegram_listen<T: TelegramTransport>(
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn run_telegram_listen_with_config<T: TelegramTransport>(
     config: &AgentConfig,
+    control_plane: std::sync::Arc<dyn dusky_core::TaskControlPlane>,
     telegram_cfg: &TelegramConfig,
     transport: &T,
     timeout_secs: u64,
@@ -371,13 +375,12 @@ pub(crate) fn run_telegram_listen_with_config<T: TelegramTransport>(
     let offset_file = config.repo_root.join("agent-work/log/.telegram-offset.txt");
     let mut current_offset = OffsetStore::load(&offset_file);
 
-    let index_path = config.active_dir.join("index.json");
     let engine = if use_local_llm {
-        IntakeEngine::new(&index_path, &config.active_dir).with_custom_parser(|msg| {
-            dusky_core::telegram::parse_intake_proposal(Some(call_local_chat_llm), msg)
-        })
+        IntakeEngine::with_control_plane(control_plane, &config.active_dir).with_custom_parser(
+            |msg| dusky_core::telegram::parse_intake_proposal(Some(call_local_chat_llm), msg),
+        )
     } else {
-        IntakeEngine::new(&index_path, &config.active_dir)
+        IntakeEngine::with_control_plane(control_plane, &config.active_dir)
     };
 
     sink.write_line(&format!(
@@ -466,12 +469,14 @@ pub(crate) fn run_telegram_listen_with_config<T: TelegramTransport>(
 
 pub(crate) fn run_listen_or_exit(
     config: &AgentConfig,
+    control_plane: std::sync::Arc<dyn dusky_core::TaskControlPlane>,
     timeout_secs: u64,
     once: bool,
     sink: &dyn OutputSink,
 ) {
     let transport = ProcessRunnerTelegramTransport;
-    if let Err(e) = run_telegram_listen(config, &transport, timeout_secs, once, sink) {
+    if let Err(e) = run_telegram_listen(config, control_plane, &transport, timeout_secs, once, sink)
+    {
         sink.write_err(&format!("Telegram listener failed: {}", e));
         std::process::exit(1);
     }
@@ -613,8 +618,22 @@ mod tests {
 
         let telegram_cfg = TelegramConfig::new("SECRET_TOKEN_ABC", "12345", None, 3000);
         let sink = BufferSink::new();
-        run_telegram_listen_with_config(&cfg, &telegram_cfg, &transport, 1, true, false, &sink)
-            .unwrap();
+        let control_plane = std::sync::Arc::new(dusky_core::LocalControlPlane::new(
+            &cfg.repo_root,
+            &cfg.active_dir,
+            None,
+        ));
+        run_telegram_listen_with_config(
+            &cfg,
+            control_plane,
+            &telegram_cfg,
+            &transport,
+            1,
+            true,
+            false,
+            &sink,
+        )
+        .unwrap();
 
         assert!(TaskQueue::load_index(&index_path).unwrap().is_empty());
         assert!(!existing_task_dir.join(".answer").exists());
@@ -660,8 +679,22 @@ mod tests {
 
             let telegram_cfg = TelegramConfig::new("BOT_SECRET", chat_id.to_string(), None, 3000);
             let sink = BufferSink::new();
-            run_telegram_listen_with_config(&cfg, &telegram_cfg, &transport, 1, true, false, &sink)
-                .unwrap();
+            let control_plane = std::sync::Arc::new(dusky_core::LocalControlPlane::new(
+                &cfg.repo_root,
+                &cfg.active_dir,
+                None,
+            ));
+            run_telegram_listen_with_config(
+                &cfg,
+                control_plane,
+                &telegram_cfg,
+                &transport,
+                1,
+                true,
+                false,
+                &sink,
+            )
+            .unwrap();
 
             let tasks = TaskQueue::load_index(&cfg.active_dir.join("index.json")).unwrap();
             assert_eq!(tasks.len(), 1);
@@ -684,8 +717,14 @@ mod tests {
         for (token, chat_id) in [("", "12345"), ("valid", ""), ("valid", "@channelname")] {
             let telegram_cfg = TelegramConfig::new(token, chat_id, None, 3000);
             let sink = BufferSink::new();
+            let control_plane = std::sync::Arc::new(dusky_core::LocalControlPlane::new(
+                &cfg.repo_root,
+                &cfg.active_dir,
+                None,
+            ));
             let res = run_telegram_listen_with_config(
                 &cfg,
+                control_plane,
                 &telegram_cfg,
                 &transport,
                 1,

@@ -1,9 +1,13 @@
+use crate::control_plane::{
+    CommandEnvelope, ControlPlaneError, LocalControlPlane, StartTask, SubmitTask, TaskControlPlane,
+    TaskFilter,
+};
 use crate::error::{OrchestratorError, Result};
 use crate::model::{TaskCode, TaskStatus};
-use crate::queue::{NewTaskParams, TaskQueue};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 pub fn telegram_icon(label: &str) -> &'static str {
     match label.trim().to_lowercase().as_str() {
@@ -493,9 +497,17 @@ pub fn parse_intake_proposal<F: Fn(&str, &str) -> Result<String>>(
 type ProposalParser<'a> = Box<dyn Fn(&str) -> IntakeProposal + Send + Sync + 'a>;
 
 pub struct IntakeEngine<'a> {
-    index_path: &'a Path,
+    control_plane: Arc<dyn TaskControlPlane>,
+    index_path: Option<&'a Path>,
     active_dir: &'a Path,
     proposal_parser: Option<ProposalParser<'a>>,
+}
+
+fn map_control_plane_error(err: ControlPlaneError) -> OrchestratorError {
+    match err {
+        ControlPlaneError::Orchestrator(inner) => inner,
+        other => OrchestratorError::Telegram(other.to_string()),
+    }
 }
 
 fn deliver_waiting_answer(task_dir: &Path, user_msg: &str) -> Result<bool> {
@@ -555,8 +567,24 @@ fn append_initial_questions_to_spec(task_dir: &Path, questions: &[String]) -> Re
 
 impl<'a> IntakeEngine<'a> {
     pub fn new(index_path: &'a Path, active_dir: &'a Path) -> Self {
+        let control_plane: Arc<dyn TaskControlPlane> = Arc::new(
+            LocalControlPlane::new(active_dir, active_dir, None).with_index_path(index_path),
+        );
         Self {
-            index_path,
+            control_plane,
+            index_path: Some(index_path),
+            active_dir,
+            proposal_parser: None,
+        }
+    }
+
+    pub fn with_control_plane(
+        control_plane: Arc<dyn TaskControlPlane>,
+        active_dir: &'a Path,
+    ) -> Self {
+        Self {
+            control_plane,
+            index_path: None,
             active_dir,
             proposal_parser: None,
         }
@@ -574,7 +602,14 @@ impl<'a> IntakeEngine<'a> {
         if let Some(code) = target_code {
             return Some(code.to_string());
         }
-        let tasks = TaskQueue::load_index(self.index_path).unwrap_or_default();
+        let tasks = self
+            .control_plane
+            .list_tasks(&TaskFilter {
+                include_archived: true,
+                include_deleted: false,
+                status: None,
+            })
+            .unwrap_or_default();
         tasks
             .iter()
             .rev()
@@ -601,26 +636,32 @@ impl<'a> IntakeEngine<'a> {
         Ok(None)
     }
 
-    fn transition_task_to_backlog(&self, code: &str, now_iso: &str) -> Result<()> {
-        let target_code_parsed = TaskCode::new(code)?;
-        TaskQueue::update_index(self.index_path, |tasks| {
-            if let Some(t) = tasks
-                .iter_mut()
-                .find(|entry| entry.code == target_code_parsed)
-            {
-                t.status = TaskStatus::Backlog;
-                t.last_updated = now_iso.to_string();
-            }
-            Ok(())
-        })
+    fn transition_task_to_backlog(&self, code: &str, _now_iso: &str) -> Result<()> {
+        let task_code = TaskCode::new(code)?;
+        self.control_plane
+            .start_task(CommandEnvelope::local(StartTask {
+                task_code,
+                queue_dependencies: false,
+            }))
+            .map_err(map_control_plane_error)?;
+        Ok(())
     }
 
     pub fn handle_list(&self) -> Result<String> {
-        if !self.index_path.is_file() {
-            return Ok("📋 No active tasks found (index.json does not exist).".to_string());
+        if let Some(index_path) = self.index_path {
+            if !index_path.is_file() {
+                return Ok("📋 No active tasks found (index.json does not exist).".to_string());
+            }
         }
 
-        let tasks = TaskQueue::load_index(self.index_path)?;
+        let tasks = self
+            .control_plane
+            .list_tasks(&TaskFilter {
+                include_archived: true,
+                include_deleted: false,
+                status: None,
+            })
+            .map_err(map_control_plane_error)?;
         if tasks.is_empty() {
             return Ok("📋 Task queue is currently empty.".to_string());
         }
@@ -692,7 +733,7 @@ impl<'a> IntakeEngine<'a> {
         }
     }
 
-    pub fn handle_create(&self, user_msg: &str, now_iso: &str) -> Result<String> {
+    pub fn handle_create(&self, user_msg: &str, _now_iso: &str) -> Result<String> {
         let proposal = match &self.proposal_parser {
             Some(p) => p(user_msg),
             None => heuristic_intake_parse(user_msg),
@@ -704,24 +745,20 @@ impl<'a> IntakeEngine<'a> {
             TaskStatus::TaskCreated
         };
 
-        let params = NewTaskParams {
-            slug: &proposal.slug,
-            title: Some(&proposal.title),
-            description: Some(&proposal.summary),
-            priority: Some("HIGH"),
-            now_iso,
-            initial_status: Some(initial_status),
-            paused: None,
-            blocked_by: None,
-            mode: None,
-        };
-
-        let entry = crate::task_writer::TaskWriter::create_indexed(
-            self.index_path,
-            self.active_dir,
-            params,
-            Vec::new(),
-        )?;
+        let entry = self
+            .control_plane
+            .submit_task(CommandEnvelope::local(SubmitTask {
+                slug: proposal.slug.clone(),
+                title: Some(proposal.title.clone()),
+                description: Some(proposal.summary.clone()),
+                priority: Some("HIGH".to_string()),
+                initial_status: Some(initial_status),
+                paused: None,
+                blocked_by: None,
+                mode: None,
+                target_repos: Vec::new(),
+            }))
+            .map_err(map_control_plane_error)?;
         let code = entry.code.as_str();
 
         let task_dir = self.active_dir.join(format!("{}-{}", code, proposal.slug));
@@ -998,5 +1035,27 @@ mod tests {
         assert_eq!(parse_telegram_chat_id(""), None);
         assert_eq!(parse_telegram_chat_id("   "), None);
         assert_eq!(parse_telegram_chat_id("@mychannel"), None);
+    }
+
+    #[test]
+    fn test_intake_engine_with_control_plane_delegates_backlog_operations() {
+        let tmp = tempfile::tempdir().unwrap();
+        let active_dir = tmp.path().join("log");
+        fs::create_dir_all(&active_dir).unwrap();
+        let control_plane: Arc<dyn TaskControlPlane> =
+            Arc::new(LocalControlPlane::new(tmp.path(), &active_dir, None));
+        let engine = IntakeEngine::with_control_plane(control_plane, &active_dir);
+
+        let empty = engine.handle_list().unwrap();
+        assert!(empty.contains("empty"));
+
+        let created = engine
+            .process_message("Add rate limiting to API gateway", "2026-12-30T00:00:00Z")
+            .unwrap()
+            .expect("create reply expected");
+        assert!(created.contains("T1-"));
+
+        let listed = engine.handle_list().unwrap();
+        assert!(listed.contains("T1"));
     }
 }
