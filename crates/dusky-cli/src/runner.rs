@@ -1,7 +1,7 @@
 use dusky_core::error::{OrchestratorError, Result};
 use dusky_core::traits::GitProvider;
 use std::ffi::OsString;
-use std::io::{ErrorKind, Read};
+use std::io::{ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
@@ -53,6 +53,7 @@ pub struct CommandSpec {
     pub(crate) args: Vec<OsString>,
     pub(crate) cwd: Option<PathBuf>,
     pub(crate) envs: Vec<(OsString, OsString)>,
+    pub(crate) stdin: Option<Vec<u8>>,
     pub(crate) timeout: Option<Duration>,
     pub(crate) max_output_bytes: usize,
 }
@@ -65,6 +66,7 @@ impl CommandSpec {
             args: Vec::new(),
             cwd: None,
             envs: Vec::new(),
+            stdin: None,
             timeout: None,
             max_output_bytes: DEFAULT_MAX_CAPTURE_BYTES,
         }
@@ -94,6 +96,15 @@ impl CommandSpec {
     pub fn env(&mut self, key: impl Into<OsString>, val: impl Into<OsString>) -> &mut Self {
         self.envs.push((key.into(), val.into()));
         self
+    }
+
+    pub fn stdin(&mut self, data: impl Into<Vec<u8>>) -> &mut Self {
+        self.stdin = Some(data.into());
+        self
+    }
+
+    pub fn stdin_bytes(&self) -> Option<&[u8]> {
+        self.stdin.as_deref()
     }
 
     pub fn timeout(&mut self, duration: Duration) -> &mut Self {
@@ -184,7 +195,11 @@ fn build_command(spec: &CommandSpec) -> Result<(Command, Option<(Duration, Insta
         cmd.env(k, v);
     }
 
-    cmd.stdin(Stdio::null());
+    if spec.stdin.is_some() {
+        cmd.stdin(Stdio::piped());
+    } else {
+        cmd.stdin(Stdio::null());
+    }
     cmd.stdout(Stdio::piped());
     cmd.stderr(Stdio::piped());
 
@@ -285,11 +300,22 @@ impl ProcessRunner {
         })?;
 
         let child_id = child.id();
+        let stdin_pipe = child.stdin.take();
         let stdout_pipe = child.stdout.take();
         let stderr_pipe = child.stderr.take();
+        let stdin_data = spec.stdin.as_deref();
         let max_bytes = spec.max_output_bytes;
 
         std::thread::scope(|s| {
+            let stdin_handle = stdin_pipe.zip(stdin_data).map(|(mut pipe, bytes)| {
+                s.spawn(move || -> std::io::Result<()> {
+                    match pipe.write_all(bytes) {
+                        Ok(()) => Ok(()),
+                        Err(e) if e.kind() == ErrorKind::BrokenPipe => Ok(()),
+                        Err(e) => Err(e),
+                    }
+                })
+            });
             let out_handle = s.spawn(move || match stdout_pipe {
                 Some(out) => read_bounded_pipe(out, max_bytes),
                 None => Ok(StreamCapture::default()),
@@ -305,6 +331,14 @@ impl ProcessRunner {
                     out_handle.is_finished() && err_handle.is_finished()
                 });
 
+            let stdin_res = stdin_handle.map(|handle| {
+                handle.join().map_err(|_| {
+                    OrchestratorError::StageFailed(format!(
+                        "stdin writer thread panicked for command {:?}",
+                        spec.program
+                    ))
+                })
+            });
             let stdout_res = out_handle.join().map_err(|_| {
                 OrchestratorError::StageFailed(format!(
                     "stdout reader thread panicked for command {:?}",
@@ -319,6 +353,12 @@ impl ProcessRunner {
             });
 
             drain_result?;
+            if let Some(res) = stdin_res {
+                res?.map_err(|e| OrchestratorError::Io {
+                    context: format!("writing stdin to command {:?}", spec.program),
+                    source: e,
+                })?;
+            }
 
             let stdout = stdout_res?.map_err(|e| OrchestratorError::Io {
                 context: format!("reading stdout from command {:?}", spec.program),
@@ -656,5 +696,44 @@ mod tests {
         assert!(out.stdout_truncated());
         assert!(out.stderr.is_empty());
         assert!(!out.stderr_truncated());
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn test_process_runner_delivers_piped_stdin_and_closes_eof() {
+        let mut spec = CommandSpec::new("cat");
+        spec.stdin(b"url = \"https://example.invalid/test\"\n".to_vec())
+            .timeout(Duration::from_secs(2));
+
+        let out = ProcessRunner::run(&spec).unwrap();
+        assert!(out.status.success());
+        assert_eq!(out.stdout, b"url = \"https://example.invalid/test\"\n");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn test_process_runner_ignores_broken_pipe_on_early_child_exit() {
+        let mut spec = CommandSpec::new("sh");
+        spec.args(["-c", "echo early-fail >&2; exit 22"])
+            .stdin(vec![b'x'; 131_072])
+            .timeout(Duration::from_secs(2));
+
+        let out = ProcessRunner::run(&spec).unwrap();
+        assert_eq!(out.status.code(), Some(22));
+        assert_eq!(String::from_utf8_lossy(&out.stderr).trim(), "early-fail");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn test_process_runner_timeout_unblocks_piped_stdin() {
+        let mut spec = CommandSpec::new("sleep");
+        spec.arg("5")
+            .stdin(vec![b'y'; 262_144])
+            .timeout(Duration::from_millis(50));
+
+        let start = Instant::now();
+        let res = ProcessRunner::run(&spec);
+        assert!(matches!(res, Err(OrchestratorError::Timeout { .. })));
+        assert!(start.elapsed() < Duration::from_secs(1));
     }
 }

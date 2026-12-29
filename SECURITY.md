@@ -14,7 +14,7 @@ Dusky orchestrates local coding agents that read files, edit code, and run tests
 
 ## Supported Versions
 
-Security fixes are applied to the latest `0.2.x` release on `main`.
+Security fixes are applied to the latest `0.3.x` release on `main`. Earlier `0.2.x` releases are no longer supported.
 
 ## Reporting a Vulnerability
 

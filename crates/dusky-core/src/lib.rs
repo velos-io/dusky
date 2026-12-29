@@ -90,10 +90,10 @@ pub use status_log::{StageRecord, StageStatus, StatusLog};
 pub use task_writer::{MaterializedDecomposition, TaskWriter};
 pub use telegram::{
     classify_user_intent, derive_slug, extract_task_code, format_telegram_notification,
-    heuristic_intake_parse, parse_intake_proposal, telegram_icon, IntakeEngine, IntakeProposal,
-    MockTelegramTransport, OffsetStore, TelegramConfig, TelegramGetMeResponse,
-    TelegramIncomingMessage, TelegramMessagePayload, TelegramTransport, TelegramUpdate,
-    TelegramUpdatesResponse, TelegramUser, UserIntent,
+    heuristic_intake_parse, is_authorized_chat, parse_intake_proposal, parse_telegram_chat_id,
+    telegram_icon, IntakeEngine, IntakeProposal, MockTelegramTransport, OffsetStore, TelegramChat,
+    TelegramConfig, TelegramGetMeResponse, TelegramIncomingMessage, TelegramMessagePayload,
+    TelegramTransport, TelegramUpdate, TelegramUpdatesResponse, TelegramUser, UserIntent,
 };
 pub use traits::{
     compute_git_workspace_tree_fingerprint, BufferSink, Clock, FixedClock, GitProvider,

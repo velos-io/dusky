@@ -24,10 +24,10 @@ impl TryFrom<String> for TaskCode {
     }
 }
 
-impl TryFrom<&str> for TaskCode {
-    type Error = OrchestratorError;
+impl std::str::FromStr for TaskCode {
+    type Err = OrchestratorError;
 
-    fn try_from(s: &str) -> Result<Self> {
+    fn from_str(s: &str) -> Result<Self> {
         Self::new(s)
     }
 }
@@ -882,6 +882,8 @@ pub struct StageEntry {
 
 #[cfg(test)]
 mod tests {
+    use std::str::FromStr;
+
     #[test]
     fn test_detailed_status_stage_mapping_and_json_round_trip() {
         let cases = [
@@ -959,13 +961,13 @@ mod tests {
 
     #[test]
     fn test_task_code_try_from() {
-        assert_eq!(TaskCode::try_from("  T10  ").unwrap().as_str(), "T10");
+        assert_eq!(TaskCode::from_str("  T10  ").unwrap().as_str(), "T10");
         assert_eq!(
             TaskCode::try_from("T10".to_string()).unwrap().as_str(),
             "T10"
         );
-        assert!(TaskCode::try_from("").is_err());
-        assert!(TaskCode::try_from("foo/bar").is_err());
+        assert!(TaskCode::from_str("").is_err());
+        assert!(TaskCode::from_str("foo/bar").is_err());
     }
 
     #[test]

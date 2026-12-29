@@ -256,9 +256,30 @@ pub struct TelegramUpdate {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TelegramChat {
+    pub id: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TelegramIncomingMessage {
     pub message_id: u64,
+    #[serde(default)]
+    pub chat: Option<TelegramChat>,
     pub text: Option<String>,
+}
+
+pub fn parse_telegram_chat_id(raw: &str) -> Option<i64> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    trimmed.parse::<i64>().ok()
+}
+
+pub fn is_authorized_chat(msg: &TelegramIncomingMessage, expected_chat_id: i64) -> bool {
+    msg.chat
+        .as_ref()
+        .is_some_and(|chat| chat.id == expected_chat_id)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -944,5 +965,38 @@ mod tests {
         assert!(reply.contains("Answer delivered to T1"));
         let answer_content = fs::read_to_string(task_dir.join(".answer")).unwrap();
         assert!(answer_content.contains("JSON format with HMAC header"));
+    }
+
+    #[test]
+    fn test_telegram_chat_deserialisation_and_authorisation() {
+        let positive: TelegramIncomingMessage = serde_json::from_str(
+            r#"{"message_id": 1, "chat": {"id": 123456789, "type": "private"}, "text": "list"}"#,
+        )
+        .unwrap();
+        assert_eq!(positive.chat, Some(TelegramChat { id: 123456789 }));
+        assert!(is_authorized_chat(&positive, 123456789));
+        assert!(!is_authorized_chat(&positive, 987654321));
+
+        let supergroup: TelegramIncomingMessage = serde_json::from_str(
+            r#"{"message_id": 2, "chat": {"id": -1001234567890}, "text": "start T1"}"#,
+        )
+        .unwrap();
+        assert_eq!(supergroup.chat, Some(TelegramChat { id: -1001234567890 }));
+        assert!(is_authorized_chat(&supergroup, -1001234567890));
+        assert!(!is_authorized_chat(&supergroup, 1001234567890));
+
+        let missing_chat: TelegramIncomingMessage =
+            serde_json::from_str(r#"{"message_id": 3, "text": "list"}"#).unwrap();
+        assert_eq!(missing_chat.chat, None);
+        assert!(!is_authorized_chat(&missing_chat, 123456789));
+
+        assert_eq!(parse_telegram_chat_id(" 123456789 "), Some(123456789));
+        assert_eq!(
+            parse_telegram_chat_id("-1001234567890"),
+            Some(-1001234567890)
+        );
+        assert_eq!(parse_telegram_chat_id(""), None);
+        assert_eq!(parse_telegram_chat_id("   "), None);
+        assert_eq!(parse_telegram_chat_id("@mychannel"), None);
     }
 }

@@ -42,26 +42,32 @@ pub trait LivenessProbe {
     fn probe(&self, pid: u32) -> Liveness;
 }
 
+#[cfg(unix)]
+const ERRNO_EPERM: i32 = 1;
+#[cfg(unix)]
+const ERRNO_ESRCH: i32 = 3;
+
 pub struct KillProbe;
 
 impl LivenessProbe for KillProbe {
     fn probe(&self, pid: u32) -> Liveness {
-        if !cfg!(unix) || pid <= 1 {
-            return Liveness::Unknown;
+        #[cfg(unix)]
+        {
+            let Some(unix_pid) = crate::unix_pid::UnixPid::new(pid) else {
+                return Liveness::Unknown;
+            };
+            if unix_pid.signal_process(0) == 0 {
+                return Liveness::Alive;
+            }
+            match std::io::Error::last_os_error().raw_os_error() {
+                Some(ERRNO_ESRCH) => Liveness::Dead,
+                Some(ERRNO_EPERM) => Liveness::Alive,
+                _ => Liveness::Unknown,
+            }
         }
-        let out = match Command::new("kill").arg("-0").arg(pid.to_string()).output() {
-            Ok(o) => o,
-            Err(_) => return Liveness::Unknown,
-        };
-        if out.status.success() {
-            return Liveness::Alive;
-        }
-        let stderr = String::from_utf8_lossy(&out.stderr).to_lowercase();
-        if stderr.contains("no such process") {
-            Liveness::Dead
-        } else if stderr.contains("not permitted") {
-            Liveness::Alive
-        } else {
+        #[cfg(not(unix))]
+        {
+            let _ = pid;
             Liveness::Unknown
         }
     }
@@ -635,5 +641,41 @@ mod tests {
         assert!(started.elapsed() < std::time::Duration::from_secs(2));
         release_tx.send(()).unwrap();
         holder.join().unwrap().unwrap();
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn test_kill_probe_reports_live_reaped_and_reserved_pids() {
+        let probe = KillProbe;
+        assert_eq!(probe.probe(std::process::id()), Liveness::Alive);
+        assert_eq!(probe.probe(0), Liveness::Unknown);
+        assert_eq!(probe.probe(1), Liveness::Unknown);
+        assert_eq!(probe.probe(u32::MAX), Liveness::Unknown);
+
+        let mut child = Command::new("sh").args(["-c", "exit 0"]).spawn().unwrap();
+        let child_pid = child.id();
+        let status = child.wait().unwrap();
+        assert!(status.success());
+        assert_eq!(probe.probe(child_pid), Liveness::Dead);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn test_real_kill_probe_recovers_stale_claim_of_reaped_child() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut child = Command::new("sh").args(["-c", "exit 0"]).spawn().unwrap();
+        let child_pid = child.id();
+        assert!(child.wait().unwrap().success());
+
+        let old = write_foreign(tmp.path(), child_pid, &local_hostname());
+        match acquire(tmp.path(), EntryPoint::Task, &clock()).unwrap() {
+            ClaimOutcome::Acquired(claim) => {
+                assert_eq!(claim.recovered_from(), Some(&old));
+                assert_eq!(claim.record().pid, std::process::id());
+            }
+            ClaimOutcome::Busy(info) => {
+                panic!("expected stale claim recovery, got {:?}", info.reason)
+            }
+        }
     }
 }

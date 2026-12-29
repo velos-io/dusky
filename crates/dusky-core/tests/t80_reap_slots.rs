@@ -64,12 +64,48 @@ impl FixtureGuard {
 
 struct DuskyBinScope {
     prev: Option<std::ffi::OsString>,
+    prev_path: Option<std::ffi::OsString>,
+    fake_bin_dir: Option<PathBuf>,
 }
 
 impl DuskyBinScope {
     fn new() -> Self {
+        let prev = std::env::var_os("DUSKY_BIN");
+        let prev_path = std::env::var_os("PATH");
+        let fake_bin_dir = if dusky_core::provider::is_provider_accessible("gemini") {
+            None
+        } else {
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let bin_dir =
+                std::env::temp_dir().join(format!("t80-fake-bin-{}-{nanos}", std::process::id()));
+            std::fs::create_dir_all(&bin_dir).unwrap();
+            let fake_gemini = bin_dir.join("gemini");
+            std::fs::write(&fake_gemini, "#!/bin/sh\nexit 0\n").unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let mut perms = std::fs::metadata(&fake_gemini).unwrap().permissions();
+                perms.set_mode(0o755);
+                std::fs::set_permissions(&fake_gemini, perms).unwrap();
+            }
+            let joined = match &prev_path {
+                Some(existing) => {
+                    let mut paths = vec![bin_dir.clone()];
+                    paths.extend(std::env::split_paths(existing));
+                    std::env::join_paths(paths).unwrap()
+                }
+                None => bin_dir.clone().into_os_string(),
+            };
+            std::env::set_var("PATH", joined);
+            Some(bin_dir)
+        };
         Self {
-            prev: std::env::var_os("DUSKY_BIN"),
+            prev,
+            prev_path,
+            fake_bin_dir,
         }
     }
 
@@ -83,6 +119,13 @@ impl Drop for DuskyBinScope {
         match &self.prev {
             Some(v) => std::env::set_var("DUSKY_BIN", v),
             None => std::env::remove_var("DUSKY_BIN"),
+        }
+        if let Some(dir) = self.fake_bin_dir.take() {
+            match &self.prev_path {
+                Some(v) => std::env::set_var("PATH", v),
+                None => std::env::remove_var("PATH"),
+            }
+            let _ = std::fs::remove_dir_all(dir);
         }
     }
 }

@@ -5,9 +5,12 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
+# shellcheck source=resolve-release-repo.sh
+source "${SCRIPT_DIR}/resolve-release-repo.sh"
 
 VERSION="${VERSION:-$(grep -m1 '^version' "${REPO_ROOT}/Cargo.toml" | tr -d ' "' | cut -d'=' -f2)}"
-RELEASE_REPO="${RELEASE_REPO:-${GH_REPO:-velos-io/dusky}}"
+RELEASE_REPO="$(resolve_release_repo)"
+export RELEASE_REPO
 TAP_REPO="${TAP_REPO:-velos-io/homebrew-tap}"
 DIST_DIR="${REPO_ROOT}/dist"
 FORMULA_PATH="${REPO_ROOT}/Formula/dusky.rb"
@@ -29,65 +32,139 @@ if [[ -f "${REPO_ROOT}/.agent.env" ]]; then
   fi
 fi
 
+ci_mode=false
+if [[ "${CI:-}" == "true" || "${CI:-}" == "1" ]]; then
+  ci_mode=true
+fi
+
+tap_sync_only=false
+if [[ "${TAP_SYNC_ONLY:-0}" == "1" || "${TAP_SYNC_ONLY:-false}" == "true" ]]; then
+  tap_sync_only=true
+fi
+
+fail_closed=false
+if [[ "${ci_mode}" == "true" || "${tap_sync_only}" == "true" ]]; then
+  fail_closed=true
+fi
+
 if ! command -v gh &>/dev/null; then
+  if [[ "${fail_closed}" == "true" ]]; then
+    echo "Error: 'gh' CLI tool is required for release/tap synchronisation." >&2
+    exit 1
+  fi
   echo "Notice: 'gh' CLI tool is not installed. Skipping remote GitHub release push."
   echo "Assets remain available locally in ${DIST_DIR}/"
   exit 0
 fi
 
-# Resolve working token with write access to target repository
-candidate_token=""
-for token_var in VELOS_GITHUB_TOKEN GITHUB_TOKEN GITHUB_WRITE_TOKEN GH_TOKEN; do
-  val="${!token_var:-}"
-  if [[ -n "${val}" ]]; then
-    if GH_TOKEN="${val}" gh repo view "${RELEASE_REPO}" &>/dev/null; then
-      candidate_token="${val}"
-      break
+auth_repo="${RELEASE_REPO}"
+if [[ "${tap_sync_only}" == "true" ]]; then
+  auth_repo="${TAP_REPO}"
+fi
+
+redact_tokens() {
+  local text="$1"
+  local var val
+  for var in VELOS_GITHUB_TOKEN GITHUB_TOKEN GITHUB_WRITE_TOKEN GH_TOKEN; do
+    val="${!var:-}"
+    if [[ -n "${val}" ]]; then
+      text="${text//"${val}"/[REDACTED]}"
+    fi
+  done
+  printf '%s\n' "${text}"
+}
+
+last_probe_error=""
+probe_repo_rest() {
+  local token="$1"
+  local repo="$2"
+  local out=""
+  if [[ -n "${token}" ]]; then
+    if out=$(GH_TOKEN="${token}" gh api "repos/${repo}" 2>&1); then
+      return 0
+    fi
+  else
+    if out=$(gh api "repos/${repo}" 2>&1); then
+      return 0
     fi
   fi
-done
+  last_probe_error="$(redact_tokens "${out}")"
+  return 1
+}
+
+candidate_token=""
+if [[ "${tap_sync_only}" == "true" && -n "${VELOS_GITHUB_TOKEN:-}" ]]; then
+  if probe_repo_rest "${VELOS_GITHUB_TOKEN}" "${auth_repo}"; then
+    candidate_token="${VELOS_GITHUB_TOKEN}"
+  fi
+else
+  for token_var in VELOS_GITHUB_TOKEN GITHUB_TOKEN GITHUB_WRITE_TOKEN GH_TOKEN; do
+    val="${!token_var:-}"
+    if [[ -n "${val}" ]]; then
+      if probe_repo_rest "${val}" "${auth_repo}"; then
+        candidate_token="${val}"
+        break
+      fi
+    fi
+  done
+fi
 
 if [[ -n "${candidate_token}" ]]; then
   export GH_TOKEN="${candidate_token}"
   export GITHUB_TOKEN="${candidate_token}"
-elif ! gh repo view "${RELEASE_REPO}" &>/dev/null; then
-  echo "Notice: Current 'gh' credentials do not have access to ${RELEASE_REPO}."
-  echo "Ensure you have access to ${RELEASE_REPO} or set VELOS_GITHUB_TOKEN in your environment or .agent.env."
+elif [[ "${tap_sync_only}" == "true" && -n "${VELOS_GITHUB_TOKEN:-}" ]] || ! probe_repo_rest "" "${auth_repo}"; then
+  echo "Error: Current 'gh' credentials cannot access ${auth_repo} via GitHub REST API." >&2
+  if [[ -n "${last_probe_error}" ]]; then
+    echo "REST probe output: ${last_probe_error}" >&2
+  fi
+  if [[ "${tap_sync_only}" == "true" ]]; then
+    echo "Ensure VELOS_GITHUB_TOKEN can write to ${TAP_REPO}." >&2
+  else
+    echo "Ensure you have access to ${RELEASE_REPO} or set VELOS_GITHUB_TOKEN in your environment or .agent.env." >&2
+  fi
+  if [[ "${fail_closed}" == "true" ]]; then
+    exit 1
+  fi
   echo "Assets remain available locally in ${DIST_DIR}/"
   exit 0
 fi
 
-echo ">>> Publishing Dusky v${VERSION} release to ${RELEASE_REPO} (tap: ${TAP_REPO}) via gh <<<"
+if [[ "${tap_sync_only}" == "false" ]]; then
+  echo ">>> Publishing Dusky v${VERSION} release to ${RELEASE_REPO} (tap: ${TAP_REPO}) via gh <<<"
 
-# Ensure at least one archive exists
-shopt -s nullglob
-tarballs=("${DIST_DIR}"/dusky-v"${VERSION}"-*.tar.gz)
-shopt -u nullglob
-
-if [[ ${#tarballs[@]} -eq 0 ]]; then
-  echo "No archives found in ${DIST_DIR}. Running package-release.sh first..."
-  "${REPO_ROOT}/scripts/package-release.sh"
+  shopt -s nullglob
   tarballs=("${DIST_DIR}"/dusky-v"${VERSION}"-*.tar.gz)
-fi
+  shopt -u nullglob
 
-if [[ ! -f "${FORMULA_PATH}" ]]; then
-  "${REPO_ROOT}/scripts/generate-formula.sh"
-fi
+  if [[ ${#tarballs[@]} -eq 0 ]]; then
+    echo "No archives found in ${DIST_DIR}. Running package-release.sh first..."
+    "${REPO_ROOT}/scripts/package-release.sh"
+    tarballs=("${DIST_DIR}"/dusky-v"${VERSION}"-*.tar.gz)
+  fi
 
-# 1. Create or update the GitHub Release on the binary distribution repository (RELEASE_REPO)
-TAG="v${VERSION}"
-if gh release view "${TAG}" --repo "${RELEASE_REPO}" &>/dev/null; then
-  echo "Release ${TAG} exists on ${RELEASE_REPO}. Uploading/updating release assets..."
-  gh release upload "${TAG}" "${tarballs[@]}" "${CHECKSUMS_PATH}" "${FORMULA_PATH}" --clobber --repo "${RELEASE_REPO}"
+  if [[ ! -f "${FORMULA_PATH}" ]]; then
+    "${REPO_ROOT}/scripts/generate-formula.sh"
+  fi
+
+  TAG="v${VERSION}"
+  if gh release view "${TAG}" --repo "${RELEASE_REPO}" &>/dev/null; then
+    echo "Release ${TAG} exists on ${RELEASE_REPO}. Uploading/updating release assets..."
+    gh release upload "${TAG}" "${tarballs[@]}" "${CHECKSUMS_PATH}" "${FORMULA_PATH}" --clobber --repo "${RELEASE_REPO}"
+  else
+    echo "Creating release ${TAG} on ${RELEASE_REPO}..."
+    gh release create "${TAG}" "${tarballs[@]}" "${CHECKSUMS_PATH}" "${FORMULA_PATH}" \
+      --repo "${RELEASE_REPO}" \
+      --title "Dusky v${VERSION}" \
+      --notes "Release v${VERSION} of Dusky standalone agent orchestrator binary."
+  fi
+
+  echo "✓ Release assets published to: https://github.com/${RELEASE_REPO}/releases/tag/${TAG}"
 else
-  echo "Creating release ${TAG} on ${RELEASE_REPO}..."
-  gh release create "${TAG}" "${tarballs[@]}" "${CHECKSUMS_PATH}" "${FORMULA_PATH}" \
-    --repo "${RELEASE_REPO}" \
-    --title "Dusky v${VERSION}" \
-    --notes "Release v${VERSION} of Dusky standalone agent orchestrator binary."
+  echo ">>> Synchronising Homebrew tap for Dusky v${VERSION} (${TAP_REPO}) via gh <<<"
+  if [[ ! -f "${FORMULA_PATH}" ]]; then
+    "${REPO_ROOT}/scripts/generate-formula.sh"
+  fi
 fi
-
-echo "✓ Release assets published to: https://github.com/${RELEASE_REPO}/releases/tag/${TAG}"
 
 # 2. Ensure Homebrew tap README lists dusky in available formulas
 README_EXISTS=$(gh api "repos/${TAP_REPO}/contents/README.md" --jq .sha 2>/dev/null || true)

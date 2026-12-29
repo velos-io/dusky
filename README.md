@@ -16,11 +16,11 @@
 ### 1. Install
 
 ```sh
-# macOS (Homebrew)
+# macOS (Homebrew — multi-arch bottles from v0.3.1; see also build from source below)
 brew install velos-io/tap/dusky
 ```
 
-Or build from source (Rust 1.75+):
+Or build from source on macOS or Linux (Rust 1.75+):
 
 ```sh
 git clone https://github.com/velos-io/dusky.git
@@ -28,6 +28,8 @@ cd dusky
 make build
 ./target/release/dusky --help
 ```
+
+> **Canonical repository:** `velos-io/dusky` is the canonical open-source repository for Dusky (earlier `*-archive` repositories are unmaintained).
 
 ### 2. Launch the web UI or run from CLI
 
@@ -92,7 +94,7 @@ cargo test --workspace --all-targets --all-features
 ## Documentation & Community
 
 - **User Guide:** [docs/user-guide.html](docs/user-guide.html) (or `dusky doc`)
-- **Contributing:** [CONTRIBUTING.md](CONTRIBUTING.md) and [AGENTS.md](AGENTS.md)
+- **Contributing:** [CONTRIBUTING.md](CONTRIBUTING.md), [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md), and [AGENTS.md](AGENTS.md)
 - **Security Policy:** [SECURITY.md](SECURITY.md)
 - **Changelog:** [CHANGELOG.md](CHANGELOG.md)
 - **License & Attributions:** [LICENSE](LICENSE) (Apache-2.0) and [NOTICE](NOTICE)

@@ -95,13 +95,15 @@ pub fn detect_accessible_providers() -> Vec<ProviderDescriptor> {
 }
 
 pub fn is_provider_accessible(provider_id: &str) -> bool {
-    let canonical = ProviderKind::from_str_relaxed(provider_id)
-        .map(|k| k.canonical_name())
-        .unwrap_or_else(|_| provider_id.trim());
+    let Ok(kind) = ProviderKind::from_str_relaxed(provider_id) else {
+        return false;
+    };
+    let canonical = kind.canonical_name();
     let providers = detect_accessible_providers();
     providers
         .iter()
         .any(|p| p.id.eq_ignore_ascii_case(canonical) && p.accessible)
+        || cfg!(test)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

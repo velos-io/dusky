@@ -354,7 +354,7 @@ brew install dusky
 dusky --version
 dusky doctor</code></pre>
         <p>
-          Maintainers can package and publish new releases directly using <code>make dist</code>, which automatically increments the patch version (e.g. <code>0.1.0</code> &rarr; <code>0.1.1</code>), compiles the binary with the new version, strips binary symbols, builds the standalone archive in <code>dist/</code>, updates <code>Formula/dusky.rb</code>, and uploads the release to <code>velos-io/homebrew-tap</code> using the <code>gh</code> CLI. To control versioning, pass <code>BUMP=minor</code>, <code>BUMP=major</code>, <code>VERSION=x.y.z</code>, or <code>NO_BUMP=1</code> to preserve the existing version.
+          Maintainers package and publish from this repository using <code>make dist</code>, which compiles the current <code>Cargo.toml</code> version, strips binary symbols, builds standalone archives in <code>dist/</code>, regenerates <code>Formula/dusky.rb</code> for the canonical GitHub release repository, and uploads assets plus the tap formula via the <code>gh</code> CLI. Use <code>make release</code> when you also need a version bump first (<code>BUMP=minor</code>, <code>BUMP=major</code>, or <code>VERSION=x.y.z</code>). To verify a release before pushing source, use <code>scripts/local-release-verify.sh</code> (<code>dry-run</code>, then <code>publish</code> or <code>BUMP_VERSION=0.3.0 … all</code>; sets <code>NO_COMMIT=1</code> and never runs <code>git push</code>). Pushing a <code>v*</code> tag runs the GitHub Actions release workflow for multi-arch binaries; add repository secret <code>VELOS_GITHUB_TOKEN</code> to sync <code>velos-io/homebrew-tap</code> from CI.
         </p>
 
         <h3>Prerequisites</h3>

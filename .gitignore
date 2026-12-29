@@ -27,3 +27,4 @@ agent-work/log/T*
 .done
 _adhoc.md
 *.pid
+.consensus

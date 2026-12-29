@@ -5,10 +5,13 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
+# shellcheck source=resolve-release-repo.sh
+source "${SCRIPT_DIR}/resolve-release-repo.sh"
 
 VERSION="${VERSION:-$(grep -m1 '^version' "${REPO_ROOT}/Cargo.toml" | tr -d ' "' | cut -d'=' -f2)}"
-RELEASE_REPO="${RELEASE_REPO:-velos-io/dusky}"
-HOMEPAGE="${HOMEPAGE:-https://github.com/velos-io/dusky}"
+RELEASE_REPO="$(resolve_release_repo)"
+HOMEPAGE="${HOMEPAGE:-$(resolve_release_homepage)}"
+export RELEASE_REPO
 DIST_DIR="${REPO_ROOT}/dist"
 FORMULA_DIR="${REPO_ROOT}/Formula"
 mkdir -p "${FORMULA_DIR}"

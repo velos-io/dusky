@@ -108,8 +108,11 @@ formula_content=$(cat "${formula_file}")
 grep -q "class Dusky < Formula" <<< "${formula_content}"
 assert_status 0 $? "Formula defines Dusky class"
 
-grep -q 'homepage "https://github.com/velos-io/dusky"' <<< "${formula_content}"
-assert_status 0 $? "Formula homepage targets velos-io/dusky"
+# shellcheck source=../scripts/resolve-release-repo.sh
+source "${REPO_ROOT}/scripts/resolve-release-repo.sh"
+expected_homepage="$(resolve_release_homepage)"
+grep -Fq "homepage \"${expected_homepage}\"" <<< "${formula_content}"
+assert_status 0 $? "Formula homepage matches release repository"
 
 grep -q 'bin.install "dusky"' <<< "${formula_content}"
 assert_status 0 $? "Formula installs solely dusky binary"
@@ -159,12 +162,17 @@ cat > "${mock_bin_dir}/gh" <<EOF
 echo "\$*" >> "${mock_gh_log}"
 echo "GH_TOKEN=\${GH_TOKEN:-}" >> "${mock_gh_log}"
 if [[ "\$1" == "repo" && "\$2" == "view" ]]; then
-  exit 0
+  echo "unexpected GraphQL gh repo view call" >&2
+  exit 99
 fi
 if [[ "\$1" == "release" && "\$2" == "view" ]]; then
   exit 0
 fi
 if [[ "\$1" == "api" ]]; then
+  if [[ "\${MOCK_GH_API_FAIL:-0}" == "1" ]]; then
+    echo "gh: Bad credentials (HTTP 401) for token \${GH_TOKEN:-}" >&2
+    exit 1
+  fi
   exit 0
 fi
 exit 0
@@ -182,6 +190,15 @@ chmod +x "${mock_bin_dir}/gh"
 )
 assert_status 0 $? "publish-release.sh succeeds with authenticated gh"
 
+grep -q "api repos/mock-org/mock-release" "${mock_gh_log}"
+assert_status 0 $? "publish-release.sh probes repository access via REST gh api"
+
+if grep -q "repo view" "${mock_gh_log}"; then
+  assert_status 0 1 "publish-release.sh must not invoke GraphQL gh repo view"
+else
+  assert_status 0 0 "publish-release.sh does not invoke GraphQL gh repo view"
+fi
+
 grep -q "GH_TOKEN=velos-secret-token" "${mock_gh_log}"
 assert_status 0 $? "publish-release.sh exports VELOS_GITHUB_TOKEN to GH_TOKEN"
 
@@ -190,6 +207,72 @@ assert_status 0 $? "publish-release.sh uploads release assets to RELEASE_REPO"
 
 grep -q "repos/mock-org/mock-tap/contents/Formula/dusky.rb" "${mock_gh_log}"
 assert_status 0 $? "publish-release.sh syncs Formula/dusky.rb to TAP_REPO"
+
+# Test 7b: CI TAP_SYNC_ONLY=1 fails closed on REST probe error and redacts token
+ci_fail_output="${tmp_dir}/ci_fail.out"
+set +e
+(
+  cd "${REPO_ROOT}"
+  PATH="${mock_bin_dir}:${PATH}" \
+  CI="true" \
+  TAP_SYNC_ONLY="1" \
+  MOCK_GH_API_FAIL="1" \
+  RELEASE_REPO="mock-org/mock-release" \
+  TAP_REPO="mock-org/mock-tap" \
+  VELOS_GITHUB_TOKEN="top-secret-tap-token-xyz" \
+  NO_COMMIT=1 \
+  ./scripts/publish-release.sh >"${ci_fail_output}" 2>&1
+)
+ci_fail_status=$?
+set -e
+if (( ci_fail_status != 0 )); then
+  assert_status 0 0 "publish-release.sh fails closed in CI when TAP_SYNC_ONLY=1 probe fails"
+else
+  assert_status 1 0 "publish-release.sh fails closed in CI when TAP_SYNC_ONLY=1 probe fails"
+fi
+
+grep -q "Bad credentials (HTTP 401)" "${ci_fail_output}"
+assert_status 0 $? "publish-release.sh surfaces REST probe error details"
+
+grep -q "\[REDACTED\]" "${ci_fail_output}"
+assert_status 0 $? "publish-release.sh marks redacted tokens in error output"
+
+if grep -q "top-secret-tap-token-xyz" "${ci_fail_output}"; then
+  assert_status 0 1 "publish-release.sh must not leak VELOS_GITHUB_TOKEN in error output"
+else
+  assert_status 0 0 "publish-release.sh redacts VELOS_GITHUB_TOKEN from error output"
+fi
+
+# Test 7c: CI TAP_SYNC_ONLY=1 succeeds with valid REST probe
+tap_only_log="${tmp_dir}/gh_tap_only.log"
+: > "${mock_gh_log}"
+(
+  cd "${REPO_ROOT}"
+  PATH="${mock_bin_dir}:${PATH}" \
+  CI="true" \
+  TAP_SYNC_ONLY="1" \
+  RELEASE_REPO="mock-org/mock-release" \
+  TAP_REPO="mock-org/mock-tap" \
+  VELOS_GITHUB_TOKEN="velos-tap-token" \
+  NO_COMMIT=1 \
+  ./scripts/publish-release.sh >/dev/null
+)
+assert_status 0 $? "publish-release.sh succeeds in CI with TAP_SYNC_ONLY=1 and valid REST auth"
+cp "${mock_gh_log}" "${tap_only_log}"
+grep -q "api repos/mock-org/mock-tap" "${tap_only_log}"
+assert_status 0 $? "TAP_SYNC_ONLY=1 probes TAP_REPO via REST"
+
+# Test 7d: CI with NO_PUSH=1 preserves dry-run exit 0 without calling gh
+: > "${mock_gh_log}"
+(
+  cd "${REPO_ROOT}"
+  PATH="${mock_bin_dir}:${PATH}" \
+  CI="true" \
+  NO_PUSH="1" \
+  ./scripts/publish-release.sh >/dev/null
+)
+assert_status 0 $? "publish-release.sh respects NO_PUSH=1 even in CI"
+assert_eq "0" "$(wc -l < "${mock_gh_log}" | tr -d ' ')" "NO_PUSH=1 does not invoke gh"
 
 # Test 8: bump-version.sh patch increment
 bump_test_dir="${tmp_dir}/bump_test"
@@ -245,7 +328,7 @@ assert_eq "3.4.5" "${bumped_version}" "NO_BUMP=1 preserves version without modif
 # Missing platform archives must never inherit another architecture's checksum.
 formula_fixture="${tmp_dir}/formula_fixture"
 mkdir -p "${formula_fixture}/scripts" "${formula_fixture}/dist"
-cp "${REPO_ROOT}/scripts/generate-formula.sh" "${formula_fixture}/scripts/"
+cp "${REPO_ROOT}/scripts/generate-formula.sh" "${REPO_ROOT}/scripts/resolve-release-repo.sh" "${formula_fixture}/scripts/"
 printf '[workspace.package]\nversion = "1.0.0"\n' > "${formula_fixture}/Cargo.toml"
 printf '%s  dusky-v1.0.0-aarch64-apple-darwin.tar.gz\n' "${mock_arm_mac_sha}" > "${formula_fixture}/dist/checksums.txt"
 printf '%s  dusky-v0.9.0-x86_64-apple-darwin.tar.gz\n' "${mock_intel_mac_sha}" > "${formula_fixture}/dist/checksums-x86_64-apple-darwin.txt"
@@ -253,6 +336,14 @@ SHA256="${mock_arm_mac_sha}" bash "${formula_fixture}/scripts/generate-formula.s
 fixture_formula=$(cat "${formula_fixture}/Formula/dusky.rb")
 assert_eq "1" "$(grep -c 'sha256 ' <<< "${fixture_formula}")" "Only a verified architecture gets a checksum"
 assert_eq "3" "$(grep -c 'No Dusky binary is published' <<< "${fixture_formula}")" "Missing and stale platform archives are explicitly unavailable"
+
+# Test 13: local-release-verify.sh help and dry-run exit cleanly
+bash "${REPO_ROOT}/scripts/local-release-verify.sh" help >/dev/null
+assert_status 0 $? "local-release-verify.sh help exits cleanly"
+
+RELEASE_REPO="mock-org/mock-release" NO_PUSH=1 \
+  bash "${REPO_ROOT}/scripts/local-release-verify.sh" dry-run >/dev/null
+assert_status 0 $? "local-release-verify.sh dry-run packages without GitHub push"
 
 printf '\nSummary: %d passed, %d failed.\n\n' "${pass_count}" "${fail_count}"
 

@@ -4,14 +4,31 @@ All notable changes to Dusky are documented in this file.
 
 ## Unreleased
 
+## v0.3.1 (2026-12-29)
+
 ### Added
-- Root Apache-2.0 `LICENSE`, `NOTICE`, `SECURITY.md`, `CONTRIBUTING.md`, `CHANGELOG.md`, and GitHub Actions CI workflow (`.github/workflows/ci.yml` on macOS + Linux).
-- GitHub issue and pull request templates.
+- **Multi-arch GitHub Release binaries** from CI for `aarch64-apple-darwin`, `x86_64-apple-darwin`, `x86_64-unknown-linux-gnu`, and `aarch64-unknown-linux-gnu`.
+- **Homebrew tap sync** for all published bottles when `VELOS_GITHUB_TOKEN` is configured on the release workflow.
 
 ### Changed
+- **First source-aligned public `main`:** Full OSS tree on `velos-io/dusky` with green CI on macOS and Linux (`v0.3.0` release remains the binaries-first anchor tag).
+
+### Fixed
+- CI runner images (`macos-latest` / `macos-15-intel`), Rust 1.101 Clippy findings, and Unix command timeout handling (`bounded_cmd` process groups).
+
+## v0.3.0 (2026-12-28)
+
+### Added
+- **Public Apache-2.0 source release on `velos-io/dusky`:** Consolidated source, CI, and binary releases into the canonical `velos-io/dusky` repository (superseding archived `dusky-cli-archive` and `dusky-release-archive`).
+- Root Apache-2.0 `LICENSE`, `NOTICE`, `SECURITY.md`, `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, `CHANGELOG.md`, GitHub issue/PR templates, and GitHub Actions CI (`.github/workflows/ci.yml` on macOS + Linux).
+- Single-repo release and verification tooling (`make dist`, `scripts/local-release-verify.sh`, `scripts/resolve-release-repo.sh`, updated `.github/workflows/release.yml`).
+
+### Changed
+- **Binaries-first cutover:** The `v0.3.0` GitHub Release and `velos-io/homebrew-tap` formula (`aarch64-apple-darwin` Apple Silicon bottle) were published prior to full source on `main`; Intel macOS and Linux multi-arch CI binaries will follow in `v0.3.1`.
 - Untracked machine-specific `agent-work` symlink and hardened `.gitignore` against local `.agent.env` / `.env*` secrets and scratch artefacts.
-- Removed remaining legacy `orca.db` and `orca-serve.pid` references.
-- Expanded `README.md` with quickstart, feature overview, provider table, and architecture summary.
+- Removed remaining legacy `orca.db` and `orca-serve.pid` references and retired stale internal `docs/project-state.md`.
+- Expanded `README.md` with quickstart, platform availability notes, feature overview, provider table, and architecture summary.
+- Refactored `dusky-core`, embedded server/UI, `dusky-cli`, and test suites for self-documenting clarity and hermetic offline `cargo test` execution.
 
 ## v0.2.68 (2026-12-24)
 

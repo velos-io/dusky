@@ -18,9 +18,9 @@ jobs:
       matrix:
         include:
           - target: aarch64-apple-darwin
-            os: macos-14
+            os: macos-latest
           - target: x86_64-apple-darwin
-            os: macos-13
+            os: macos-15-intel
           - target: x86_64-unknown-linux-gnu
             os: ubuntu-latest
           - target: aarch64-unknown-linux-gnu
@@ -74,6 +74,8 @@ jobs:
           path: dist-artifacts
 
       - name: Consolidate variations & generate multi-architecture formula
+        env:
+          RELEASE_REPO: ${{ github.repository }}
         run: |
           mkdir -p dist
           find dist-artifacts -type f -name "dusky-*.tar.gz" -exec cp {} dist/ \;
@@ -91,3 +93,21 @@ jobs:
             Formula/dusky.rb
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Sync Homebrew tap formula
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          RELEASE_REPO: ${{ github.repository }}
+          VELOS_GITHUB_TOKEN: ${{ secrets.VELOS_GITHUB_TOKEN }}
+          NO_COMMIT: 1
+          TAP_SYNC_ONLY: 1
+        run: |
+          if [[ -z "${VELOS_GITHUB_TOKEN:-}" ]]; then
+            if [[ "${GITHUB_REPOSITORY:-}" == "velos-io/dusky" ]]; then
+              echo "Error: VELOS_GITHUB_TOKEN secret is not configured for ${GITHUB_REPOSITORY}; cannot sync Homebrew tap." >&2
+              exit 1
+            fi
+            echo "VELOS_GITHUB_TOKEN not set on fork (${GITHUB_REPOSITORY:-unknown}); skipping tap sync (run make dist locally to update the tap)."
+            exit 0
+          fi
+          ./scripts/publish-release.sh

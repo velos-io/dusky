@@ -15,6 +15,14 @@ pub const DEFAULT_GIT_MUTATION_TIMEOUT: Duration = Duration::from_secs(60);
 
 const POLL_INTERVAL: Duration = Duration::from_millis(10);
 
+#[cfg(unix)]
+fn kill_process_group(pid: u32) {
+    const SIGKILL: i32 = 9;
+    if let Some(unix_pid) = crate::unix_pid::UnixPid::new(pid) {
+        let _ = unix_pid.signal_group(SIGKILL);
+    }
+}
+
 fn spawn_pipe_reader<R: Read + Send + 'static>(mut pipe: Option<R>) -> thread::JoinHandle<Vec<u8>> {
     thread::spawn(move || {
         let mut buf = Vec::new();
@@ -30,8 +38,20 @@ fn terminate_and_drain(
     stdout_handle: thread::JoinHandle<Vec<u8>>,
     stderr_handle: thread::JoinHandle<Vec<u8>>,
 ) {
+    let pid = child.id();
+    #[cfg(unix)]
+    kill_process_group(pid);
     let _ = child.kill();
-    let _ = child.wait();
+    let reap_deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if Instant::now() < reap_deadline => {
+                thread::sleep(POLL_INTERVAL);
+            }
+            _ => break,
+        }
+    }
     let _ = stdout_handle.join();
     let _ = stderr_handle.join();
 }
@@ -70,6 +90,12 @@ where
     }
     for (k, v) in envs {
         cmd.env(k, v);
+    }
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
     }
 
     let mut child = cmd.spawn().map_err(|source| OrchestratorError::Io {
