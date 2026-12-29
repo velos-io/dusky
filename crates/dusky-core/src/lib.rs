@@ -48,8 +48,8 @@ pub use db::{
     InvalidLifecycleTimestamp, NewCommentaryParams, NewGateOverrideParams, NewPhaseLogParams,
     NewRunParams, PhaseCommentaryRecord, PhaseLogRecord, PhaseTimingSummary, QueueDatabaseError,
     QueueDatabaseResolution, RepositoryRecord, SqliteStore, StoreMutationError,
-    TaskDecompositionMeta, TaskExecutionAnalytics, TaskLifecycleMetrics, TaskRunRecord,
-    REPO_PASTEL_PALETTE_LEN,
+    TaskAgentHistoryEntry, TaskDecompositionMeta, TaskExecutionAnalytics, TaskLifecycleMetrics,
+    TaskRunRecord, REPO_PASTEL_PALETTE_LEN,
 };
 pub use doctor::{
     check_binary_executable, check_local_llm, check_mcp_config, check_task_queue,

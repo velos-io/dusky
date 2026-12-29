@@ -39,6 +39,10 @@ pub struct PhaseLogRecord {
     pub started_at: String,
     pub completed_at: Option<String>,
     pub duration_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -100,6 +104,34 @@ pub struct PhaseTimingSummary {
     pub duration_ms: Option<i64>,
     pub started_at: String,
     pub completed_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskAgentHistoryEntry {
+    pub run_id: String,
+    pub provider: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    pub status: String,
+    pub started_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub completed_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<i64>,
+    #[serde(default)]
+    pub phases: Vec<String>,
+}
+
+pub fn format_agent_display_label(provider: &str, model: Option<&str>) -> String {
+    let p = provider.trim();
+    match model.map(str::trim).filter(|m| !m.is_empty()) {
+        Some(m) if !m.eq_ignore_ascii_case(p) && !m.contains('(') => format!("{p} ({m})"),
+        _ => p.to_string(),
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -109,6 +141,10 @@ pub struct TaskExecutionAnalytics {
     pub total_duration_ms: i64,
     pub latest_status: Option<String>,
     pub phase_timings: Vec<PhaseTimingSummary>,
+    #[serde(default)]
+    pub agents: Vec<String>,
+    #[serde(default)]
+    pub agent_history: Vec<TaskAgentHistoryEntry>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

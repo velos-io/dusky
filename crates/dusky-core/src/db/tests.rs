@@ -706,6 +706,8 @@ fn test_analytics_reads_legacy_phase_metadata_without_decoding_transcripts() {
             duration_ms: None,
             started_at: "2026-12-08T06:00:00Z".into(),
             completed_at: None,
+            provider: None,
+            model: None,
         })
     );
 
@@ -2350,4 +2352,123 @@ fn test_expand_leading_tilde_and_validate_git_repo_dir() {
         expand_leading_tilde("/abs/path").unwrap(),
         PathBuf::from("/abs/path")
     );
+}
+
+#[test]
+fn test_phase_log_agent_backfill_fallback_and_multi_run_history() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db_path = tmp.path().join("legacy_agent.db");
+    {
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        conn.execute_batch(
+            r#"
+            CREATE TABLE task_runs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                run_id TEXT UNIQUE NOT NULL,
+                task_code TEXT NOT NULL,
+                slug TEXT NOT NULL,
+                status TEXT NOT NULL,
+                provider TEXT NOT NULL,
+                model TEXT,
+                started_at TEXT NOT NULL,
+                completed_at TEXT,
+                duration_ms INTEGER
+            );
+            CREATE TABLE phase_logs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                run_id TEXT NOT NULL,
+                task_code TEXT NOT NULL,
+                phase TEXT NOT NULL,
+                status TEXT NOT NULL,
+                verdict TEXT,
+                log_output TEXT,
+                started_at TEXT NOT NULL,
+                completed_at TEXT,
+                duration_ms INTEGER
+            );
+            INSERT INTO task_runs (run_id, task_code, slug, status, provider, model, started_at, completed_at, duration_ms)
+            VALUES ('run-1', 'T10', 'agent-history', 'failed', 'claude', 'claude-sonnet-4', '2026-12-30T01:00:00Z', '2026-12-30T01:05:00Z', 300000);
+            INSERT INTO phase_logs (run_id, task_code, phase, status, verdict, log_output, started_at, completed_at, duration_ms)
+            VALUES ('run-1', 'T10', 'requirement', 'complete', 'pass', 'ok', '2026-12-30T01:00:00Z', '2026-12-30T01:02:00Z', 120000);
+            "#,
+        )
+        .unwrap();
+    }
+
+    let store = SqliteStore::open(&db_path).expect("migrate legacy db");
+    let run1_logs = store.query_phase_logs("run-1").unwrap();
+    assert_eq!(run1_logs.len(), 1);
+    assert_eq!(run1_logs[0].provider.as_deref(), Some("claude"));
+    assert_eq!(run1_logs[0].model.as_deref(), Some("claude-sonnet-4"));
+
+    store
+        .record_run_start(NewRunParams {
+            run_id: "run-2",
+            task_code: "T10",
+            slug: "agent-history",
+            provider: "claude",
+            model: Some("claude-sonnet-4"),
+            started_at: "2026-12-30T02:00:00Z",
+        })
+        .unwrap();
+    store
+        .record_phase_log(NewPhaseLogParams {
+            run_id: "run-2",
+            task_code: "T10",
+            phase: "design",
+            status: "complete",
+            verdict: Some("pass"),
+            log_output: Some("design ok"),
+            started_at: "2026-12-30T02:00:00Z",
+            completed_at: Some("2026-12-30T02:01:00Z"),
+            duration_ms: Some(60000),
+        })
+        .unwrap();
+    store
+        .record_phase_log_with_agent_and_usage(
+            NewPhaseLogParams {
+                run_id: "run-2",
+                task_code: "T10",
+                phase: "implement",
+                status: "complete",
+                verdict: Some("pass"),
+                log_output: Some("fallback codex succeeded"),
+                started_at: "2026-12-30T02:01:00Z",
+                completed_at: Some("2026-12-30T02:04:00Z"),
+                duration_ms: Some(180000),
+            },
+            Some("openai"),
+            Some("gpt-5"),
+            None,
+        )
+        .unwrap();
+    store
+        .record_run_complete("run-2", "completed", "2026-12-30T02:04:00Z", 240000)
+        .unwrap();
+
+    let analytics = store.query_task_analytics("T10").unwrap();
+    assert_eq!(analytics.total_runs, 2);
+    assert_eq!(
+        analytics.agents,
+        vec![
+            "claude (claude-sonnet-4)".to_string(),
+            "openai (gpt-5)".to_string(),
+        ]
+    );
+    assert_eq!(analytics.agent_history.len(), 3);
+    assert_eq!(analytics.agent_history[0].run_id, "run-1");
+    assert_eq!(analytics.agent_history[0].provider, "claude");
+    assert_eq!(analytics.agent_history[0].phases, vec!["requirement"]);
+    assert_eq!(analytics.agent_history[1].run_id, "run-2");
+    assert_eq!(analytics.agent_history[1].provider, "claude");
+    assert_eq!(analytics.agent_history[1].phases, vec!["design"]);
+    assert_eq!(analytics.agent_history[2].run_id, "run-2");
+    assert_eq!(analytics.agent_history[2].provider, "openai");
+    assert_eq!(analytics.agent_history[2].model.as_deref(), Some("gpt-5"));
+    assert_eq!(analytics.agent_history[2].phases, vec!["implement"]);
+    assert_eq!(
+        analytics.phase_timings[1].provider.as_deref(),
+        Some("openai")
+    );
+    assert_eq!(analytics.phase_timings[1].model.as_deref(), Some("gpt-5"));
 }

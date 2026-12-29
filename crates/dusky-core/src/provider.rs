@@ -1248,6 +1248,13 @@ impl ProviderInvocation {
         Self::build_with_resolved_model(provider, config, prompt, mcp_file, None)
     }
 
+    pub fn resolved_model(&self) -> Option<&str> {
+        self.display_label
+            .strip_suffix(')')
+            .and_then(|s| s.rsplit_once(" (").map(|(_, model)| model.trim()))
+            .filter(|model| !model.is_empty())
+    }
+
     pub fn validate_settings(provider: ProviderKind, config: &AgentConfig) -> Result<()> {
         match provider {
             ProviderKind::Claude => {

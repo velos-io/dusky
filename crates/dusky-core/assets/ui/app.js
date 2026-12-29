@@ -991,6 +991,23 @@
             });
         }
 
+        let currentInspectorSelectedRunId = null;
+
+        function isPlaceholderAgentProvider(provider) {
+            const p = String(provider || '').trim().toLowerCase();
+            return !p || p === 'flow' || p === 'orchestrator';
+        }
+
+        function formatInspectorAgentLabel(provider, model) {
+            if (isPlaceholderAgentProvider(provider)) return '';
+            const p = String(provider).trim();
+            const m = String(model || '').trim();
+            if (m && m.toLowerCase() !== p.toLowerCase() && !m.includes('(')) {
+                return p + ' (' + m + ')';
+            }
+            return p;
+        }
+
         function resetInspectorViewState(code) {
             currentInspectorLogs = [];
             currentInspectorAnalytics = null;
@@ -999,6 +1016,18 @@
             liveInspectorPhaseUpdates = {};
             currentInspectorRawOutput = '';
             currentInspectorPhaseIndex = 0;
+            currentInspectorSelectedRunId = null;
+
+            const agentsPill = document.getElementById('inspector-agents-pill');
+            if (agentsPill) {
+                agentsPill.hidden = true;
+                agentsPill.textContent = 'Agent: -';
+            }
+            const agentHistoryEl = document.getElementById('inspector-agent-history-panel');
+            if (agentHistoryEl) {
+                agentHistoryEl.hidden = true;
+                agentHistoryEl.innerHTML = '';
+            }
 
             const runsEl = document.getElementById('kpi-runs');
             if (runsEl) runsEl.textContent = '0';
@@ -1960,6 +1989,18 @@
                 const durationText = formatStepDuration(rawStatus, durationMs, startedRaw, finishedRaw, nowMs);
                 const verdictVal = (liveEntry && liveEntry.verdict) || slEntry.verdict || logEntry.verdict || '';
                 const commitVal = slEntry.commit || '';
+                const rawProvider = (liveEntry && liveEntry.provider)
+                    || logEntry.provider
+                    || slEntry.agent
+                    || slEntry.provider
+                    || '';
+                const agentProvider = isPlaceholderAgentProvider(rawProvider) ? '' : String(rawProvider).trim();
+                const agentModel = String(
+                    (liveEntry && liveEntry.model)
+                    || logEntry.model
+                    || slEntry.model
+                    || ''
+                ).trim();
 
                 return {
                     idx,
@@ -1970,6 +2011,8 @@
                     durationText,
                     verdictVal,
                     commitVal,
+                    agentProvider,
+                    agentModel,
                 };
             });
 
@@ -2013,15 +2056,210 @@
             return { rows, lastNonPendingIdx };
         }
 
+        function collectFallbackAgentHistoryFromStatusLog() {
+            const files = Array.isArray(currentInspectorArtifacts) ? currentInspectorArtifacts : [];
+            const statusLogFile = files.find(f => {
+                const p = (f.path || '').toLowerCase();
+                return p === 'status.log' || p.endsWith('/status.log');
+            });
+            const statusMap = statusLogFile ? parseStatusLogContent(statusLogFile.content) : {};
+            const entries = [];
+            const taskMeta = statusMap['task'] || {};
+            if (taskMeta.agent_history) {
+                String(taskMeta.agent_history).split(';').forEach(tok => {
+                    const clean = tok.trim();
+                    const colon = clean.indexOf(':');
+                    if (colon <= 0) return;
+                    const phase = clean.slice(0, colon).trim();
+                    const rest = clean.slice(colon + 1).trim();
+                    const atIdx = rest.indexOf('@');
+                    const provider = (atIdx >= 0 ? rest.slice(0, atIdx) : rest).trim();
+                    const model = atIdx >= 0 ? rest.slice(atIdx + 1).trim() : '';
+                    if (isPlaceholderAgentProvider(provider)) return;
+                    const prev = entries[entries.length - 1];
+                    if (prev && prev.run_id === 'prior-cli-run' && prev.provider === provider && (prev.model || '') === model) {
+                        if (!prev.phases.includes(phase)) prev.phases.push(phase);
+                    } else {
+                        entries.push({
+                            run_id: 'prior-cli-run',
+                            provider,
+                            model: model || null,
+                            status: 'rolled_back',
+                            started_at: '',
+                            duration_ms: null,
+                            phases: [phase],
+                        });
+                    }
+                });
+            }
+            const orderedStages = ['requirement', 'research', 'design', 'implement', 'verify', 'review', 'observation', 'git-commit'];
+            orderedStages.forEach(st => {
+                const rec = statusMap[st];
+                if (!rec) return;
+                const provider = String(rec.agent || rec.provider || '').trim();
+                if (isPlaceholderAgentProvider(provider)) return;
+                const model = String(rec.model || '').trim();
+                const prev = entries[entries.length - 1];
+                if (prev && prev.run_id === 'status-log' && prev.provider === provider && (prev.model || '') === model) {
+                    if (!prev.phases.includes(st)) prev.phases.push(st);
+                } else {
+                    entries.push({
+                        run_id: 'status-log',
+                        provider,
+                        model: model || null,
+                        status: rec.status || 'complete',
+                        started_at: rec.completed || '',
+                        duration_ms: null,
+                        phases: [st],
+                    });
+                }
+            });
+            return entries;
+        }
+
+        function selectInspectorRunHistory(runId) {
+            if (!currentInspectorTask) return;
+            const code = currentInspectorTask;
+            const sessionId = inspectorSessionId;
+            currentInspectorSelectedRunId = runId || null;
+            const suffix = currentInspectorSelectedRunId
+                ? ('/logs?run_id=' + encodeURIComponent(currentInspectorSelectedRunId))
+                : '/logs';
+            duskyFetch(taskApiUrl(code, suffix))
+                .then(r => r.ok ? r.json() : Promise.reject(new Error('Unable to load run logs')))
+                .then(logs => {
+                    if (!isCurrentInspectorSession(sessionId, code)) return;
+                    currentInspectorLogs = Array.isArray(logs) ? logs : [];
+                    currentInspectorPhaseIndex = 0;
+                    renderInspectorAgentHistory();
+                    renderInspectorTabs();
+                    const entries = getInspectorPhaseEntries();
+                    if (entries.length > 0) {
+                        selectInspectorPhase(0);
+                    }
+                })
+                .catch(err => {
+                    showToast(err.message || 'Failed to switch run logs', true);
+                });
+        }
+
+        function renderInspectorAgentHistory() {
+            const pillEl = document.getElementById('inspector-agents-pill');
+            const panelEl = document.getElementById('inspector-agent-history-panel');
+
+            const apiHistory = (currentInspectorAnalytics && Array.isArray(currentInspectorAnalytics.agent_history))
+                ? currentInspectorAnalytics.agent_history.filter(h => h && !isPlaceholderAgentProvider(h.provider))
+                : [];
+            const history = apiHistory.length > 0 ? apiHistory : collectFallbackAgentHistoryFromStatusLog();
+
+            const distinctShort = [];
+            const distinctFull = [];
+            history.forEach(entry => {
+                const p = String(entry.provider || '').trim();
+                const full = formatInspectorAgentLabel(p, entry.model);
+                if (p && !distinctShort.includes(p)) distinctShort.push(p);
+                if (full && !distinctFull.includes(full)) distinctFull.push(full);
+            });
+
+            if (pillEl) {
+                if (distinctFull.length === 0) {
+                    pillEl.hidden = true;
+                } else {
+                    pillEl.hidden = false;
+                    if (distinctFull.length === 1) {
+                        pillEl.textContent = 'Agent: ' + distinctFull[0];
+                    } else {
+                        pillEl.textContent = 'Agents: ' + distinctShort.join(' → ');
+                    }
+                    pillEl.title = 'Agent execution history: ' + distinctFull.join(' → ');
+                }
+            }
+
+            if (!panelEl) return;
+            if (history.length === 0) {
+                panelEl.hidden = true;
+                panelEl.innerHTML = '';
+                return;
+            }
+
+            const inspectableRunIds = [];
+            history.forEach(h => {
+                const rid = String(h.run_id || '');
+                if (rid && rid !== 'status-log' && rid !== 'prior-cli-run' && !inspectableRunIds.includes(rid)) {
+                    inspectableRunIds.push(rid);
+                }
+            });
+            const latestInspectableRunId = inspectableRunIds.length > 0
+                ? inspectableRunIds[inspectableRunIds.length - 1]
+                : null;
+            const activeRunId = currentInspectorSelectedRunId || latestInspectableRunId;
+
+            const chipsHtml = history.map((entry, idx) => {
+                const label = formatInspectorAgentLabel(entry.provider, entry.model) || entry.provider;
+                const phasesText = Array.isArray(entry.phases) && entry.phases.length > 0
+                    ? entry.phases.join(', ')
+                    : 'run';
+                const statusLower = String(entry.status || '').toLowerCase();
+                let statusColor = 'var(--text-dim)';
+                if (statusLower === 'completed' || statusLower === 'complete') statusColor = '#10b981';
+                else if (statusLower === 'failed' || statusLower === 'fail') statusColor = '#ef4444';
+                else if (statusLower === 'running' || statusLower === 'in_progress') statusColor = 'var(--accent)';
+                else if (statusLower === 'rolled_back') statusColor = '#f59e0b';
+
+                const durPart = (typeof entry.duration_ms === 'number' && entry.duration_ms > 0)
+                    ? (' · ' + formatDurationMs(entry.duration_ms))
+                    : '';
+                const tsPart = entry.started_at ? (' · ' + formatIsoTimestamp(entry.started_at)) : '';
+                const rid = String(entry.run_id || '');
+                const isInspectable = Boolean(rid && rid !== 'status-log' && rid !== 'prior-cli-run' && inspectableRunIds.length > 1);
+                const isActive = Boolean(isInspectable && activeRunId === rid);
+                const inner =
+                    '<div class="agent-history-chip-top">' +
+                        '<span style="color:var(--text-dim); font-size:0.68rem;">#' + (idx + 1) + '</span>' +
+                        '<span>' + escapeHtml(label) + '</span>' +
+                        '<span style="font-size:0.66rem; color:' + statusColor + '; text-transform:uppercase;">' + escapeHtml(entry.status || 'recorded') + '</span>' +
+                    '</div>' +
+                    '<div class="agent-history-chip-meta">' +
+                        escapeHtml(phasesText + durPart + tsPart) +
+                    '</div>';
+
+                if (isInspectable) {
+                    const targetArg = (rid === latestInspectableRunId) ? '' : rid;
+                    return '<button type="button" class="agent-history-chip' + (isActive ? ' active' : '') + '" data-select-run-id="' + escapeHtml(targetArg) + '" title="View phase transcripts from run ' + escapeHtml(rid) + '">' + inner + '</button>';
+                }
+                return '<div class="agent-history-chip">' + inner + '</div>';
+            }).join('');
+
+            const resetBtnHtml = (currentInspectorSelectedRunId && latestInspectableRunId && currentInspectorSelectedRunId !== latestInspectableRunId)
+                ? '<button type="button" class="btn-card-action btn-secondary" style="font-size:0.7rem; padding:0.15rem 0.5rem;" data-select-run-id="">Viewing historical run · Return to latest</button>'
+                : '';
+
+            panelEl.hidden = false;
+            panelEl.innerHTML =
+                '<div class="agent-history-header">' +
+                    '<span class="agent-history-title">Agent Execution History (' + history.length + ')</span>' +
+                    resetBtnHtml +
+                '</div>' +
+                '<div class="agent-history-list">' + chipsHtml + '</div>';
+
+            panelEl.querySelectorAll('button[data-select-run-id]').forEach(btn => {
+                btn.onclick = () => {
+                    const target = btn.getAttribute('data-select-run-id') || null;
+                    selectInspectorRunHistory(target);
+                };
+            });
+        }
+
         function renderInspectorStepsTable() {
             const container = document.getElementById('inspector-steps-table-container');
             if (!container) return;
 
             updateInspectorStartDate(currentInspectorTask);
+            renderInspectorAgentHistory();
             const { rows, lastNonPendingIdx } = computeInspectorStepRows();
 
             const rowsHtml = rows.map(row => {
-                const { idx, stage, rawStatus, startedRaw, finishedRaw, durationText, verdictVal, commitVal } = row;
+                const { idx, stage, rawStatus, startedRaw, finishedRaw, durationText, verdictVal, commitVal, agentProvider, agentModel } = row;
                 let pillStyle = 'background:rgba(148,163,184,0.16); color:var(--text-dim); border:1px solid rgba(148,163,184,0.3);';
                 let statusIcon = '○';
                 if (rawStatus === 'complete') {
@@ -2065,9 +2303,19 @@
                     ? '<div style="display:inline-flex; gap:0.25rem; align-items:center;">' + actionButtons.join('') + '</div>'
                     : '<span style="color:var(--text-dim); font-size:0.7rem;">-</span>';
 
+                const agentFullLabel = formatInspectorAgentLabel(agentProvider, agentModel);
+                let agentCellHtml = '<span style="color:var(--text-dim); font-size:0.72rem;">-</span>';
+                if (agentProvider) {
+                    const modelSub = (agentModel && agentModel.toLowerCase() !== agentProvider.toLowerCase())
+                        ? (' <span class="step-agent-model">' + escapeHtml(agentModel) + '</span>')
+                        : '';
+                    agentCellHtml = '<span class="step-agent-badge" title="' + escapeHtml(agentFullLabel) + '">' + escapeHtml(agentProvider) + modelSub + '</span>';
+                }
+
                 return '<tr data-stage="' + escapeHtml(stage) + '">' +
                     '<td style="font-weight:600; white-space:nowrap;"><span style="color:var(--text-dim); font-size:0.7rem; margin-right:0.35rem;">' + (idx + 1) + '.</span>' + escapeHtml(stage) + '</td>' +
                     '<td><span class="step-status-pill" style="' + pillStyle + '">' + statusIcon + ' ' + escapeHtml(rawStatus) + '</span></td>' +
+                    '<td style="white-space:nowrap;">' + agentCellHtml + '</td>' +
                     '<td style="font-family:ui-monospace,monospace; font-size:0.72rem; color:var(--text-dim); white-space:nowrap;">' + escapeHtml(formatIsoTimestamp(startedRaw)) + '</td>' +
                     '<td style="font-family:ui-monospace,monospace; font-size:0.72rem; color:var(--text-dim); white-space:nowrap;">' + escapeHtml(formatIsoTimestamp(finishedRaw)) + '</td>' +
                     '<td class="step-duration-cell" style="font-family:ui-monospace,monospace; font-size:0.72rem; color:var(--text-main); white-space:nowrap;">' + escapeHtml(durationText) + '</td>' +
@@ -2084,6 +2332,7 @@
                             '<tr>' +
                                 '<th>Step</th>' +
                                 '<th>Status</th>' +
+                                '<th>Agent</th>' +
                                 '<th>Started</th>' +
                                 '<th>Finished</th>' +
                                 '<th>Duration</th>' +
@@ -2330,6 +2579,14 @@
                 phaseActionBtns += `<button type="button" class="btn-card-action btn-secondary" style="color:#f59e0b;" data-inspector-action="rerun" data-task-code="${safeTask}" data-stage="${safePhase}" title="Rollback and rerun from this stage">↺ Rerun</button>`;
             }
 
+            const phaseAgentLabel = formatInspectorAgentLabel(
+                log.provider || (stageRow && stageRow.agentProvider) || '',
+                log.model || (stageRow && stageRow.agentModel) || ''
+            );
+            const phaseAgentBadgeHtml = phaseAgentLabel
+                ? `<span class="step-agent-badge" title="Executed by ${escapeHtml(phaseAgentLabel)}">${escapeHtml(phaseAgentLabel)}</span>`
+                : '';
+
             const container = document.getElementById('inspector-phase-content');
             container.innerHTML = `
                 <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.5rem; margin-bottom:0.75rem;">
@@ -2338,6 +2595,7 @@
                         <span style="font-size:0.75rem; color:var(--text-dim); margin-left:0.5rem;" title="${escapeHtml(log.started_at || '')}">Started: ${escapeHtml(formatIsoTimestamp(log.started_at))}</span>
                     </div>
                     <div style="display:flex; gap:0.4rem; align-items:center; flex-wrap:wrap;">
+                        ${phaseAgentBadgeHtml}
                         <span class="priority-badge" style="background:var(--bg-elevated); color:var(--text-dim);">${escapeHtml(dur)}</span>
                         <span class="priority-badge" style="background:${verdict === 'PASS' ? 'rgba(16,185,129,0.2)' : (verdict === 'FAIL' ? 'rgba(239,68,68,0.2)' : 'rgba(148,163,184,0.2)')}; color:${verdict === 'PASS' ? '#10b981' : (verdict === 'FAIL' ? '#ef4444' : '#94a3b8')};">
                             ${escapeHtml(verdict)}

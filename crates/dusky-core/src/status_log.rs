@@ -336,6 +336,76 @@ impl StatusLog {
         }
     }
 
+    pub fn set_stage_agent(
+        &mut self,
+        stage: StageKind,
+        provider: Option<&str>,
+        model: Option<&str>,
+    ) {
+        let record = self.stages.entry(stage).or_default();
+        if let Some(p) = provider.map(str::trim).filter(|s| !s.is_empty()) {
+            record
+                .extra_fields
+                .insert("agent".to_string(), p.to_string());
+        }
+        if let Some(m) = model.map(str::trim).filter(|s| !s.is_empty()) {
+            record
+                .extra_fields
+                .insert("model".to_string(), m.to_string());
+        }
+    }
+
+    pub fn get_stage_agent(&self, stage: StageKind) -> Option<&str> {
+        self.get_stage_field(stage, "agent")
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    }
+
+    pub fn get_stage_model(&self, stage: StageKind) -> Option<&str> {
+        self.get_stage_field(stage, "model")
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    }
+
+    pub fn append_historical_agent(&mut self, entry: &str) {
+        let clean = entry.trim();
+        if clean.is_empty() {
+            return;
+        }
+        let task_record = self.stages.entry(StageKind::Task).or_default();
+        let mut items: Vec<String> = task_record
+            .extra_fields
+            .get("agent_history")
+            .map(|raw| {
+                raw.split(';')
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default();
+        if !items.iter().any(|existing| existing == clean) {
+            items.push(clean.to_string());
+        }
+        task_record
+            .extra_fields
+            .insert("agent_history".to_string(), items.join("; "));
+    }
+
+    pub fn historical_agents(&self) -> Vec<String> {
+        self.stages
+            .get(&StageKind::Task)
+            .and_then(|r| r.extra_fields.get("agent_history"))
+            .map(|raw| {
+                raw.split(';')
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
     pub const SDLC_STAGES: [StageKind; 6] = [
         StageKind::Requirement,
         StageKind::Design,
@@ -363,6 +433,7 @@ impl StatusLog {
             .unwrap_or(0);
 
         let mut reset = Vec::new();
+        let mut archived_entries = Vec::new();
         for &stage in &Self::ALL_STAGES[start_idx..] {
             if matches!(stage, StageKind::Research | StageKind::Observation)
                 && target_stage != stage
@@ -371,6 +442,25 @@ impl StatusLog {
                 continue;
             }
             let record = self.stages.entry(stage).or_default();
+            if let Some(prev_agent) = record
+                .extra_fields
+                .remove("agent")
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+            {
+                let prev_model = record
+                    .extra_fields
+                    .remove("model")
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty());
+                let token = match prev_model {
+                    Some(m) => format!("{}:{}@{}", stage.as_str(), prev_agent, m),
+                    None => format!("{}:{}", stage.as_str(), prev_agent),
+                };
+                archived_entries.push(token);
+            } else {
+                record.extra_fields.remove("model");
+            }
             record.status = StageStatus::Pending;
             record.verdict = None;
             record.commit = None;
@@ -379,6 +469,9 @@ impl StatusLog {
                 record.extra_fields.remove("verified_tree_hash");
             }
             reset.push(stage);
+        }
+        for entry in archived_entries {
+            self.append_historical_agent(&entry);
         }
         reset
     }
@@ -907,5 +1000,47 @@ git-commit:
         let yaml = log.serialize();
         assert!(yaml.contains("verdict: \"pass\""), "{yaml}");
         assert!(!yaml.contains("**"), "{yaml}");
+    }
+
+    #[test]
+    fn test_status_log_persists_stage_agent_and_preserves_history_on_rollback() {
+        let mut log = StatusLog::default();
+        log.set_stage_status(StageKind::Task, "complete", None, None, None);
+        log.set_stage_status(StageKind::Design, "complete", Some("pass"), None, None);
+        log.set_stage_agent(StageKind::Design, Some("claude"), Some("claude-sonnet-4"));
+        log.set_stage_status(StageKind::Implement, "complete", Some("pass"), None, None);
+        log.set_stage_agent(StageKind::Implement, Some("openai"), Some("gpt-5"));
+
+        let roundtrip = StatusLog::parse(&log.serialize());
+        assert_eq!(roundtrip.get_stage_agent(StageKind::Design), Some("claude"));
+        assert_eq!(
+            roundtrip.get_stage_model(StageKind::Design),
+            Some("claude-sonnet-4")
+        );
+        assert_eq!(
+            roundtrip.get_stage_agent(StageKind::Implement),
+            Some("openai")
+        );
+
+        let mut rolled = roundtrip;
+        rolled.rollback_from_stage(StageKind::Implement);
+        assert_eq!(rolled.get_stage_agent(StageKind::Implement), None);
+        assert_eq!(rolled.get_stage_agent(StageKind::Design), Some("claude"));
+        assert_eq!(
+            rolled.historical_agents(),
+            vec!["implement:openai@gpt-5".to_string()]
+        );
+
+        rolled.set_stage_status(StageKind::Implement, "complete", Some("pass"), None, None);
+        rolled.set_stage_agent(StageKind::Implement, Some("gemini"), Some("gemini-2.5-pro"));
+        let final_log = StatusLog::parse(&rolled.serialize());
+        assert_eq!(
+            final_log.get_stage_agent(StageKind::Implement),
+            Some("gemini")
+        );
+        assert_eq!(
+            final_log.historical_agents(),
+            vec!["implement:openai@gpt-5".to_string()]
+        );
     }
 }

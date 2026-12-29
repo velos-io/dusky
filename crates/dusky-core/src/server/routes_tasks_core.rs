@@ -17,6 +17,165 @@ struct ReconciledTaskPatch {
 }
 
 impl HttpServer {
+    fn enrich_analytics_from_status_log(
+        analytics: &mut crate::db::TaskExecutionAnalytics,
+        active_dir: Option<&Path>,
+        task_code: &str,
+    ) {
+        let Some(dir) = active_dir else {
+            return;
+        };
+        let Some(task_dir) = find_task_dir(dir, task_code) else {
+            return;
+        };
+        let Ok(status_log) =
+            crate::status_log::StatusLog::load_from_file(&task_dir.join("status.log"))
+        else {
+            return;
+        };
+
+        let mut prior_entries: Vec<crate::db::TaskAgentHistoryEntry> = Vec::new();
+        for token in status_log.historical_agents() {
+            let Some((phase_part, agent_part)) = token.split_once(':') else {
+                continue;
+            };
+            let phase = phase_part.trim();
+            let (provider_raw, model_opt) = match agent_part.split_once('@') {
+                Some((p, m)) => (
+                    p.trim(),
+                    Some(m.trim().to_string()).filter(|s| !s.is_empty()),
+                ),
+                None => (agent_part.trim(), None),
+            };
+            if phase.is_empty() || provider_raw.is_empty() {
+                continue;
+            }
+            let already_recorded = analytics.agent_history.iter().any(|entry| {
+                entry.provider.eq_ignore_ascii_case(provider_raw)
+                    && entry.model == model_opt
+                    && entry.phases.iter().any(|p| p.eq_ignore_ascii_case(phase))
+            });
+            if already_recorded {
+                continue;
+            }
+            if let Some(last) = prior_entries
+                .last_mut()
+                .filter(|e| e.provider.eq_ignore_ascii_case(provider_raw) && e.model == model_opt)
+            {
+                if !last.phases.iter().any(|p| p.eq_ignore_ascii_case(phase)) {
+                    last.phases.push(phase.to_string());
+                }
+            } else {
+                prior_entries.push(crate::db::TaskAgentHistoryEntry {
+                    run_id: "prior-cli-run".to_string(),
+                    provider: provider_raw.to_string(),
+                    model: model_opt,
+                    status: "rolled_back".to_string(),
+                    started_at: String::new(),
+                    completed_at: None,
+                    duration_ms: None,
+                    phases: vec![phase.to_string()],
+                });
+            }
+        }
+
+        let mut cli_current_entries: Vec<crate::db::TaskAgentHistoryEntry> = Vec::new();
+        for stage in crate::status_log::StatusLog::ALL_STAGES {
+            let Some(agent) = status_log.get_stage_agent(stage) else {
+                continue;
+            };
+            let model = status_log.get_stage_model(stage).map(str::to_string);
+            let phase_name = stage.as_str();
+
+            if let Some(pt) = analytics
+                .phase_timings
+                .iter_mut()
+                .find(|pt| pt.phase.eq_ignore_ascii_case(phase_name))
+            {
+                if pt.provider.is_none() {
+                    pt.provider = Some(agent.to_string());
+                }
+                if pt.model.is_none() {
+                    pt.model = model.clone();
+                }
+            } else {
+                let completed = status_log
+                    .get_stage_field(stage, "completed")
+                    .map(str::to_string);
+                let started = status_log
+                    .get_stage_field(stage, "started")
+                    .map(str::to_string)
+                    .or_else(|| completed.clone())
+                    .unwrap_or_default();
+                analytics.phase_timings.push(crate::db::PhaseTimingSummary {
+                    phase: phase_name.to_string(),
+                    status: status_log.get_stage_status(stage).to_string(),
+                    verdict: status_log.get_stage_verdict(stage).map(str::to_string),
+                    duration_ms: None,
+                    started_at: started,
+                    completed_at: completed,
+                    provider: Some(agent.to_string()),
+                    model: model.clone(),
+                });
+            }
+
+            let covered_in_sqlite = analytics.agent_history.iter().any(|entry| {
+                entry.provider.eq_ignore_ascii_case(agent)
+                    && entry
+                        .phases
+                        .iter()
+                        .any(|p| p.eq_ignore_ascii_case(phase_name))
+            });
+            if !covered_in_sqlite {
+                let completed = status_log
+                    .get_stage_field(stage, "completed")
+                    .map(str::to_string);
+                if let Some(last) = cli_current_entries
+                    .last_mut()
+                    .filter(|e| e.provider.eq_ignore_ascii_case(agent) && e.model == model)
+                {
+                    if !last
+                        .phases
+                        .iter()
+                        .any(|p| p.eq_ignore_ascii_case(phase_name))
+                    {
+                        last.phases.push(phase_name.to_string());
+                    }
+                    if completed.is_some() {
+                        last.completed_at = completed;
+                    }
+                } else {
+                    cli_current_entries.push(crate::db::TaskAgentHistoryEntry {
+                        run_id: "status-log".to_string(),
+                        provider: agent.to_string(),
+                        model,
+                        status: status_log.get_stage_status(stage).to_string(),
+                        started_at: completed.clone().unwrap_or_default(),
+                        completed_at: completed,
+                        duration_ms: None,
+                        phases: vec![phase_name.to_string()],
+                    });
+                }
+            }
+        }
+
+        if !prior_entries.is_empty() || !cli_current_entries.is_empty() {
+            prior_entries.append(&mut analytics.agent_history);
+            prior_entries.append(&mut cli_current_entries);
+            analytics.agent_history = prior_entries;
+        }
+
+        let mut agents: Vec<String> = Vec::new();
+        for entry in &analytics.agent_history {
+            let label =
+                crate::db::format_agent_display_label(&entry.provider, entry.model.as_deref());
+            if !label.is_empty() && !agents.iter().any(|existing| existing == &label) {
+                agents.push(label);
+            }
+        }
+        analytics.agents = agents;
+    }
+
     fn parse_clarification_commentary(raw: &str) -> (Option<String>, String) {
         if let Some((_, rest)) = raw.split_once("| Question:") {
             if let Some((q, a)) = rest.split_once("| Answer:") {
@@ -2170,13 +2329,21 @@ impl HttpServer {
                 } else {
                     match task_db {
                         Some(store) => match store.query_task_analytics(task_code) {
-                            Ok(analytics) => HttpResponse::json(HttpStatus::Ok, &analytics)
-                                .unwrap_or_else(|_| {
-                                    HttpResponse::error(
-                                        HttpStatus::InternalServerError,
-                                        "Failed to serialize task analytics",
-                                    )
-                                }),
+                            Ok(mut analytics) => {
+                                Self::enrich_analytics_from_status_log(
+                                    &mut analytics,
+                                    active_dir,
+                                    task_code,
+                                );
+                                HttpResponse::json(HttpStatus::Ok, &analytics).unwrap_or_else(
+                                    |_| {
+                                        HttpResponse::error(
+                                            HttpStatus::InternalServerError,
+                                            "Failed to serialize task analytics",
+                                        )
+                                    },
+                                )
+                            }
                             Err(e) => HttpResponse::error(
                                 HttpStatus::InternalServerError,
                                 format!("{}", e),

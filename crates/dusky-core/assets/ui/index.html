@@ -840,6 +840,7 @@
                     <span id="inspector-created-at" style="font-size:0.75rem; color:var(--text-dim); background:var(--bg-elevated); border:1px solid var(--border); border-radius:999px; padding:0.15rem 0.55rem;" title="Task creation timestamp">Created: -</span>
                     <span id="inspector-started-at" style="font-size:0.75rem; color:var(--text-dim); background:var(--bg-elevated); border:1px solid var(--border); border-radius:999px; padding:0.15rem 0.55rem;" title="Recorded when Start was first pressed">Not started</span>
                     <span id="inspector-backlog-time" style="font-size:0.75rem; color:var(--text-dim); background:var(--bg-elevated); border:1px solid var(--border); border-radius:999px; padding:0.15rem 0.55rem;" title="Time neglected in backlog before Start was pressed">Backlog: -</span>
+                    <span id="inspector-agents-pill" class="inspector-agents-pill" hidden title="Agents that worked on this task">Agent: -</span>
                     <span id="inspector-blocked-time" style="display:none; font-size:0.75rem; color:#f59e0b; background:rgba(245,158,11,0.12); border:1px solid rgba(245,158,11,0.35); border-radius:999px; padding:0.15rem 0.55rem;" title="Cumulative time spent blocked or waiting for input">Blocked: 0s</span>
                     <span id="live-indicator" style="display:none; align-items:center; gap:0.35rem; font-size:0.75rem; color:#10b981; font-weight:600;"><span class="pulse-dot"></span> Live</span>
                 </div>
@@ -884,6 +885,8 @@
                             <div id="inspector-wt-merged-row" hidden><dt>Merged</dt><dd id="inspector-wt-merged">—</dd></div>
                         </dl>
                     </div>
+
+                    <div id="inspector-agent-history-panel" class="inspector-agent-history-panel" hidden></div>
 
                     <div id="inspector-steps-table-container"></div>
 

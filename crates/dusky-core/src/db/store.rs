@@ -1967,7 +1967,7 @@ impl SqliteStore {
     }
 
     pub fn record_phase_log(&self, params: NewPhaseLogParams<'_>) -> Result<i64> {
-        self.record_phase_log_with_usage(params, None)
+        self.record_phase_log_with_agent_and_usage(params, None, None, None)
     }
 
     pub fn record_phase_log_with_usage(
@@ -1975,11 +1975,30 @@ impl SqliteStore {
         params: NewPhaseLogParams<'_>,
         usage: Option<&crate::provider::TokenUsage>,
     ) -> Result<i64> {
+        self.record_phase_log_with_agent_and_usage(params, None, None, usage)
+    }
+
+    pub fn record_phase_log_with_agent_and_usage(
+        &self,
+        params: NewPhaseLogParams<'_>,
+        provider: Option<&str>,
+        explicit_model: Option<&str>,
+        usage: Option<&crate::provider::TokenUsage>,
+    ) -> Result<i64> {
         let conn = self.conn.lock().map_err(|_| {
             OrchestratorError::Database("Poisoned lock on SQLite connection".to_string())
         })?;
 
-        let model = usage.and_then(|u| u.model.as_deref());
+        let provider = provider.map(str::trim).filter(|s| !s.is_empty());
+        let model = explicit_model
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                usage
+                    .and_then(|u| u.model.as_deref())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            });
         let input_tokens = usage.and_then(|u| u.input_tokens).map(|v| v as i64);
         let output_tokens = usage.and_then(|u| u.output_tokens).map(|v| v as i64);
         let cache_read_tokens = usage.and_then(|u| u.cache_read_tokens).map(|v| v as i64);
@@ -1990,8 +2009,13 @@ impl SqliteStore {
             r#"
             INSERT INTO phase_logs (
                 run_id, task_code, phase, status, verdict, log_output, started_at, completed_at, duration_ms,
-                model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, cost_usd
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
+                provider, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, cost_usd
+            ) VALUES (
+                ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9,
+                COALESCE(?10, (SELECT provider FROM task_runs WHERE run_id = ?1 LIMIT 1)),
+                COALESCE(?11, (SELECT model FROM task_runs WHERE run_id = ?1 LIMIT 1)),
+                ?12, ?13, ?14, ?15, ?16
+            )
             "#,
             params![
                 params.run_id,
@@ -2003,6 +2027,7 @@ impl SqliteStore {
                 params.started_at,
                 params.completed_at,
                 params.duration_ms,
+                provider,
                 model,
                 input_tokens,
                 output_tokens,
@@ -2018,7 +2043,19 @@ impl SqliteStore {
             ))
         })?;
 
-        Ok(conn.last_insert_rowid())
+        let row_id = conn.last_insert_rowid();
+        if let Some(p) = provider {
+            let _ = conn.execute(
+                r#"
+                UPDATE task_runs
+                SET provider = CASE WHEN provider = 'flow' OR provider = 'orchestrator' OR provider = '' THEN ?1 ELSE provider END,
+                    model = COALESCE(model, ?2)
+                WHERE run_id = ?3
+                "#,
+                params![p, model, params.run_id],
+            );
+        }
+        Ok(row_id)
     }
 
     pub fn query_task_runs(&self, task_code: &str) -> Result<Vec<TaskRunRecord>> {
@@ -2077,6 +2114,8 @@ impl SqliteStore {
             started_at: row.get(7)?,
             completed_at: row.get(8)?,
             duration_ms: row.get(9)?,
+            provider: row.get(10)?,
+            model: row.get(11)?,
         })
     }
 
@@ -2149,7 +2188,7 @@ impl SqliteStore {
         let mut stmt = conn
             .prepare(
                 r#"
-                SELECT id, run_id, task_code, phase, status, verdict, log_output, started_at, completed_at, duration_ms
+                SELECT id, run_id, task_code, phase, status, verdict, log_output, started_at, completed_at, duration_ms, provider, model
                 FROM phase_logs
                 WHERE run_id = ?1
                 ORDER BY id ASC
@@ -2188,7 +2227,7 @@ impl SqliteStore {
         let mut stmt = conn
             .prepare(
                 r#"
-                SELECT id, run_id, task_code, phase, status, verdict, log_output, started_at, completed_at, duration_ms
+                SELECT id, run_id, task_code, phase, status, verdict, log_output, started_at, completed_at, duration_ms, provider, model
                 FROM phase_logs
                 WHERE run_id = ?1 AND task_code = ?2
                 ORDER BY id ASC
@@ -2228,9 +2267,9 @@ impl SqliteStore {
         let mut stmt = conn
             .prepare(
                 r#"
-                SELECT id, run_id, task_code, phase, status, verdict, log_output, started_at, completed_at, duration_ms
+                SELECT id, run_id, task_code, phase, status, verdict, log_output, started_at, completed_at, duration_ms, provider, model
                 FROM (
-                    SELECT id, run_id, task_code, phase, status, verdict, log_output, started_at, completed_at, duration_ms
+                    SELECT id, run_id, task_code, phase, status, verdict, log_output, started_at, completed_at, duration_ms, provider, model
                     FROM phase_logs
                     WHERE task_code = ?1 AND run_id = ?2
                     ORDER BY id DESC
@@ -2277,7 +2316,7 @@ impl SqliteStore {
         let mut stmt = conn
             .prepare(
                 r#"
-                SELECT id, run_id, task_code, phase, status, verdict, log_output, started_at, completed_at, duration_ms
+                SELECT id, run_id, task_code, phase, status, verdict, log_output, started_at, completed_at, duration_ms, provider, model
                 FROM phase_logs
                 WHERE task_code = ?1 AND run_id = ?2 AND id > ?3
                 ORDER BY id ASC
@@ -2613,6 +2652,7 @@ impl SqliteStore {
         let latest_status = runs.first().map(|r| r.status.clone());
 
         let phase_timings = self.query_latest_phase_timings(task_code)?;
+        let (agents, agent_history) = self.collect_task_agent_history(task_code, &runs)?;
 
         Ok(TaskExecutionAnalytics {
             task_code: task_code.to_string(),
@@ -2620,7 +2660,208 @@ impl SqliteStore {
             total_duration_ms,
             latest_status,
             phase_timings,
+            agents,
+            agent_history,
         })
+    }
+
+    fn collect_task_agent_history(
+        &self,
+        task_code: &str,
+        runs_desc: &[TaskRunRecord],
+    ) -> Result<(Vec<String>, Vec<TaskAgentHistoryEntry>)> {
+        struct PhaseAgentRow {
+            run_id: String,
+            phase: String,
+            status: String,
+            provider: Option<String>,
+            model: Option<String>,
+            started_at: String,
+            completed_at: Option<String>,
+            duration_ms: Option<i64>,
+        }
+
+        let phase_rows = {
+            let conn = self.conn.lock().map_err(|_| {
+                OrchestratorError::Database("Poisoned lock on SQLite connection".to_string())
+            })?;
+            let mut stmt = conn
+                .prepare(
+                    "SELECT run_id, phase, status, provider, model, started_at, completed_at, duration_ms
+                     FROM phase_logs
+                     WHERE task_code = ?1
+                     ORDER BY id ASC",
+                )
+                .map_err(|e| {
+                    OrchestratorError::Database(format!(
+                        "Failed to prepare phase agent history query: {e}"
+                    ))
+                })?;
+            let mapped = stmt
+                .query_map([task_code], |row| {
+                    Ok(PhaseAgentRow {
+                        run_id: row.get(0)?,
+                        phase: row.get(1)?,
+                        status: row.get(2)?,
+                        provider: row.get(3)?,
+                        model: row.get(4)?,
+                        started_at: row.get(5)?,
+                        completed_at: row.get(6)?,
+                        duration_ms: row.get(7)?,
+                    })
+                })
+                .map_err(|e| {
+                    OrchestratorError::Database(format!(
+                        "Failed to execute phase agent history query: {e}"
+                    ))
+                })?;
+            mapped.collect::<rusqlite::Result<Vec<_>>>().map_err(|e| {
+                OrchestratorError::Database(format!("Failed to read phase agent history row: {e}"))
+            })?
+        };
+
+        fn is_placeholder_provider(name: &str) -> bool {
+            let trimmed = name.trim();
+            trimmed.is_empty()
+                || trimmed.eq_ignore_ascii_case("flow")
+                || trimmed.eq_ignore_ascii_case("orchestrator")
+        }
+
+        let mut agent_history: Vec<TaskAgentHistoryEntry> = Vec::new();
+        let mut seen_run_ids = std::collections::HashSet::new();
+
+        for run in runs_desc.iter().rev() {
+            seen_run_ids.insert(run.run_id.as_str());
+            let run_phases: Vec<&PhaseAgentRow> = phase_rows
+                .iter()
+                .filter(|p| p.run_id == run.run_id)
+                .collect();
+
+            if run_phases.is_empty() {
+                if !is_placeholder_provider(&run.provider) {
+                    agent_history.push(TaskAgentHistoryEntry {
+                        run_id: run.run_id.clone(),
+                        provider: run.provider.clone(),
+                        model: run.model.clone(),
+                        status: run.status.clone(),
+                        started_at: run.started_at.clone(),
+                        completed_at: run.completed_at.clone(),
+                        duration_ms: run.duration_ms,
+                        phases: Vec::new(),
+                    });
+                }
+                continue;
+            }
+
+            let mut segments: Vec<TaskAgentHistoryEntry> = Vec::new();
+            for p in run_phases {
+                let eff_provider_str = p
+                    .provider
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !is_placeholder_provider(s))
+                    .or_else(|| {
+                        (!is_placeholder_provider(&run.provider)).then_some(run.provider.as_str())
+                    });
+                let Some(eff_provider_raw) = eff_provider_str else {
+                    continue;
+                };
+                let eff_provider = eff_provider_raw.to_string();
+                let eff_model = p
+                    .model
+                    .clone()
+                    .filter(|m| !m.trim().is_empty())
+                    .or_else(|| {
+                        (eff_provider == run.provider)
+                            .then(|| run.model.clone())
+                            .flatten()
+                    });
+
+                if let Some(last) = segments
+                    .last_mut()
+                    .filter(|seg| seg.provider == eff_provider && seg.model == eff_model)
+                {
+                    if !last.phases.iter().any(|existing| existing == &p.phase) {
+                        last.phases.push(p.phase.clone());
+                    }
+                    last.completed_at =
+                        p.completed_at.clone().or_else(|| last.completed_at.clone());
+                    if let Some(d) = p.duration_ms {
+                        last.duration_ms = Some(last.duration_ms.unwrap_or(0).saturating_add(d));
+                    }
+                    if p.status.eq_ignore_ascii_case("failed") {
+                        last.status = "failed".to_string();
+                    }
+                } else {
+                    segments.push(TaskAgentHistoryEntry {
+                        run_id: run.run_id.clone(),
+                        provider: eff_provider,
+                        model: eff_model,
+                        status: run.status.clone(),
+                        started_at: p.started_at.clone(),
+                        completed_at: p.completed_at.clone().or_else(|| run.completed_at.clone()),
+                        duration_ms: p.duration_ms.or(run.duration_ms),
+                        phases: vec![p.phase.clone()],
+                    });
+                }
+            }
+
+            if segments.len() == 1 {
+                segments[0].started_at = run.started_at.clone();
+                segments[0].completed_at = run.completed_at.clone();
+                segments[0].duration_ms = run.duration_ms;
+                segments[0].status = run.status.clone();
+            }
+            agent_history.extend(segments);
+        }
+
+        for p in &phase_rows {
+            if seen_run_ids.contains(p.run_id.as_str()) {
+                continue;
+            }
+            let Some(prov) = p
+                .provider
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !is_placeholder_provider(s))
+            else {
+                continue;
+            };
+            let eff_model = p.model.clone().filter(|m| !m.trim().is_empty());
+            if let Some(last) = agent_history.last_mut().filter(|seg| {
+                seg.run_id == p.run_id && seg.provider == prov && seg.model == eff_model
+            }) {
+                if !last.phases.iter().any(|existing| existing == &p.phase) {
+                    last.phases.push(p.phase.clone());
+                }
+                last.completed_at = p.completed_at.clone().or_else(|| last.completed_at.clone());
+                if let Some(d) = p.duration_ms {
+                    last.duration_ms = Some(last.duration_ms.unwrap_or(0).saturating_add(d));
+                }
+                last.status = p.status.clone();
+            } else {
+                agent_history.push(TaskAgentHistoryEntry {
+                    run_id: p.run_id.clone(),
+                    provider: prov.to_string(),
+                    model: eff_model,
+                    status: p.status.clone(),
+                    started_at: p.started_at.clone(),
+                    completed_at: p.completed_at.clone(),
+                    duration_ms: p.duration_ms,
+                    phases: vec![p.phase.clone()],
+                });
+            }
+        }
+
+        let mut agents: Vec<String> = Vec::new();
+        for entry in &agent_history {
+            let label = format_agent_display_label(&entry.provider, entry.model.as_deref());
+            if !label.is_empty() && !agents.iter().any(|existing| existing == &label) {
+                agents.push(label);
+            }
+        }
+
+        Ok((agents, agent_history))
     }
 
     pub fn query_finops_overview(&self) -> Result<FinOpsOverview> {
@@ -2937,7 +3178,7 @@ impl SqliteStore {
         })?;
         let mut stmt = conn
             .prepare(
-                "SELECT phase, status, verdict, duration_ms, started_at, completed_at
+                "SELECT phase, status, verdict, duration_ms, started_at, completed_at, provider, model
                  FROM phase_logs
                  WHERE run_id = ?1
                  ORDER BY id ASC",
@@ -2954,6 +3195,8 @@ impl SqliteStore {
                     duration_ms: row.get(3)?,
                     started_at: row.get(4)?,
                     completed_at: row.get(5)?,
+                    provider: row.get(6)?,
+                    model: row.get(7)?,
                 })
             })
             .map_err(|e| {

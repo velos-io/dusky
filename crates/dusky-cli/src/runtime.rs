@@ -663,6 +663,9 @@ impl<'a> OrchestratorRuntime<'a> {
     ) -> Result<(bool, String, ProviderSessionOutput)> {
         self.sink
             .write_line(&format!("[{}] {}", label, inv.display_label));
+        self.with_transcript(|t| {
+            t.record_agent(inv.provider.canonical_name(), inv.resolved_model());
+        });
 
         let mut spec = CommandSpec::new(&inv.program);
         spec.args(inv.args.clone())
@@ -707,6 +710,17 @@ impl<'a> OrchestratorRuntime<'a> {
         } else {
             ProviderSessionOutput::default()
         };
+        if let Some(session_model) = parsed_session
+            .usage
+            .model
+            .as_deref()
+            .map(str::trim)
+            .filter(|m| !m.is_empty())
+        {
+            self.with_transcript(|t| {
+                t.record_agent(inv.provider.canonical_name(), Some(session_model));
+            });
+        }
         if !parsed_session.usage.is_empty() || parsed_session.usage.model.is_some() {
             let mut usage = parsed_session.usage.clone();
             if usage.model.is_none() {
@@ -2334,6 +2348,13 @@ impl<'a> OrchestratorRuntime<'a> {
 }
 
 impl<'a> StageRunner for OrchestratorRuntime<'a> {
+    fn default_agent(&self) -> Option<(&str, Option<&str>)> {
+        Some((
+            self.primary_provider.canonical_name(),
+            self.config.model_for_provider(self.primary_provider),
+        ))
+    }
+
     fn execute_stage(
         &self,
         stage: StageKind,

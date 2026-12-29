@@ -23,6 +23,8 @@ pub struct PhaseTranscript {
     notes_used: usize,
     truncated: bool,
     token_usage: crate::provider::TokenUsage,
+    executing_provider: Option<String>,
+    executing_model: Option<String>,
 }
 
 fn clip(text: &str, max: usize) -> &str {
@@ -97,6 +99,29 @@ impl PhaseTranscript {
 
     pub fn token_usage(&self) -> &crate::provider::TokenUsage {
         &self.token_usage
+    }
+
+    pub fn record_agent(&mut self, provider: &str, model: Option<&str>) {
+        let clean_provider = provider.trim();
+        if !clean_provider.is_empty() {
+            if self.executing_provider.as_deref() != Some(clean_provider) {
+                self.executing_model = None;
+            }
+            self.executing_provider = Some(clean_provider.to_string());
+        }
+        if let Some(m) = model.map(str::trim).filter(|s| !s.is_empty()) {
+            self.executing_model = Some(m.to_string());
+        }
+    }
+
+    pub fn executing_provider(&self) -> Option<&str> {
+        self.executing_provider.as_deref()
+    }
+
+    pub fn executing_model(&self) -> Option<&str> {
+        self.executing_model
+            .as_deref()
+            .or(self.token_usage.model.as_deref())
     }
 
     pub fn record_attempt(&mut self, description: &str, stdout: &[u8], stderr: &[u8], exit: i32) {
@@ -270,5 +295,24 @@ mod tests {
         assert!(rendered_zero.contains("--- stdout (capture truncated: 128 bytes discarded) ---\n"));
         assert!(rendered_zero.contains("--- stderr (capture truncated: 64 bytes discarded) ---\n"));
         assert!(rendered_zero.len() <= TRANSCRIPT_LIMIT_BYTES);
+    }
+
+    #[test]
+    fn test_phase_transcript_records_and_updates_executing_agent_on_fallback() {
+        let mut t = PhaseTranscript::new();
+        assert_eq!(t.executing_provider(), None);
+        assert_eq!(t.executing_model(), None);
+
+        t.record_agent("claude", Some("claude-sonnet-4"));
+        assert_eq!(t.executing_provider(), Some("claude"));
+        assert_eq!(t.executing_model(), Some("claude-sonnet-4"));
+
+        t.record_agent("openai", Some("gpt-5"));
+        assert_eq!(t.executing_provider(), Some("openai"));
+        assert_eq!(t.executing_model(), Some("gpt-5"));
+
+        t.record_agent("local", None);
+        assert_eq!(t.executing_provider(), Some("local"));
+        assert_eq!(t.executing_model(), None);
     }
 }

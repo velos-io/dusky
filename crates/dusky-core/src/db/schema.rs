@@ -80,7 +80,9 @@ pub(crate) fn configure_and_migrate(conn: &mut Connection) -> Result<()> {
                 log_output TEXT,
                 started_at TEXT NOT NULL,
                 completed_at TEXT,
-                duration_ms INTEGER
+                duration_ms INTEGER,
+                provider TEXT,
+                model TEXT
             );
 
             CREATE INDEX IF NOT EXISTS idx_phase_logs_run_id ON phase_logs(run_id);
@@ -199,6 +201,12 @@ pub(crate) fn configure_and_migrate(conn: &mut Connection) -> Result<()> {
     migrate_phase_log_finops(conn).map_err(|e| {
         OrchestratorError::Database(format!(
             "Failed to migrate SQLite phase_logs FinOps columns: {e}"
+        ))
+    })?;
+
+    migrate_phase_log_agent(conn).map_err(|e| {
+        OrchestratorError::Database(format!(
+            "Failed to migrate SQLite phase_logs provider attribution: {e}"
         ))
     })?;
 
@@ -326,6 +334,52 @@ fn migrate_phase_log_finops(conn: &mut Connection) -> rusqlite::Result<()> {
             tx.execute(ddl, [])?;
         }
     }
+    tx.commit()
+}
+
+fn migrate_phase_log_agent(conn: &mut Connection) -> rusqlite::Result<()> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let has_provider: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('phase_logs') WHERE name = 'provider' COLLATE NOCASE)",
+        [],
+        |row| row.get(0),
+    )?;
+    if !has_provider {
+        tx.execute("ALTER TABLE phase_logs ADD COLUMN provider TEXT", [])?;
+    }
+    tx.execute(
+        r#"
+        UPDATE phase_logs
+        SET provider = (
+            SELECT task_runs.provider
+            FROM task_runs
+            WHERE task_runs.run_id = phase_logs.run_id
+            LIMIT 1
+        )
+        WHERE provider IS NULL
+          AND EXISTS (
+            SELECT 1 FROM task_runs WHERE task_runs.run_id = phase_logs.run_id
+          )
+        "#,
+        [],
+    )?;
+    tx.execute(
+        r#"
+        UPDATE phase_logs
+        SET model = (
+            SELECT task_runs.model
+            FROM task_runs
+            WHERE task_runs.run_id = phase_logs.run_id
+            LIMIT 1
+        )
+        WHERE model IS NULL
+          AND EXISTS (
+            SELECT 1 FROM task_runs
+            WHERE task_runs.run_id = phase_logs.run_id AND task_runs.model IS NOT NULL
+          )
+        "#,
+        [],
+    )?;
     tx.commit()
 }
 

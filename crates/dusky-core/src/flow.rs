@@ -12,6 +12,10 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 pub trait StageRunner {
+    fn default_agent(&self) -> Option<(&str, Option<&str>)> {
+        None
+    }
+
     fn execute_stage(
         &self,
         stage: StageKind,
@@ -532,6 +536,7 @@ impl FlowEngine {
             task_code_str,
             &base_name,
             &run_start_ts,
+            runner.default_agent(),
         )?;
         Self::mark_index_task_started(&index_path, &task_code, &run_start_ts);
 
@@ -638,17 +643,21 @@ impl FlowEngine {
                         }
                         if let Some(ref store) = db_opt {
                             let rendered = triage_transcript.render();
-                            let _ = store.record_phase_log(crate::db::NewPhaseLogParams {
-                                run_id: &run_id,
-                                task_code: task_code_str,
-                                phase: "triage",
-                                status: "complete",
-                                verdict: Some(verdict.db_verdict_label()),
-                                log_output: rendered.as_deref(),
-                                started_at: &triage_start,
-                                completed_at: Some(&clock.now_iso8601()),
-                                duration_ms: Some(triage_elapsed_ms),
-                            });
+                            Self::persist_phase_log_from_transcript(
+                                store,
+                                crate::db::NewPhaseLogParams {
+                                    run_id: &run_id,
+                                    task_code: task_code_str,
+                                    phase: "triage",
+                                    status: "complete",
+                                    verdict: Some(verdict.db_verdict_label()),
+                                    log_output: rendered.as_deref(),
+                                    started_at: &triage_start,
+                                    completed_at: Some(&clock.now_iso8601()),
+                                    duration_ms: Some(triage_elapsed_ms),
+                                },
+                                &triage_transcript,
+                            );
                         }
                         if verdict.decompose {
                             let reason = format!(
@@ -728,17 +737,21 @@ impl FlowEngine {
                 if let Err(err) = stage_res {
                     if let Some(ref store) = db_opt {
                         let rendered = transcript.render();
-                        let _ = store.record_phase_log(crate::db::NewPhaseLogParams {
-                            run_id: &run_id,
-                            task_code: task_code_str,
-                            phase: "decompose",
-                            status: "failed",
-                            verdict: Some("FAIL"),
-                            log_output: rendered.as_deref(),
-                            started_at: &stage_start,
-                            completed_at: Some(&clock.now_iso8601()),
-                            duration_ms: Some(elapsed_ms),
-                        });
+                        Self::persist_phase_log_from_transcript(
+                            store,
+                            crate::db::NewPhaseLogParams {
+                                run_id: &run_id,
+                                task_code: task_code_str,
+                                phase: "decompose",
+                                status: "failed",
+                                verdict: Some("FAIL"),
+                                log_output: rendered.as_deref(),
+                                started_at: &stage_start,
+                                completed_at: Some(&clock.now_iso8601()),
+                                duration_ms: Some(elapsed_ms),
+                            },
+                            &transcript,
+                        );
                         let _ = store.record_run_complete(
                             &run_id,
                             "failed",
@@ -791,17 +804,21 @@ impl FlowEngine {
                         }
                         if let Some(ref store) = db_opt {
                             let rendered = transcript.render();
-                            let _ = store.record_phase_log(crate::db::NewPhaseLogParams {
-                                run_id: &run_id,
-                                task_code: task_code_str,
-                                phase: "decompose",
-                                status: "failed",
-                                verdict: Some("FAIL"),
-                                log_output: rendered.as_deref(),
-                                started_at: &stage_start,
-                                completed_at: Some(&clock.now_iso8601()),
-                                duration_ms: Some(elapsed_ms),
-                            });
+                            Self::persist_phase_log_from_transcript(
+                                store,
+                                crate::db::NewPhaseLogParams {
+                                    run_id: &run_id,
+                                    task_code: task_code_str,
+                                    phase: "decompose",
+                                    status: "failed",
+                                    verdict: Some("FAIL"),
+                                    log_output: rendered.as_deref(),
+                                    started_at: &stage_start,
+                                    completed_at: Some(&clock.now_iso8601()),
+                                    duration_ms: Some(elapsed_ms),
+                                },
+                                &transcript,
+                            );
                             let _ = store.record_run_complete(
                                 &run_id,
                                 "failed",
@@ -820,20 +837,29 @@ impl FlowEngine {
                     None,
                     Some(&decomp_done_ts),
                 );
+                status_log.set_stage_agent(
+                    StageKind::Task,
+                    transcript.executing_provider(),
+                    transcript.executing_model(),
+                );
                 let _ = status_log.save_to_file(&status_log_path);
                 if let Some(ref store) = db_opt {
                     let rendered = transcript.render();
-                    let _ = store.record_phase_log(crate::db::NewPhaseLogParams {
-                        run_id: &run_id,
-                        task_code: task_code_str,
-                        phase: "decompose",
-                        status: "complete",
-                        verdict: Some("PASS"),
-                        log_output: rendered.as_deref(),
-                        started_at: &stage_start,
-                        completed_at: Some(&clock.now_iso8601()),
-                        duration_ms: Some(elapsed_ms),
-                    });
+                    Self::persist_phase_log_from_transcript(
+                        store,
+                        crate::db::NewPhaseLogParams {
+                            run_id: &run_id,
+                            task_code: task_code_str,
+                            phase: "decompose",
+                            status: "complete",
+                            verdict: Some("PASS"),
+                            log_output: rendered.as_deref(),
+                            started_at: &stage_start,
+                            completed_at: Some(&clock.now_iso8601()),
+                            duration_ms: Some(elapsed_ms),
+                        },
+                        &transcript,
+                    );
                     let _ = store.record_run_complete(
                         &run_id,
                         "completed",
@@ -1128,8 +1154,17 @@ impl FlowEngine {
                 }
                 let fail_ts = clock.now_iso8601();
                 let dur_ms = stage_start_instant.elapsed().as_millis() as i64;
+                if transcript.executing_provider().is_some() {
+                    status_log.set_stage_agent(
+                        stage,
+                        transcript.executing_provider(),
+                        transcript.executing_model(),
+                    );
+                    let _ = status_log.save_to_file(&status_log_path);
+                }
                 if let Some(ref db) = db_opt {
-                    let _ = db.record_phase_log_with_usage(
+                    Self::persist_phase_log_from_transcript(
+                        db,
                         crate::db::NewPhaseLogParams {
                             run_id: &run_id,
                             task_code: task_code_str,
@@ -1141,7 +1176,7 @@ impl FlowEngine {
                             completed_at: Some(&fail_ts),
                             duration_ms: Some(dur_ms),
                         },
-                        stage_usage,
+                        &transcript,
                     );
                     let total_dur = run_start_instant.elapsed().as_millis() as i64;
                     let _ = db.record_run_complete(&run_id, "failed", &fail_ts, total_dur);
@@ -1230,6 +1265,11 @@ impl FlowEngine {
                             None,
                             Some(&stage_ts),
                         );
+                        status_log.set_stage_agent(
+                            stage,
+                            transcript.executing_provider(),
+                            transcript.executing_model(),
+                        );
                         let _ = status_log.save_to_file(&status_log_path);
                         if let Some(ref db) = db_opt {
                             if let Err(sync_err) = db.sync_task_artifacts(task_code_str, &task_dir)
@@ -1238,7 +1278,8 @@ impl FlowEngine {
                                     "warning: artifact sync for {task_code_str} skipped: {sync_err}"
                                 ));
                             }
-                            let _ = db.record_phase_log_with_usage(
+                            Self::persist_phase_log_from_transcript(
+                                db,
                                 crate::db::NewPhaseLogParams {
                                     run_id: &run_id,
                                     task_code: task_code_str,
@@ -1250,7 +1291,7 @@ impl FlowEngine {
                                     completed_at: Some(&stage_ts),
                                     duration_ms: Some(stage_duration_ms),
                                 },
-                                stage_usage,
+                                &transcript,
                             );
                             let total_dur = run_start_instant.elapsed().as_millis() as i64;
                             let _ = db.record_run_complete(&run_id, "failed", &stage_ts, total_dur);
@@ -1285,6 +1326,11 @@ impl FlowEngine {
                         None,
                         Some(&stage_ts),
                     );
+                    status_log.set_stage_agent(
+                        stage,
+                        transcript.executing_provider(),
+                        transcript.executing_model(),
+                    );
                     let _ = status_log.save_to_file(&status_log_path);
                     if let Some(ref db) = db_opt {
                         if let Err(sync_err) = db.sync_task_artifacts(task_code_str, &task_dir) {
@@ -1292,7 +1338,8 @@ impl FlowEngine {
                                 "warning: artifact sync for {task_code_str} skipped: {sync_err}"
                             ));
                         }
-                        let _ = db.record_phase_log_with_usage(
+                        Self::persist_phase_log_from_transcript(
+                            db,
                             crate::db::NewPhaseLogParams {
                                 run_id: &run_id,
                                 task_code: task_code_str,
@@ -1304,7 +1351,7 @@ impl FlowEngine {
                                 completed_at: Some(&stage_ts),
                                 duration_ms: Some(stage_duration_ms),
                             },
-                            stage_usage,
+                            &transcript,
                         );
                         let total_dur = run_start_instant.elapsed().as_millis() as i64;
                         let _ = db.record_run_complete(&run_id, "failed", &stage_ts, total_dur);
@@ -1359,6 +1406,11 @@ impl FlowEngine {
                         None,
                         Some(&stage_ts),
                     );
+                    status_log.set_stage_agent(
+                        stage,
+                        transcript.executing_provider(),
+                        transcript.executing_model(),
+                    );
                     let _ = status_log.save_to_file(&status_log_path);
                     if let Some(ref db) = db_opt {
                         if let Err(sync_err) = db.sync_task_artifacts(task_code_str, &task_dir) {
@@ -1366,7 +1418,8 @@ impl FlowEngine {
                                 "warning: artifact sync for {task_code_str} skipped: {sync_err}"
                             ));
                         }
-                        let _ = db.record_phase_log_with_usage(
+                        Self::persist_phase_log_from_transcript(
+                            db,
                             crate::db::NewPhaseLogParams {
                                 run_id: &run_id,
                                 task_code: task_code_str,
@@ -1378,7 +1431,7 @@ impl FlowEngine {
                                 completed_at: Some(&stage_ts),
                                 duration_ms: Some(stage_duration_ms),
                             },
-                            stage_usage,
+                            &transcript,
                         );
                         let total_dur = run_start_instant.elapsed().as_millis() as i64;
                         let _ = db.record_run_complete(&run_id, "failed", &stage_ts, total_dur);
@@ -1456,6 +1509,11 @@ impl FlowEngine {
                             None,
                             Some(&stage_ts),
                         );
+                        status_log.set_stage_agent(
+                            stage,
+                            transcript.executing_provider(),
+                            transcript.executing_model(),
+                        );
                         let _ = status_log.save_to_file(&status_log_path);
                         if let Some(ref db) = db_opt {
                             if let Err(sync_err) = db.sync_task_artifacts(task_code_str, &task_dir)
@@ -1464,7 +1522,8 @@ impl FlowEngine {
                                     "warning: artifact sync for {task_code_str} skipped: {sync_err}"
                                 ));
                             }
-                            let _ = db.record_phase_log_with_usage(
+                            Self::persist_phase_log_from_transcript(
+                                db,
                                 crate::db::NewPhaseLogParams {
                                     run_id: &run_id,
                                     task_code: task_code_str,
@@ -1476,7 +1535,7 @@ impl FlowEngine {
                                     completed_at: Some(&stage_ts),
                                     duration_ms: Some(stage_duration_ms),
                                 },
-                                stage_usage,
+                                &transcript,
                             );
                             let total_dur = run_start_instant.elapsed().as_millis() as i64;
                             let _ = db.record_run_complete(&run_id, "failed", &stage_ts, total_dur);
@@ -1580,6 +1639,11 @@ impl FlowEngine {
                 status_log.set_stage_status(stage, "complete", None, None, Some(&stage_ts));
             }
 
+            status_log.set_stage_agent(
+                stage,
+                transcript.executing_provider(),
+                transcript.executing_model(),
+            );
             status_log.save_to_file(&status_log_path)?;
 
             if let Some(ref db) = db_opt {
@@ -1588,7 +1652,8 @@ impl FlowEngine {
                         "warning: artifact sync for {task_code_str} skipped: {e}"
                     ));
                 }
-                let _ = db.record_phase_log_with_usage(
+                Self::persist_phase_log_from_transcript(
+                    db,
                     crate::db::NewPhaseLogParams {
                         run_id: &run_id,
                         task_code: task_code_str,
@@ -1600,7 +1665,7 @@ impl FlowEngine {
                         completed_at: Some(&stage_ts),
                         duration_ms: Some(stage_duration_ms),
                     },
-                    stage_usage,
+                    &transcript,
                 );
                 for entry in &commentary_records {
                     if entry.target_phase.eq_ignore_ascii_case(stage.as_str()) {
@@ -1693,17 +1758,21 @@ impl FlowEngine {
                     if let Err(err) = decomp_stage_res {
                         if let Some(ref store) = db_opt {
                             let rendered = decomp_transcript.render();
-                            let _ = store.record_phase_log(crate::db::NewPhaseLogParams {
-                                run_id: &run_id,
-                                task_code: task_code_str,
-                                phase: "decompose",
-                                status: "failed",
-                                verdict: Some("FAIL"),
-                                log_output: rendered.as_deref(),
-                                started_at: &decomp_start,
-                                completed_at: Some(&clock.now_iso8601()),
-                                duration_ms: Some(decomp_elapsed_ms),
-                            });
+                            Self::persist_phase_log_from_transcript(
+                                store,
+                                crate::db::NewPhaseLogParams {
+                                    run_id: &run_id,
+                                    task_code: task_code_str,
+                                    phase: "decompose",
+                                    status: "failed",
+                                    verdict: Some("FAIL"),
+                                    log_output: rendered.as_deref(),
+                                    started_at: &decomp_start,
+                                    completed_at: Some(&clock.now_iso8601()),
+                                    duration_ms: Some(decomp_elapsed_ms),
+                                },
+                                &decomp_transcript,
+                            );
                             let _ = store.record_run_complete(
                                 &run_id,
                                 "failed",
@@ -1737,17 +1806,21 @@ impl FlowEngine {
                     let decomp_done_ts = clock.now_iso8601();
                     if let Some(ref store) = db_opt {
                         let rendered = decomp_transcript.render();
-                        let _ = store.record_phase_log(crate::db::NewPhaseLogParams {
-                            run_id: &run_id,
-                            task_code: task_code_str,
-                            phase: "decompose",
-                            status: "complete",
-                            verdict: Some("PASS"),
-                            log_output: rendered.as_deref(),
-                            started_at: &decomp_start,
-                            completed_at: Some(&decomp_done_ts),
-                            duration_ms: Some(decomp_elapsed_ms),
-                        });
+                        Self::persist_phase_log_from_transcript(
+                            store,
+                            crate::db::NewPhaseLogParams {
+                                run_id: &run_id,
+                                task_code: task_code_str,
+                                phase: "decompose",
+                                status: "complete",
+                                verdict: Some("PASS"),
+                                log_output: rendered.as_deref(),
+                                started_at: &decomp_start,
+                                completed_at: Some(&decomp_done_ts),
+                                duration_ms: Some(decomp_elapsed_ms),
+                            },
+                            &decomp_transcript,
+                        );
                         let _ = store.record_run_complete(
                             &run_id,
                             "completed",
@@ -1870,21 +1943,43 @@ impl FlowEngine {
         }
     }
 
+    fn persist_phase_log_from_transcript(
+        store: &crate::db::SqliteStore,
+        params: crate::db::NewPhaseLogParams<'_>,
+        transcript: &crate::transcript::PhaseTranscript,
+    ) {
+        let stage_usage = (!transcript.token_usage().is_empty()
+            || transcript.token_usage().model.is_some())
+        .then_some(transcript.token_usage());
+        let _ = store.record_phase_log_with_agent_and_usage(
+            params,
+            transcript.executing_provider(),
+            transcript.executing_model(),
+            stage_usage,
+        );
+    }
+
     fn register_run_ownership(
         db: Option<&crate::db::SqliteStore>,
         run_id: &str,
         task_code: &str,
         slug: &str,
         started_at: &str,
+        default_agent: Option<(&str, Option<&str>)>,
     ) -> Result<()> {
         if let Some(store) = db {
+            let provider = default_agent
+                .map(|(p, _)| p)
+                .filter(|p| !p.trim().is_empty())
+                .unwrap_or("flow");
+            let model = default_agent.and_then(|(_, m)| m);
             store
                 .record_run_start(crate::db::NewRunParams {
                     run_id,
                     task_code,
                     slug,
-                    provider: "flow",
-                    model: None,
+                    provider,
+                    model,
                     started_at,
                 })
                 .map_err(|source| OrchestratorError::RunRegistration {
@@ -1989,17 +2084,21 @@ impl FlowEngine {
         let elapsed_ms = timer.elapsed().as_millis() as i64;
         if let Some(store) = db_opt {
             let rendered = transcript.render();
-            let _ = store.record_phase_log(crate::db::NewPhaseLogParams {
-                run_id,
-                task_code: task_code_str,
-                phase: "answer",
-                status: "complete",
-                verdict: Some("PASS"),
-                log_output: rendered.as_deref(),
-                started_at: &started,
-                completed_at: Some(&clock.now_iso8601()),
-                duration_ms: Some(elapsed_ms),
-            });
+            Self::persist_phase_log_from_transcript(
+                store,
+                crate::db::NewPhaseLogParams {
+                    run_id,
+                    task_code: task_code_str,
+                    phase: "answer",
+                    status: "complete",
+                    verdict: Some("PASS"),
+                    log_output: rendered.as_deref(),
+                    started_at: &started,
+                    completed_at: Some(&clock.now_iso8601()),
+                    duration_ms: Some(elapsed_ms),
+                },
+                &transcript,
+            );
         }
         if index_path.is_file() {
             let ts = clock.now_iso8601();
@@ -2228,17 +2327,21 @@ impl FlowEngine {
         }
         if let Some(store) = db_opt {
             let rendered = triage_transcript.render();
-            let _ = store.record_phase_log(crate::db::NewPhaseLogParams {
-                run_id,
-                task_code: task_code_str,
-                phase: "triage",
-                status: "complete",
-                verdict: Some(parsed.db_verdict_label()),
-                log_output: rendered.as_deref(),
-                started_at: &triage_start,
-                completed_at: Some(&clock.now_iso8601()),
-                duration_ms: Some(triage_elapsed_ms),
-            });
+            Self::persist_phase_log_from_transcript(
+                store,
+                crate::db::NewPhaseLogParams {
+                    run_id,
+                    task_code: task_code_str,
+                    phase: "triage",
+                    status: "complete",
+                    verdict: Some(parsed.db_verdict_label()),
+                    log_output: rendered.as_deref(),
+                    started_at: &triage_start,
+                    completed_at: Some(&clock.now_iso8601()),
+                    duration_ms: Some(triage_elapsed_ms),
+                },
+                &triage_transcript,
+            );
         }
         sink.write_line(&format!(
             "✓ [{}] Stage 0 triage re-run after clarification",

@@ -2818,3 +2818,125 @@ fn test_t326_worker_command_uses_worktree_checkout_paths() {
     assert_eq!(args[1], wt_path.to_string_lossy());
     assert_eq!(args[3], expected_dir.to_string_lossy());
 }
+
+#[test]
+fn test_execution_inspector_surfaces_agent_history_across_sqlite_and_status_log() {
+    let html = render_agentic_dev_ui();
+    assert!(html.contains("id=\"inspector-agents-pill\""));
+    assert!(html.contains("id=\"inspector-agent-history-panel\""));
+    assert!(html.contains("Agent Execution History"));
+    assert!(html.contains("<th>Agent</th>"));
+
+    let tmp = tempfile::tempdir().unwrap();
+    let active_dir = tmp.path().join("log");
+    let task_dir = active_dir.join("T10-agent-history");
+    std::fs::create_dir_all(&task_dir).unwrap();
+
+    let mut status_log = crate::status_log::StatusLog::default();
+    status_log.set_stage_status(crate::model::StageKind::Task, "complete", None, None, None);
+    status_log.append_historical_agent("requirement:cursor@claude-3.7-sonnet");
+    status_log.set_stage_status(
+        crate::model::StageKind::Review,
+        "complete",
+        Some("pass"),
+        None,
+        Some("2026-12-30T03:00:00Z"),
+    );
+    status_log.set_stage_agent(
+        crate::model::StageKind::Review,
+        Some("gemini"),
+        Some("gemini-2.5-pro"),
+    );
+    status_log
+        .save_to_file(&task_dir.join("status.log"))
+        .unwrap();
+
+    let db = crate::db::SqliteStore::open_in_memory().unwrap();
+    db.record_run_start(crate::db::NewRunParams {
+        run_id: "run-1",
+        task_code: "T10",
+        slug: "agent-history",
+        provider: "claude",
+        model: Some("claude-sonnet-4"),
+        started_at: "2026-12-30T01:00:00Z",
+    })
+    .unwrap();
+    db.record_phase_log(crate::db::NewPhaseLogParams {
+        run_id: "run-1",
+        task_code: "T10",
+        phase: "design",
+        status: "complete",
+        verdict: Some("pass"),
+        log_output: Some("design transcript"),
+        started_at: "2026-12-30T01:00:00Z",
+        completed_at: Some("2026-12-30T01:02:00Z"),
+        duration_ms: Some(120000),
+    })
+    .unwrap();
+    db.record_phase_log_with_agent_and_usage(
+        crate::db::NewPhaseLogParams {
+            run_id: "run-1",
+            task_code: "T10",
+            phase: "implement",
+            status: "complete",
+            verdict: Some("pass"),
+            log_output: Some("fallback transcript"),
+            started_at: "2026-12-30T01:02:00Z",
+            completed_at: Some("2026-12-30T01:06:00Z"),
+            duration_ms: Some(240000),
+        },
+        Some("openai"),
+        Some("gpt-5"),
+        None,
+    )
+    .unwrap();
+    db.record_run_complete("run-1", "completed", "2026-12-30T01:06:00Z", 360000)
+        .unwrap();
+
+    let analytics_req = HttpRequest {
+        method: HttpMethod::Get,
+        path: "/api/tasks/T10/analytics".to_string(),
+        query: None,
+        headers: browser_headers(),
+        body: Vec::new(),
+    };
+    let analytics_resp =
+        HttpServer::handle_request_with_context(&analytics_req, Some(&db), Some(&active_dir));
+    assert_eq!(analytics_resp.status, HttpStatus::Ok);
+    let analytics: crate::db::TaskExecutionAnalytics =
+        serde_json::from_slice(&analytics_resp.body).unwrap();
+    assert_eq!(
+        analytics.agents,
+        vec![
+            "cursor (claude-3.7-sonnet)".to_string(),
+            "claude (claude-sonnet-4)".to_string(),
+            "openai (gpt-5)".to_string(),
+            "gemini (gemini-2.5-pro)".to_string(),
+        ]
+    );
+    assert_eq!(analytics.agent_history.len(), 4);
+    assert!(analytics
+        .phase_timings
+        .iter()
+        .any(|pt| pt.phase == "implement" && pt.provider.as_deref() == Some("openai")));
+    assert!(analytics
+        .phase_timings
+        .iter()
+        .any(|pt| pt.phase == "review" && pt.provider.as_deref() == Some("gemini")));
+
+    let logs_req = HttpRequest {
+        method: HttpMethod::Get,
+        path: "/api/tasks/T10/logs".to_string(),
+        query: None,
+        headers: browser_headers(),
+        body: Vec::new(),
+    };
+    let logs_resp =
+        HttpServer::handle_request_with_context(&logs_req, Some(&db), Some(&active_dir));
+    assert_eq!(logs_resp.status, HttpStatus::Ok);
+    let logs: Vec<crate::db::PhaseLogRecord> = serde_json::from_slice(&logs_resp.body).unwrap();
+    assert_eq!(logs.len(), 2);
+    assert_eq!(logs[0].provider.as_deref(), Some("claude"));
+    assert_eq!(logs[1].provider.as_deref(), Some("openai"));
+    assert_eq!(logs[1].model.as_deref(), Some("gpt-5"));
+}
