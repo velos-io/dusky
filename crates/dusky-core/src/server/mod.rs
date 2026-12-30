@@ -9,6 +9,7 @@ mod routes_tasks_actions;
 mod routes_tasks_core;
 mod scheduler;
 mod sse;
+mod start_route;
 mod ui;
 mod workspace;
 

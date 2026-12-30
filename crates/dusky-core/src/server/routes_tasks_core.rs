@@ -667,9 +667,10 @@ impl HttpServer {
                 }
             }
         }
-        let queued = db
-            .and_then(|store| store.queued_tasks().ok())
+        let queued_pairs = db
+            .and_then(|store| store.queued_tasks_with_repos().ok())
             .unwrap_or_default();
+        let current_repo_id = repo_meta.map(|r| r.id.as_str());
         let parallelism_limit = db
             .and_then(|store| store.get_app_settings().ok())
             .map(|s| s.parallelism)
@@ -793,18 +794,25 @@ impl HttpServer {
         Ok(tasks
             .into_iter()
             .map(|task| {
-                let queue_position = queued
+                let queue_position = queued_pairs
                     .iter()
-                    .position(|code| code == task.code.as_str())
+                    .position(|(code, q_rid)| {
+                        code == task.code.as_str()
+                            && match (current_repo_id, q_rid.as_deref()) {
+                                (Some(cur), Some(q)) => cur == q,
+                                _ => true,
+                            }
+                    })
                     .map(|i| i + 1);
                 let is_queued = queue_position.is_some();
                 let queue_hold_reason = if is_queued {
-                    Self::explain_queue_hold(
+                    Self::explain_queue_hold_with_repos(
                         &task,
                         &tasks_for_hold,
                         dir,
                         db,
-                        &queued,
+                        &queued_pairs,
+                        current_repo_id,
                         parallelism_limit,
                         repo_meta.map(|r| Path::new(r.path.as_str())),
                     )
@@ -898,6 +906,26 @@ impl HttpServer {
                         }
                     })
                     .collect();
+                let unresolved_prerequisites = crate::queue::TaskQueue::get_unresolved_dependencies(
+                    &task,
+                    &tasks_for_hold,
+                    Some(dir),
+                );
+                let is_live_running = !task.paused
+                    && active_slots.iter().any(|s| {
+                        s.task_code == task.code.as_str() && crate::slot::is_pid_alive(s.pid)
+                    });
+                let queue_state = if is_live_running {
+                    Some("running".to_string())
+                } else if is_queued {
+                    if !unresolved_prerequisites.is_empty() {
+                        Some("queued_awaiting_prerequisites".to_string())
+                    } else {
+                        Some("queued_awaiting_slot".to_string())
+                    }
+                } else {
+                    None
+                };
                 BoardTask {
                     task,
                     queued: is_queued,
@@ -909,6 +937,8 @@ impl HttpServer {
                     blocked_duration_ms,
                     backlog_duration_ms,
                     queue_hold_reason,
+                    queue_state,
+                    unresolved_prerequisites,
                     parent_code,
                     scope,
                     scoped_repos,
@@ -1529,214 +1559,25 @@ impl HttpServer {
                         }
                     }
                 };
-                let allow_queue_deps = start_req.queue_dependencies
+                let allow_auto_chain = start_req.queue_dependencies
                     || db
                         .and_then(|s| s.get_app_settings().ok())
                         .map(|s| s.auto_queue_dependencies)
                         .unwrap_or(false);
 
-                if allow_queue_deps {
-                    if let Some(store) = db {
-                        let tasks_snap_opt = match control_plane {
-                            Some(cp) => cp
-                                .list_tasks(&crate::control_plane::TaskFilter {
-                                    include_archived: true,
-                                    include_deleted: false,
-                                    status: None,
-                                })
-                                .ok(),
-                            None => {
-                                crate::queue::TaskQueue::load_index(&dir.join("index.json")).ok()
-                            }
-                        };
-                        if let Some(tasks_snap) = tasks_snap_opt {
-                            let has_unsatisfied = tasks_snap
-                                .iter()
-                                .find(|t| t.code.as_str().eq_ignore_ascii_case(code))
-                                .is_some_and(|entry| {
-                                    entry.blocked_by.iter().any(|dep| {
-                                        !tasks_snap.iter().any(|other| {
-                                            other.code.as_str().eq_ignore_ascii_case(dep.trim())
-                                                && matches!(
-                                                    other.status,
-                                                    crate::model::TaskStatus::Completed
-                                                        | crate::model::TaskStatus::ReviewDone
-                                                        | crate::model::TaskStatus::ObservationDone
-                                                        | crate::model::TaskStatus::Closed
-                                                        | crate::model::TaskStatus::TaskCompleted
-                                                )
-                                        })
-                                    })
-                                });
-                            if has_unsatisfied {
-                                let slots_dir = crate::slot::SlotManager::slots_dir(dir);
-                                let occupancy = crate::slot::SlotManager::inspect_slots(&slots_dir);
-                                let running_codes: std::collections::HashSet<String> = occupancy
-                                    .active
-                                    .iter()
-                                    .filter(|s| crate::slot::is_pid_alive(s.pid))
-                                    .map(|s| s.task_code.to_ascii_uppercase())
-                                    .collect();
-                                let queued_codes: std::collections::HashSet<String> = store
-                                    .queued_tasks()
-                                    .unwrap_or_default()
-                                    .into_iter()
-                                    .map(|c| c.to_ascii_uppercase())
-                                    .collect();
-                                let completed_set: std::collections::HashSet<String> = tasks_snap
-                                    .iter()
-                                    .filter(|t| {
-                                        matches!(
-                                            t.status,
-                                            crate::model::TaskStatus::Completed
-                                                | crate::model::TaskStatus::ReviewDone
-                                                | crate::model::TaskStatus::ObservationDone
-                                                | crate::model::TaskStatus::Closed
-                                                | crate::model::TaskStatus::TaskCompleted
-                                        ) || t.archived
-                                    })
-                                    .map(|t| t.code.as_str().to_ascii_uppercase())
-                                    .collect();
-                                let mut visiting = std::collections::HashSet::new();
-                                let mut visited = std::collections::HashSet::new();
-                                let mut chain: Vec<String> = Vec::new();
-                                let mut chain_err: Option<String> = None;
-
-                                #[allow(clippy::too_many_arguments)]
-                                fn dfs_deps(
-                                    cur: &str,
-                                    tasks: &[crate::model::TaskEntry],
-                                    completed: &std::collections::HashSet<String>,
-                                    running: &std::collections::HashSet<String>,
-                                    queued: &std::collections::HashSet<String>,
-                                    visiting: &mut std::collections::HashSet<String>,
-                                    visited: &mut std::collections::HashSet<String>,
-                                    chain: &mut Vec<String>,
-                                    err_out: &mut Option<String>,
-                                ) {
-                                    if err_out.is_some() {
-                                        return;
-                                    }
-                                    let norm = cur.trim().to_ascii_uppercase();
-                                    if !visiting.insert(norm.clone()) {
-                                        *err_out = Some(format!(
-                                            "Dependency cycle detected involving {norm}"
-                                        ));
-                                        return;
-                                    }
-                                    if visited.contains(&norm) {
-                                        visiting.remove(&norm);
-                                        return;
-                                    }
-                                    if let Some(entry) = tasks
-                                        .iter()
-                                        .find(|t| t.code.as_str().eq_ignore_ascii_case(&norm))
-                                    {
-                                        for raw_dep in &entry.blocked_by {
-                                            let dep = raw_dep.trim().to_ascii_uppercase();
-                                            if dep.is_empty() || completed.contains(&dep) {
-                                                continue;
-                                            }
-                                            let Some(dep_entry) = tasks.iter().find(|t| {
-                                                t.code.as_str().eq_ignore_ascii_case(&dep)
-                                            }) else {
-                                                *err_out = Some(format!(
-                                                    "Prerequisite task {dep} not found"
-                                                ));
-                                                return;
-                                            };
-                                            let is_dep_error = matches!(
-                                                dep_entry.status,
-                                                crate::model::TaskStatus::Failed
-                                                    | crate::model::TaskStatus::TimedOut
-                                                    | crate::model::TaskStatus::VerifyFail
-                                                    | crate::model::TaskStatus::QualityGateFail
-                                            ) || dep_entry.user_input.as_deref()
-                                                == Some("REQUIRED");
-                                            if is_dep_error {
-                                                *err_out = Some(format!(
-                                                    "Cannot auto-queue {norm}: prerequisite {dep} is in Blocked state ({}) — resolve {dep} first",
-                                                    dep_entry.status.as_str()
-                                                ));
-                                                return;
-                                            }
-                                            dfs_deps(
-                                                &dep, tasks, completed, running, queued, visiting,
-                                                visited, chain, err_out,
-                                            );
-                                            if err_out.is_some() {
-                                                return;
-                                            }
-                                            if !running.contains(&dep)
-                                                && !queued.contains(&dep)
-                                                && !chain.contains(&dep)
-                                            {
-                                                chain.push(dep);
-                                            }
-                                        }
-                                    }
-                                    visiting.remove(&norm);
-                                    visited.insert(norm);
-                                }
-
-                                dfs_deps(
-                                    code,
-                                    &tasks_snap,
-                                    &completed_set,
-                                    &running_codes,
-                                    &queued_codes,
-                                    &mut visiting,
-                                    &mut visited,
-                                    &mut chain,
-                                    &mut chain_err,
-                                );
-
-                                if let Some(msg) = chain_err {
-                                    return Some(HttpResponse::error(HttpStatus::BadRequest, msg));
-                                }
-
-                                for dep_code in &chain {
-                                    let _ = store.enqueue_task(dep_code);
-                                }
-                                let _ = store.enqueue_task(code);
-                                {
-                                    use crate::traits::Clock;
-                                    let now_iso = crate::traits::SystemClock::new().now_iso8601();
-                                    let _ = store.record_task_started_at(code, &now_iso);
-                                }
-                                if let Some(wake) = queue_wake {
-                                    wake.store(true, std::sync::atomic::Ordering::SeqCst);
-                                }
-                                let resp = StartTaskResponse {
-                                    status: "queued".into(),
-                                    task_code: code.to_string(),
-                                    pid: None,
-                                    slot_index: None,
-                                    message: if chain.is_empty() {
-                                        format!(
-                                            "Task {code} queued; waiting for running/queued prerequisites"
-                                        )
-                                    } else {
-                                        format!(
-                                            "Queued prerequisite(s) {} ahead of {code}",
-                                            chain.join(" -> ")
-                                        )
-                                    },
-                                    run_id: None,
-                                };
-                                return Some(
-                                    HttpResponse::json(HttpStatus::Ok, &resp).unwrap_or_else(
-                                        |_| {
-                                            HttpResponse::error(
-                                                HttpStatus::InternalServerError,
-                                                "Failed to serialize start response",
-                                            )
-                                        },
-                                    ),
-                                );
-                            }
-                        }
-                    }
+                if let Some(dep_resp) = Self::try_start_dependency_queue_paths(
+                    super::start_route::StartDependencyQueueParams {
+                        code,
+                        dir,
+                        repo_root,
+                        db,
+                        control_plane,
+                        allow_auto_chain,
+                        queue_only: start_req.queue_only,
+                        queue_wake,
+                    },
+                ) {
+                    return Some(dep_resp);
                 }
 
                 match Self::dispatch_task_runner_with_wake(

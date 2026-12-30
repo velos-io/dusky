@@ -894,15 +894,39 @@ echo "Check clippy warnings" | <span class="cli-exe">dusky</span> --provider cod
             </tr>
             <tr>
               <td><strong>Settings &rarr; Auto-queue unstarted dependencies when starting a dependent task</strong></td>
-              <td>Whether starting a task with unstarted prerequisites queues its whole dependency chain first (default: off — the board prompts for confirmation instead).</td>
+              <td>Whether queueing or starting a task with idle prerequisites automatically enqueues its transitive dependency chain in topological order ahead of the task (default: off — the board offers both <strong>Queue All</strong> and <strong>Queue &lt;CODE&gt; Only</strong>).</td>
             </tr>
           </tbody>
         </table>
         <p>
           Dependencies are visible on the board: each card shows a 🔗 pill per prerequisite (labelled with that task's
           code and status) and a ↳ badge linking children back to their parent initiative; selecting either scrolls to
-          the referenced card. When auto-queueing is off, starting a task whose prerequisites have not started prompts
-          you to confirm queueing the dependency chain first, in order.
+          the referenced card.
+        </p>
+        <p>
+          <strong>Permissive enqueue &amp; Just-In-Time (JIT) dispatch:</strong> Queueing a task always succeeds unless
+          a prerequisite is invalid (unknown code, dependency cycle, or in a terminal blocked state such as
+          <code>FAILED</code>, <code>VERIFY_FAIL</code>, <code>QUALITY_GATE_FAIL</code>, or awaiting operator input,
+          all of which return <code>400 Bad Request</code>). When auto-queueing is off and idle prerequisites exist,
+          the board modal lets you choose <strong>Queue All</strong> (sends <code>{"queue_dependencies": true}</code>,
+          enqueuing transitive idle prerequisites in dependency order ahead of the task) or
+          <strong>Queue &lt;CODE&gt; Only</strong> (sends <code>{"queue_only": true}</code>, returning
+          <code>200 OK</code> with <code>status: "queued"</code> and <code>idle_prerequisites</code> naming which
+          upstream tasks still need to be queued or started). An unadorned immediate-start request
+          (<code>POST /api/tasks/&lt;CODE&gt;/start</code> with an empty body and <code>auto_queue_dependencies</code>
+          disabled) continues to return <code>400 Bad Request</code> when prerequisites are incomplete; API clients
+          expressing queue intent should pass <code>{"queue_only": true}</code> or
+          <code>{"queue_dependencies": true}</code>.
+        </p>
+        <p>
+          Prerequisite satisfaction is enforced <strong>just-in-time at dequeue</strong>: the dispatcher skips queued
+          tasks whose <code>blocked_by</code> prerequisites have not yet reached <code>REVIEW_DONE</code> or
+          <code>TASK_COMPLETED</code> without removing them from the queue, allowing eligible tasks behind them to run
+          when slots are free. <code>GET /api/tasks</code> surfaces <code>queue_state</code>
+          (<code>queued_awaiting_prerequisites</code>, <code>queued_awaiting_slot</code>, or <code>running</code>),
+          <code>unresolved_prerequisites</code>, and a distinct <code>queue_hold_reason</code> separating prerequisite
+          waits from slot-capacity and FIFO holds. Once prerequisites complete, queued dependent tasks drain
+          automatically on the next dispatch tick.
         </p>
         <p>
           Decomposition plans are validated before anything is written: a plan whose children reference an unknown task

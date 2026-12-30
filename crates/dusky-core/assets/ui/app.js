@@ -362,6 +362,7 @@
             const visiting = new Set();
             const visited = new Set();
             const chain = [];
+            let hasInflight = false;
             let blockedErr = null;
 
             function dfs(code) {
@@ -390,7 +391,11 @@
                     }
                     dfs(dep);
                     if (blockedErr) return;
-                    if (depTask && !depTask.queued && !(!depTask.paused && depTask.pid) && !chain.includes(dep)) {
+                    const isDepRunning = Boolean(depTask && !depTask.paused && depTask.pid);
+                    const isDepQueued = Boolean(depTask && depTask.queued);
+                    if (isDepRunning || isDepQueued) {
+                        hasInflight = true;
+                    } else if (depTask && !chain.includes(dep)) {
                         chain.push(dep);
                     }
                 }
@@ -399,7 +404,7 @@
             }
 
             dfs(normTarget);
-            return { chain, error: blockedErr };
+            return { chain, hasInflight, error: blockedErr };
         }
 
         function openDepQueueModal(code, chain, repoId) {
@@ -408,9 +413,10 @@
             const summaryEl = document.getElementById('dep-queue-summary');
             const listEl = document.getElementById('dep-queue-list');
             const cb = document.getElementById('dep-queue-always-checkbox');
+            const onlyBtn = document.getElementById('dep-queue-task-only-btn');
             const btn = document.getElementById('dep-queue-confirm-btn');
             if (summaryEl) {
-                summaryEl.textContent = 'Starting ' + code + ' requires ' + chain.length + ' unstarted prerequisite(s). Agree to queue them first in dependency order?';
+                summaryEl.textContent = 'Task ' + code + ' depends on ' + chain.length + ' idle prerequisite(s) (' + chain.join(', ') + '). Queue the full chain in dependency order, or queue ' + code + ' only (it will wait until prerequisites complete)?';
             }
             if (listEl) {
                 const fullChain = chain.concat([code]);
@@ -420,6 +426,7 @@
                 ).join('');
             }
             if (cb) cb.checked = false;
+            if (onlyBtn) onlyBtn.textContent = 'Queue ' + code + ' Only';
             if (btn) btn.textContent = 'Queue All (' + (chain.length + 1) + ')';
             document.getElementById('dep-queue-modal')?.classList?.add('open');
         }
@@ -430,13 +437,21 @@
             document.getElementById('dep-queue-modal')?.classList?.remove('open');
         }
 
+        function confirmDepQueueTaskOnly() {
+            const code = pendingDepQueueTaskCode;
+            const repoId = pendingDepQueueRepoId;
+            closeDepQueueModal();
+            if (!code) return;
+            executeStartTask(code, { queueOnly: true }, repoId);
+        }
+
         function confirmDepQueueStart() {
             const code = pendingDepQueueTaskCode;
             const repoId = pendingDepQueueRepoId;
             const alwaysAuto = Boolean(document.getElementById('dep-queue-always-checkbox')?.checked);
             closeDepQueueModal();
             if (!code) return;
-            const proceed = () => executeStartTask(code, true, repoId);
+            const proceed = () => executeStartTask(code, { queueDependencies: true }, repoId);
             if (alwaysAuto) {
                 window.autoQueueDependencies = true;
                 duskyFetch('/api/settings', {
@@ -449,13 +464,27 @@
             }
         }
 
-        function executeStartTask(code, queueDependencies, repoId) {
+        function executeStartTask(code, optionsOrQueueDeps, repoId) {
             if (typeof repoId === 'string' && repoId.trim()) {
                 window.activeTaskRepoId = repoId.trim();
             }
-            const init = queueDependencies
-                ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ queue_dependencies: true }) }
-                : { method: 'POST' };
+            const queueDependencies = typeof optionsOrQueueDeps === 'object' && optionsOrQueueDeps !== null
+                ? Boolean(optionsOrQueueDeps.queueDependencies)
+                : Boolean(optionsOrQueueDeps);
+            const queueOnly = typeof optionsOrQueueDeps === 'object' && optionsOrQueueDeps !== null
+                ? Boolean(optionsOrQueueDeps.queueOnly)
+                : false;
+            let init = { method: 'POST' };
+            if (queueDependencies || queueOnly) {
+                const payload = {};
+                if (queueDependencies) payload.queue_dependencies = true;
+                if (queueOnly) payload.queue_only = true;
+                init = {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(payload),
+                };
+            }
             duskyFetch(taskApiUrl(code, '/start', repoId), init)
                 .then(r => {
                     if (!r.ok) return r.json().then(j => { throw new Error(j.error || 'Server error'); });
@@ -477,7 +506,7 @@
             if (effectiveRepoId) {
                 window.activeTaskRepoId = effectiveRepoId;
             }
-            const { chain, error } = computeUnstartedDepChain(code, effectiveRepoId);
+            const { chain, hasInflight, error } = computeUnstartedDepChain(code, effectiveRepoId);
             if (error) {
                 showToast(error, true);
                 return;
@@ -486,7 +515,15 @@
                 openDepQueueModal(code, chain, effectiveRepoId);
                 return;
             }
-            executeStartTask(code, chain.length > 0, effectiveRepoId);
+            if (chain.length > 0) {
+                executeStartTask(code, { queueDependencies: true }, effectiveRepoId);
+                return;
+            }
+            if (hasInflight) {
+                executeStartTask(code, { queueOnly: true }, effectiveRepoId);
+                return;
+            }
+            executeStartTask(code, false, effectiveRepoId);
         }
 
         function retryTask(code, phase, repoId) {
@@ -4018,7 +4055,13 @@
                         const status = boardTaskStatus(t);
                         const statusBadge = '<span class="priority-badge task-status-label" title="Workflow status" style="background:var(--bg-elevated); color:var(--text-dim); white-space:normal;">' + escapeHtml(formatWorkflowStatusLabel(status)) + '</span>';
                         const isReady = status === 'PENDING' || status === 'BACKLOG';
-                        const intakeLabel = t.queued ? '⏳ Queued #' + String(t.queue_position ?? '') : (isReady ? 'Ready' : 'Created');
+                        const awaitingDeps = t.queued && (
+                            t.queue_state === 'queued_awaiting_prerequisites'
+                            || (Array.isArray(t.unresolved_prerequisites) && t.unresolved_prerequisites.length > 0)
+                        );
+                        const intakeLabel = t.queued
+                            ? ('⏳ Queued #' + String(t.queue_position ?? '') + (awaitingDeps ? ' · awaiting deps' : ''))
+                            : (isReady ? 'Ready' : 'Created');
                         const queueHoldTitle = (t.queued && typeof t.queue_hold_reason === 'string' && t.queue_hold_reason.trim())
                             ? t.queue_hold_reason.trim()
                             : (t.queued ? 'Waiting for an execution slot; first in, first out' : (isReady ? 'Eligible for automatic queue execution' : 'Awaiting Start; excluded from automatic queue execution'));

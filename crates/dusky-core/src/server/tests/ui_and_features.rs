@@ -491,6 +491,7 @@ fn started_task_admission(code: &str, pid: u32) -> TaskAdmission {
         slot_index: Some(0),
         message: "started".to_string(),
         run_id: None,
+        ..Default::default()
     })
 }
 
@@ -1052,6 +1053,9 @@ fn test_t305_todo_lane_dep_overflow_and_auto_queue_dependencies() {
     let html = render_agentic_dev_ui();
     assert!(html.contains(r#"id="setting-auto-queue-dependencies""#));
     assert!(html.contains(r#"id="dep-queue-modal""#));
+    assert!(html.contains(r#"id="dep-queue-task-only-btn""#));
+    assert!(html.contains("confirmDepQueueTaskOnly"));
+    assert!(html.contains("queued_awaiting_prerequisites"));
     assert!(html.contains("dep-pill-overflow"));
     assert!(html.contains("const isAttnRequired = t.userInput === 'REQUIRED';"));
 }
@@ -2656,6 +2660,7 @@ fn test_t326_parallel_distinct_worktrees_at_parallelism_two() {
             slot_index: Some(0),
             message: "started".into(),
             run_id: None,
+            ..Default::default()
         }))
     });
     assert_eq!(
@@ -2745,6 +2750,7 @@ fn test_t326_same_worktree_key_serializes_at_parallelism_two() {
             slot_index: Some(1),
             message: "started".into(),
             run_id: None,
+            ..Default::default()
         }))
     });
     assert!(

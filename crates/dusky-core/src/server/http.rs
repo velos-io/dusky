@@ -440,9 +440,11 @@ pub struct TaskProviderResponse {
 pub struct StartTaskRequest {
     #[serde(default)]
     pub queue_dependencies: bool,
+    #[serde(default)]
+    pub queue_only: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StartTaskResponse {
     pub status: String,
     pub task_code: String,
@@ -453,6 +455,12 @@ pub struct StartTaskResponse {
     pub message: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub queued_dependencies: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub idle_prerequisites: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub inflight_prerequisites: Vec<String>,
 }
 
 pub(crate) enum TaskAdmission {

@@ -146,19 +146,34 @@ sleep 0.12
 printf '%s\n' "$CODE" >> "$ORDER_LOG"
 
 python3 - "$ACTIVE_DIR/index.json" "$CODE" <<'PY'
-import json, os, sys, tempfile
+import glob, json, os, sys, tempfile
 index_path, code = sys.argv[1], sys.argv[2]
+active_dir = os.path.dirname(index_path)
+slug = "task"
 with open(index_path, "r", encoding="utf-8") as f:
     tasks = json.load(f)
 for t in tasks:
     if t.get("code") == code:
+        slug = t.get("slug") or "task"
         t["status"] = "TASK_COMPLETED"
         t["stage"] = "TASK_COMPLETED"
         t["paused"] = False
         t.pop("pid", None)
         t["last_updated"] = "2026-12-16T13:00:00Z"
         break
-fd, tmp = tempfile.mkstemp(prefix=".index.json.", dir=os.path.dirname(index_path))
+for td in glob.glob(os.path.join(active_dir, code + "-*")):
+    if os.path.isdir(td):
+        with open(os.path.join(td, "status.log"), "w", encoding="utf-8") as sf:
+            sf.write(
+                "task:\n  code: " + code + "\n  slug: " + slug + "\n  status: complete\n"
+                "requirement:\n  status: complete\n"
+                "design:\n  status: complete\n"
+                "implement:\n  status: complete\n"
+                "verify:\n  status: complete\n  verdict: pass\n"
+                "review:\n  status: complete\n  verdict: pass\n"
+                "git-commit:\n  status: complete\n"
+            )
+fd, tmp = tempfile.mkstemp(prefix=".index.json.", dir=active_dir)
 with os.fdopen(fd, "w", encoding="utf-8") as f:
     json.dump(tasks, f, indent=2)
 os.replace(tmp, index_path)
@@ -387,6 +402,68 @@ fn test_t279_single_slot_queue_drains_five_tasks_sequentially_and_recovers_stale
     assert!(
         !violation_file.exists(),
         "Phase 2 must preserve single-slot exclusion"
+    );
+
+    for (slug, blocked_by) in [
+        ("idle-prereq", vec![]),
+        ("permissive-dependent", vec!["T9"]),
+    ] {
+        let body = serde_json::json!({ "slug": slug, "blocked_by": blocked_by }).to_string();
+        let (st, resp) = http_request(addr, "POST", "/api/tasks", Some(&body));
+        assert_eq!(st, 201, "create {slug} failed: {resp}");
+    }
+
+    let (st_t10, body_t10) = http_request(
+        addr,
+        "POST",
+        "/api/tasks/T10/start",
+        Some(r#"{"queue_only":true}"#),
+    );
+    assert_eq!(
+        st_t10, 200,
+        "permissive enqueue of T10 with idle T9 failed: {body_t10}"
+    );
+    let resp_t10: StartTaskResponse = serde_json::from_str(&body_t10).unwrap();
+    assert_eq!(resp_t10.status, "queued");
+    assert_eq!(resp_t10.idle_prerequisites, vec!["T9"]);
+    assert!(resp_t10.message.contains("T9"));
+
+    std::thread::sleep(Duration::from_millis(350));
+    assert!(
+        !std::fs::read_to_string(&order_log)
+            .unwrap_or_default()
+            .lines()
+            .any(|l| l == "T10"),
+        "dispatcher must not launch T10 while prerequisite T9 is idle"
+    );
+
+    let (list_st2, list_body2) = http_request(addr, "GET", "/api/tasks", None);
+    assert_eq!(list_st2, 200);
+    let cards2: Vec<serde_json::Value> = serde_json::from_str(&list_body2).unwrap();
+    let t10_card = cards2.iter().find(|c| c["code"] == "T10").unwrap();
+    assert_eq!(t10_card["queued"], true);
+    assert_eq!(t10_card["queue_state"], "queued_awaiting_prerequisites");
+    assert!(t10_card["queue_hold_reason"]
+        .as_str()
+        .unwrap_or("")
+        .contains("T9"));
+
+    let (st_t9, body_t9) = http_request(addr, "POST", "/api/tasks/T9/start", None);
+    assert_eq!(st_t9, 200, "start T9 failed: {body_t9}");
+
+    let t9_and_t10_drained = wait_for(
+        || {
+            let log = std::fs::read_to_string(&order_log).unwrap_or_default();
+            log.lines().any(|l| l == "T9")
+                && log.lines().any(|l| l == "T10")
+                && db.queued_tasks().map(|q| q.is_empty()).unwrap_or(false)
+                && SlotManager::occupied_slot_count(&slots_dir) == 0
+        },
+        Duration::from_secs(6),
+    );
+    assert!(
+        t9_and_t10_drained,
+        "queued T10 must drain automatically once prerequisite T9 completes"
     );
 
     stop_signal.store(true, Ordering::Relaxed);

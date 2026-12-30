@@ -24,6 +24,10 @@ pub(super) struct BoardTask {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) queue_hold_reason: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) queue_state: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) unresolved_prerequisites: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) parent_code: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) scope: Option<String>,
@@ -160,6 +164,8 @@ pub(super) fn collect_worktree_board_tasks_for_repo(
             blocked_duration_ms: 0,
             backlog_duration_ms: None,
             queue_hold_reason: None,
+            queue_state: None,
+            unresolved_prerequisites: Vec::new(),
             parent_code: None,
             scope: None,
             repo_id: Some(repo.id.clone()),

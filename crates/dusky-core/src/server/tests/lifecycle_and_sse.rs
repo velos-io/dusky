@@ -2214,6 +2214,7 @@ fn test_dispatch_preserves_waiting_rows_during_index_outage() {
             slot_index: None,
             message: String::new(),
             run_id: None,
+            ..Default::default()
         };
         if code == "T1" {
             return Ok(TaskAdmission::Queued(response));
@@ -2810,5 +2811,83 @@ fn test_t107_restrict_cross_origin_web_telemetry_reads() {
     assert!(direct_str.contains("Content-Type: text/event-stream; charset=utf-8\r\n"));
     assert!(!direct_str.contains("Access-Control-Allow-Origin"));
     assert!(direct_str.contains("CONFIDENTIAL_PHASE_TELEMETRY_DETAIL_SECRET_12345"));
+}
+
+#[test]
+fn test_t375_settings_auto_queue_chain_inflight_messages_and_hard_errors() {
+    let tmp = tempfile::tempdir().unwrap();
+    let active_dir = tmp.path();
+    let index_path = active_dir.join("index.json");
+    let db = crate::db::SqliteStore::open_in_memory().unwrap();
+
+    let mut settings = db.get_app_settings().unwrap();
+    settings.auto_queue_dependencies = true;
+    db.update_app_settings(&settings).unwrap();
+
+    std::fs::write(
+        &index_path,
+        r#"[
+  {"code":"T1","slug":"dep-a","title":"Dep A","status":"PENDING","priority":"HIGH","created":"2026-12-30T00:00:00Z","last_updated":"2026-12-30T00:00:00Z","paused":true},
+  {"code":"T2","slug":"dep-b","title":"Dep B","status":"PENDING","priority":"HIGH","created":"2026-12-30T00:01:00Z","last_updated":"2026-12-30T00:01:00Z","paused":true,"blocked_by":["T1"]},
+  {"code":"T3","slug":"leaf","title":"Leaf","status":"PENDING","priority":"HIGH","created":"2026-12-30T00:02:00Z","last_updated":"2026-12-30T00:02:00Z","paused":true,"blocked_by":["T2"]},
+  {"code":"T4","slug":"missing-dep","title":"Missing Dep","status":"PENDING","priority":"HIGH","created":"2026-12-30T00:03:00Z","last_updated":"2026-12-30T00:03:00Z","paused":true,"blocked_by":["T999"]}
+]"#,
+    )
+    .unwrap();
+    db.migrate_tasks_from_index(&index_path).unwrap();
+
+    let start_t3 = HttpRequest {
+        method: HttpMethod::Post,
+        path: "/api/tasks/T3/start".into(),
+        query: None,
+        headers: browser_headers(),
+        body: Vec::new(),
+    };
+    let resp_t3 = HttpServer::handle_request_with_execution_context(
+        &start_t3,
+        Some(&db),
+        Some(active_dir),
+        Some(active_dir),
+    );
+    assert_eq!(resp_t3.status, HttpStatus::Ok);
+    let parsed_t3: StartTaskResponse = serde_json::from_slice(&resp_t3.body).unwrap();
+    assert_eq!(parsed_t3.status, "queued");
+    assert_eq!(parsed_t3.queued_dependencies, vec!["T1", "T2"]);
+    assert!(!parsed_t3
+        .message
+        .contains("waiting for running/queued prerequisites"));
+    assert_eq!(db.queued_tasks().unwrap(), vec!["T1", "T2", "T3"]);
+
+    db.dequeue_task("T3").unwrap();
+    let resp_inflight = HttpServer::handle_request_with_execution_context(
+        &start_t3,
+        Some(&db),
+        Some(active_dir),
+        Some(active_dir),
+    );
+    assert_eq!(resp_inflight.status, HttpStatus::Ok);
+    let parsed_inflight: StartTaskResponse = serde_json::from_slice(&resp_inflight.body).unwrap();
+    assert!(parsed_inflight.queued_dependencies.is_empty());
+    assert_eq!(parsed_inflight.inflight_prerequisites, vec!["T1", "T2"]);
+    assert!(!parsed_inflight
+        .message
+        .contains("waiting for running/queued prerequisites"));
+    assert!(parsed_inflight.message.contains("in-flight prerequisite(s)"));
+
+    let start_t4 = HttpRequest {
+        method: HttpMethod::Post,
+        path: "/api/tasks/T4/start".into(),
+        query: None,
+        headers: browser_headers(),
+        body: br#"{"queue_only":true}"#.to_vec(),
+    };
+    let resp_t4 = HttpServer::handle_request_with_execution_context(
+        &start_t4,
+        Some(&db),
+        Some(active_dir),
+        Some(active_dir),
+    );
+    assert_eq!(resp_t4.status, HttpStatus::BadRequest);
+    assert!(!db.queued_tasks().unwrap().iter().any(|c| c == "T4"));
 }
 

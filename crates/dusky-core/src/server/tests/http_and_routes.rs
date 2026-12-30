@@ -2218,6 +2218,111 @@ fn test_task_blocked_by_dependency_check_on_start() {
     let err_body = String::from_utf8_lossy(&resp_blocked.body);
     assert!(err_body.contains("depends on incomplete task(s): T1"));
     assert!(err_body.contains("Each prerequisite must reach REVIEW_DONE or COMPLETED first"));
+    assert!(
+        db.queued_tasks().unwrap().is_empty(),
+        "immediate start must not enqueue when prerequisites are incomplete"
+    );
+
+    let req_queue_only = HttpRequest {
+        method: HttpMethod::Post,
+        path: "/api/tasks/T2/start".to_string(),
+        query: None,
+        headers: browser_headers(),
+        body: br#"{"queue_only":true}"#.to_vec(),
+    };
+    let resp_queue_only = HttpServer::handle_request_with_execution_context(
+        &req_queue_only,
+        Some(&db),
+        Some(active_dir),
+        Some(active_dir),
+    );
+    assert_eq!(resp_queue_only.status, HttpStatus::Ok);
+    let queued_data: StartTaskResponse = serde_json::from_slice(&resp_queue_only.body).unwrap();
+    assert_eq!(queued_data.status, "queued");
+    assert_eq!(queued_data.task_code, "T2");
+    assert_eq!(queued_data.idle_prerequisites, vec!["T1"]);
+    assert!(queued_data.queued_dependencies.is_empty());
+    assert!(
+        queued_data.message.contains("T1"),
+        "queue_only with auto-chain off must name idle prerequisite T1: {}",
+        queued_data.message
+    );
+    let board_req = HttpRequest {
+        method: HttpMethod::Get,
+        path: "/api/tasks".to_string(),
+        query: None,
+        headers: browser_headers(),
+        body: Vec::new(),
+    };
+    let board_resp =
+        HttpServer::handle_request_with_context(&board_req, Some(&db), Some(active_dir));
+    assert_eq!(board_resp.status, HttpStatus::Ok);
+    let board_val: serde_json::Value = serde_json::from_slice(&board_resp.body).unwrap();
+    let t2_board = board_val
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| v["code"].as_str() == Some("T2"))
+        .unwrap();
+    assert_eq!(
+        t2_board["queue_state"].as_str(),
+        Some("queued_awaiting_prerequisites")
+    );
+    assert_eq!(
+        t2_board["unresolved_prerequisites"],
+        serde_json::json!(["T1"])
+    );
+    let queued = db.queued_tasks().unwrap();
+    assert_eq!(queued, vec!["T2"]);
+    db.dequeue_task("T2").unwrap();
+
+    let req_combined = HttpRequest {
+        method: HttpMethod::Post,
+        path: "/api/tasks/T2/start".to_string(),
+        query: None,
+        headers: browser_headers(),
+        body: br#"{"queue_only":true,"queue_dependencies":true}"#.to_vec(),
+    };
+    let resp_combined = HttpServer::handle_request_with_execution_context(
+        &req_combined,
+        Some(&db),
+        Some(active_dir),
+        Some(active_dir),
+    );
+    assert_eq!(resp_combined.status, HttpStatus::Ok);
+    let combined_data: StartTaskResponse = serde_json::from_slice(&resp_combined.body).unwrap();
+    assert_eq!(combined_data.queued_dependencies, vec!["T1"]);
+    assert!(combined_data.idle_prerequisites.is_empty());
+    assert!(combined_data
+        .message
+        .contains("Queued prerequisite(s) T1 ahead of T2"));
+    assert_eq!(db.queued_tasks().unwrap(), vec!["T1", "T2"]);
+    db.dequeue_task("T1").unwrap();
+    db.dequeue_task("T2").unwrap();
+
+    let req_queue_only_bad_dep = HttpRequest {
+        method: HttpMethod::Post,
+        path: "/api/tasks/T2/start".to_string(),
+        query: None,
+        headers: browser_headers(),
+        body: br#"{"queue_only":true}"#.to_vec(),
+    };
+    crate::queue::TaskQueue::update_task_execution_state(
+        &index_path,
+        &crate::model::TaskCode::new("T1").unwrap(),
+        Some(crate::model::TaskStatus::Failed),
+        None,
+        None,
+    )
+    .expect("fail T1");
+    let resp_failed_dep = HttpServer::handle_request_with_execution_context(
+        &req_queue_only_bad_dep,
+        Some(&db),
+        Some(active_dir),
+        Some(active_dir),
+    );
+    assert_eq!(resp_failed_dep.status, HttpStatus::BadRequest);
+    assert!(!db.queued_tasks().unwrap().iter().any(|c| c == "T2"));
 
     crate::queue::TaskQueue::update_task_execution_state(
         &index_path,

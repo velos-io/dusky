@@ -1144,8 +1144,9 @@
                     <input type="checkbox" id="dep-queue-always-checkbox" />
                     Always auto-queue unstarted dependencies (save to Settings)
                 </label>
-                <div class="modal-actions" style="display:flex; justify-content:flex-end; gap:0.65rem; padding-top:0.5rem; border-top:1px solid var(--border);">
+                <div class="modal-actions" style="display:flex; justify-content:flex-end; gap:0.65rem; flex-wrap:wrap; padding-top:0.5rem; border-top:1px solid var(--border);">
                     <button type="button" class="action-btn" onclick="closeDepQueueModal()">Cancel</button>
+                    <button type="button" id="dep-queue-task-only-btn" class="action-btn btn-secondary" onclick="confirmDepQueueTaskOnly()">Queue Task Only</button>
                     <button type="button" id="dep-queue-confirm-btn" class="action-btn btn-primary" onclick="confirmDepQueueStart()">Queue All</button>
                 </div>
             </div>

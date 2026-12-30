@@ -117,10 +117,11 @@ impl HttpServer {
         options
     }
 
-    fn enqueue_deferred_task(
+    fn enqueue_deferred_task_with_reason(
         store: &crate::db::SqliteStore,
         code: &str,
         repo_root: &Path,
+        message: String,
     ) -> std::result::Result<TaskAdmission, HttpResponse> {
         let repo_canon =
             std::fs::canonicalize(repo_root).unwrap_or_else(|_| repo_root.to_path_buf());
@@ -149,8 +150,9 @@ impl HttpServer {
             task_code: code.into(),
             pid: None,
             slot_index: None,
-            message: format!("Task {code} queued; it will start when an execution slot is free"),
+            message,
             run_id: None,
+            ..Default::default()
         }))
     }
 
@@ -670,6 +672,7 @@ impl HttpServer {
                     "Task {code} queued; worktree checkout is held by another active task"
                 ),
                 run_id: None,
+                ..Default::default()
             }));
         }
         if global_occupancy.occupied_count >= parallelism_limit
@@ -682,7 +685,14 @@ impl HttpServer {
                     "Queue requires database storage",
                 ));
             };
-            return Self::enqueue_deferred_task(store, code, repo_root);
+            let deferral_msg = if worktree_blocked.is_some() {
+                format!("Task {code} queued; worktree checkout is held by another active task")
+            } else if global_occupancy.occupied_count >= parallelism_limit {
+                format!("Task {code} queued; it will start when an execution slot is free")
+            } else {
+                format!("Task {code} queued; waiting in FIFO queue behind earlier eligible task(s)")
+            };
+            return Self::enqueue_deferred_task_with_reason(store, code, repo_root, deferral_msg);
         }
 
         if let Err(err_msg) = prepare_task_workspace(dir, entry) {
@@ -769,6 +779,7 @@ impl HttpServer {
             } else {
                 None
             },
+            ..Default::default()
         };
 
         Ok(TaskAdmission::Started(response))
@@ -793,19 +804,35 @@ impl HttpServer {
         crate::diagnostics::emit(&format!("dusky: queue dispatch defer: {summary}"));
     }
 
-    pub(super) fn explain_queue_hold(
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn explain_queue_hold_with_repos(
         entry: &crate::model::TaskEntry,
         tasks: &[crate::model::TaskEntry],
         dir: &Path,
         db: Option<&crate::db::SqliteStore>,
-        queued: &[String],
+        queued_pairs: &[(String, Option<String>)],
+        current_repo_id: Option<&str>,
         limit: usize,
         repo_root: Option<&Path>,
     ) -> Option<String> {
         let code = entry.code.as_str();
-        if !queued.iter().any(|c| c == code) {
-            return None;
+        let pos = queued_pairs.iter().position(|(q_code, q_rid)| {
+            q_code == code
+                && match (current_repo_id, q_rid.as_deref()) {
+                    (Some(cur), Some(q)) => cur == q,
+                    _ => true,
+                }
+        })?;
+
+        let unresolved =
+            crate::queue::TaskQueue::get_unresolved_dependencies(entry, tasks, Some(dir));
+        if !unresolved.is_empty() {
+            return Some(format!(
+                "Waiting on incomplete prerequisite(s): {} (each must reach REVIEW_DONE or COMPLETED)",
+                unresolved.join(", ")
+            ));
         }
+
         let global_dirs = Self::collect_global_slot_dirs(db, Some(dir), repo_root, None);
         let global_occupied = Self::inspect_global_slots(&global_dirs).occupied_count;
         if global_occupied >= limit {
@@ -827,9 +854,36 @@ impl HttpServer {
                 blocker.status.as_str()
             ));
         }
-        if let Some(pos) = queued.iter().position(|c| c == code) {
-            for earlier in queued.iter().take(pos) {
-                if Self::is_task_eligible_with_provider(
+
+        for (earlier, earlier_rid) in queued_pairs.iter().take(pos) {
+            let is_other_repo = match (current_repo_id, earlier_rid.as_deref()) {
+                (Some(cur), Some(er)) => cur != er,
+                (None, Some(_)) => true,
+                _ => false,
+            };
+            let earlier_eligible = if is_other_repo {
+                db.and_then(|store| {
+                    let rid = earlier_rid.as_deref()?;
+                    let repo = store.get_repository(rid).ok()??;
+                    let other_dir =
+                        resolve_repo_active_dir(Path::new(&repo.path), repo_root, Some(dir));
+                    let other_tasks =
+                        crate::queue::TaskQueue::load_existing_index(&other_dir.join("index.json"))
+                            .ok()?;
+                    Some(
+                        Self::is_task_eligible_with_provider(
+                            earlier,
+                            &other_dir,
+                            db,
+                            &other_tasks,
+                            crate::provider::is_provider_accessible,
+                        )
+                        .is_ok(),
+                    )
+                })
+                .unwrap_or(false)
+            } else {
+                Self::is_task_eligible_with_provider(
                     earlier,
                     dir,
                     db,
@@ -837,13 +891,15 @@ impl HttpServer {
                     crate::provider::is_provider_accessible,
                 )
                 .is_ok()
-                {
-                    return Some(format!(
-                        "Waiting in FIFO queue behind earlier eligible task {earlier}"
-                    ));
-                }
+            };
+
+            if earlier_eligible {
+                return Some(format!(
+                    "Waiting in FIFO queue behind earlier eligible task {earlier}"
+                ));
             }
         }
+
         if let Err(reason) = Self::is_task_eligible_with_provider(
             code,
             dir,
@@ -891,6 +947,8 @@ impl HttpServer {
             return;
         }
         let mut available = limit - occupied;
+        let mut index_cache: std::collections::HashMap<PathBuf, Vec<crate::model::TaskEntry>> =
+            std::collections::HashMap::new();
         for (code, rid_opt) in queued_pairs {
             if available == 0 {
                 break;
@@ -912,8 +970,15 @@ impl HttpServer {
             if !idx_path.is_file() {
                 continue;
             }
-            let Ok(tasks) = crate::queue::TaskQueue::load_existing_index(&idx_path) else {
-                continue;
+            let tasks = match index_cache.get(&idx_path) {
+                Some(cached) => cached.clone(),
+                None => match crate::queue::TaskQueue::load_existing_index(&idx_path) {
+                    Ok(loaded) => {
+                        index_cache.insert(idx_path.clone(), loaded.clone());
+                        loaded
+                    }
+                    Err(_) => continue,
+                },
             };
             let Some(entry) = tasks.iter().find(|e| e.code.as_str() == code) else {
                 let _ = store.dequeue_task(&code);
@@ -921,6 +986,21 @@ impl HttpServer {
             };
             if Self::is_task_terminal_for_queue(entry) {
                 let _ = store.dequeue_task(&code);
+                continue;
+            }
+            let unresolved = crate::queue::TaskQueue::get_unresolved_dependencies(
+                entry,
+                &tasks,
+                Some(&target_dir),
+            );
+            if !unresolved.is_empty() {
+                Self::log_queue_dispatch_skip(
+                    &code,
+                    &format!(
+                        "waiting on incomplete prerequisite(s): {}",
+                        unresolved.join(", ")
+                    ),
+                );
                 continue;
             }
             let worktree_key =
