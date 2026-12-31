@@ -4256,9 +4256,13 @@
                             syncDuskySelectUi('setting-provider', DEFAULT_PROVIDER_OPTIONS);
                         }
 
+                        const settingsProviders = (Array.isArray(data.available_providers) && data.available_providers.length > 0)
+                            ? data.available_providers
+                            : DEFAULT_PROVIDER_OPTIONS.map(o => ({ id: o.value, name: o.label }));
+
                         const psContainer = document.getElementById('provider-settings-container');
-                        if (psContainer && Array.isArray(data.available_providers)) {
-                            psContainer.innerHTML = data.available_providers.map(p => {
+                        if (psContainer) {
+                            psContainer.innerHTML = settingsProviders.map(p => {
                                 const val = (data.provider_settings && data.provider_settings[p.id]) || '';
                                 return '<div style="display:flex; align-items:center; gap:0.5rem;">' +
                                     '<span style="min-width:115px; font-size:0.75rem; font-weight:600; color:var(--text-dim);">' + escapeHtml(p.name) + ':</span>' +
@@ -4268,8 +4272,8 @@
                         }
 
                         const paContainer = document.getElementById('provider-args-container');
-                        if (paContainer && Array.isArray(data.available_providers)) {
-                            paContainer.innerHTML = data.available_providers.map(p => {
+                        if (paContainer) {
+                            paContainer.innerHTML = settingsProviders.map(p => {
                                 const val = (data.provider_args && data.provider_args[p.id]) || '';
                                 return '<div style="display:flex; align-items:center; gap:0.5rem;">' +
                                     '<span style="min-width:115px; font-size:0.75rem; font-weight:600; color:var(--text-dim);">' + escapeHtml(p.name) + ':</span>' +
@@ -5391,8 +5395,17 @@
                 .catch(err => showToast('Failed to resume: ' + err.message, true));
         }
 
-        function refreshBoard() {
-            fetchTasks();
+        function focusProviderSettingsSection() {
+            const section = document.getElementById('provider-settings-section');
+            if (!section) return;
+            section.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            const firstInput = section.querySelector('.provider-setting-input');
+            if (firstInput && typeof firstInput.focus === 'function') {
+                firstInput.focus();
+            }
+        }
+
+        function refreshBoardSecondaryMetadata() {
             refreshQuotaPauseBanner();
             duskyFetch('/api/health')
                 .then(r => r.json())
@@ -5408,6 +5421,10 @@
                 .then(r => r.ok ? r.json() : null)
                 .then(ov => { if (ov) updateFinOpsHeaderBadge(ov); })
                 .catch(() => {});
+        }
+
+        function refreshBoard() {
+            fetchTasks().finally(refreshBoardSecondaryMetadata);
         }
 
         (function wireDelegatedModalActions() {

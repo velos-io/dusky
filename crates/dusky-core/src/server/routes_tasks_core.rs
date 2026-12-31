@@ -506,6 +506,30 @@ impl HttpServer {
         changed
     }
 
+    fn scan_task_dirs(dir: &Path) -> std::collections::HashMap<String, std::path::PathBuf> {
+        let mut map = std::collections::HashMap::new();
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return map;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_dir() {
+                continue;
+            }
+            let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            let code_part = name.split('-').next().unwrap_or(name);
+            if code_part.starts_with('T')
+                && code_part.len() > 1
+                && code_part[1..].bytes().all(|b| b.is_ascii_digit())
+            {
+                map.entry(code_part.to_ascii_uppercase()).or_insert(path);
+            }
+        }
+        map
+    }
+
     pub(super) fn collect_board_tasks_for_dir(
         dir: &Path,
         db: Option<&crate::db::SqliteStore>,
@@ -524,6 +548,7 @@ impl HttpServer {
         }
         let slots_dir = crate::slot::SlotManager::slots_dir(dir);
         let active_slots = crate::slot::SlotManager::clean_stale_slots(&slots_dir);
+        let task_dirs = Self::scan_task_dirs(dir);
         let mut index_changed = false;
         let mut patches: std::collections::HashMap<crate::model::TaskCode, ReconciledTaskPatch> =
             std::collections::HashMap::new();
@@ -540,7 +565,7 @@ impl HttpServer {
                 .find(|s| s.task_code == code_str && crate::slot::is_pid_alive(s.pid));
             let is_slot_active = active_slot.is_some();
 
-            if let Some(task_dir) = find_task_dir(dir, code_str) {
+            if let Some(task_dir) = task_dirs.get(&code_str.to_ascii_uppercase()) {
                 let status_log_path = task_dir.join("status.log");
                 if status_log_path.is_file() {
                     if let Ok(log) = crate::status_log::StatusLog::load_from_file(&status_log_path)
@@ -562,7 +587,7 @@ impl HttpServer {
                                     index_changed = true;
                                 }
                                 crate::queue::TaskQueue::scrub_residual_wait_state_on_completed(
-                                    t, &task_dir,
+                                    t, task_dir,
                                 );
                                 if (t.user_input != before_user_input || had_wait_file)
                                     && t.status.lifecycle() == crate::model::TaskStatus::Completed
@@ -729,26 +754,29 @@ impl HttpServer {
             .collect();
         if sync_db {
             if let Some(store) = db {
-                for task in &tasks {
-                    let is_done =
-                        completed_codes.contains(&task.code.as_str().to_ascii_uppercase());
-                    let is_blocked = !is_done
-                        && (task.user_input.as_deref() == Some("REQUIRED")
-                            || task
-                                .user_input
-                                .as_deref()
-                                .is_some_and(|u| u.starts_with("ATTN:"))
-                            || matches!(
-                                task.status,
-                                crate::model::TaskStatus::Failed
-                                    | crate::model::TaskStatus::TimedOut
-                                    | crate::model::TaskStatus::VerifyFail
-                                    | crate::model::TaskStatus::QualityGateFail
-                                    | crate::model::TaskStatus::RebaseConflict
-                            ));
-                    let _ =
-                        store.update_task_blocked_state(task.code.as_str(), is_blocked, &now_iso);
-                }
+                let blocked_states: Vec<(&str, bool)> = tasks
+                    .iter()
+                    .map(|task| {
+                        let is_done =
+                            completed_codes.contains(&task.code.as_str().to_ascii_uppercase());
+                        let is_blocked = !is_done
+                            && (task.user_input.as_deref() == Some("REQUIRED")
+                                || task
+                                    .user_input
+                                    .as_deref()
+                                    .is_some_and(|u| u.starts_with("ATTN:"))
+                                || matches!(
+                                    task.status,
+                                    crate::model::TaskStatus::Failed
+                                        | crate::model::TaskStatus::TimedOut
+                                        | crate::model::TaskStatus::VerifyFail
+                                        | crate::model::TaskStatus::QualityGateFail
+                                        | crate::model::TaskStatus::RebaseConflict
+                                ));
+                        (task.code.as_str(), is_blocked)
+                    })
+                    .collect();
+                let _ = store.sync_task_blocked_states(&blocked_states, &now_iso);
             }
         }
         let lifecycle_map = db

@@ -379,6 +379,109 @@ impl SqliteStore {
         Ok(())
     }
 
+    pub fn sync_task_blocked_states(&self, states: &[(&str, bool)], now_iso: &str) -> Result<()> {
+        let trimmed = now_iso.trim();
+        if trimmed.is_empty() || states.is_empty() {
+            return Ok(());
+        }
+        let mut conn = self.conn.lock().map_err(|_| {
+            OrchestratorError::Database("Poisoned lock on SQLite connection".to_string())
+        })?;
+        let existing: std::collections::HashMap<String, (Option<String>, i64)> = {
+            let mut stmt = conn
+                .prepare("SELECT code, blocked_since, COALESCE(blocked_duration_ms, 0) FROM tasks")
+                .map_err(|e| {
+                    OrchestratorError::Database(format!(
+                        "Failed to prepare blocked-state batch query: {e}"
+                    ))
+                })?;
+            let rows = stmt
+                .query_map([], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        (row.get::<_, Option<String>>(1)?, row.get::<_, i64>(2)?),
+                    ))
+                })
+                .map_err(|e| {
+                    OrchestratorError::Database(format!("Failed to query blocked states: {e}"))
+                })?;
+            let mut map = std::collections::HashMap::with_capacity(states.len());
+            for row in rows {
+                let (code, val) = row.map_err(|e| {
+                    OrchestratorError::Database(format!("Failed to read blocked-state row: {e}"))
+                })?;
+                map.insert(code, val);
+            }
+            map
+        };
+
+        let mut to_set: Vec<&str> = Vec::new();
+        let mut to_clear: Vec<(&str, i64)> = Vec::new();
+        for &(task_code, is_blocked) in states {
+            let Some((blocked_since, accumulated_ms)) = existing.get(task_code) else {
+                continue;
+            };
+            let current_since = blocked_since
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            if is_blocked {
+                if current_since.is_none() {
+                    to_set.push(task_code);
+                }
+            } else if let Some(since_str) = current_since {
+                let delta_ms = match (
+                    crate::traits::SystemClock::parse_iso8601_to_unix_secs(since_str),
+                    crate::traits::SystemClock::parse_iso8601_to_unix_secs(trimmed),
+                ) {
+                    (Some(start_s), Some(end_s)) if end_s >= start_s => {
+                        ((end_s - start_s) as i64).saturating_mul(1000)
+                    }
+                    _ => 0,
+                };
+                to_clear.push((task_code, accumulated_ms.saturating_add(delta_ms)));
+            }
+        }
+
+        if to_set.is_empty() && to_clear.is_empty() {
+            return Ok(());
+        }
+
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| {
+                OrchestratorError::Database(format!(
+                    "Failed to begin batch blocked-state transaction: {e}"
+                ))
+            })?;
+        for task_code in to_set {
+            tx.execute(
+                "UPDATE tasks SET blocked_since = ?1 WHERE code = ?2",
+                params![trimmed, task_code],
+            )
+            .map_err(|e| {
+                OrchestratorError::Database(format!(
+                    "Failed to set blocked_since for task {task_code}: {e}"
+                ))
+            })?;
+        }
+        for (task_code, next_total) in to_clear {
+            tx.execute(
+                "UPDATE tasks SET blocked_since = NULL, blocked_duration_ms = ?1 WHERE code = ?2",
+                params![next_total, task_code],
+            )
+            .map_err(|e| {
+                OrchestratorError::Database(format!(
+                    "Failed to clear blocked_since for task {task_code}: {e}"
+                ))
+            })?;
+        }
+        tx.commit().map_err(|e| {
+            OrchestratorError::Database(format!("Failed to commit batch blocked-state update: {e}"))
+        })?;
+        Ok(())
+    }
+
     pub fn query_task_lifecycle_metrics(
         &self,
     ) -> Result<std::collections::HashMap<String, TaskLifecycleMetrics>> {

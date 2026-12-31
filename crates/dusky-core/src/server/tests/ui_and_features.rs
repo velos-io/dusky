@@ -1084,9 +1084,13 @@ fn test_t12_board_loading_skeleton_cached_hydration_and_housekeeping_tick() {
     assert!(html.contains("dusky-skeleton-shimmer"));
 
     let refresh_pos = html
-        .find("function refreshBoard() {\n            fetchTasks();")
-        .expect("refreshBoard must prioritise fetchTasks() first");
+        .find("function refreshBoard() {\n            fetchTasks().finally(refreshBoardSecondaryMetadata);")
+        .expect("refreshBoard must prioritise fetchTasks() before secondary metadata");
     assert!(refresh_pos > 0);
+    assert!(html.contains(r#"id="jump-provider-settings-btn""#));
+    assert!(html.contains(r#"id="provider-settings-section""#));
+    assert!(html.contains("function focusProviderSettingsSection()"));
+    assert!(html.contains("DEFAULT_PROVIDER_OPTIONS.map"));
 
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
