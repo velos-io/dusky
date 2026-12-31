@@ -47,15 +47,6 @@ impl HttpServer {
         }
     }
 
-    pub(super) fn entry_has_unsatisfied_blocked_by(entry: &TaskEntry, tasks: &[TaskEntry]) -> bool {
-        entry.blocked_by.iter().any(|dep| {
-            !tasks.iter().any(|other| {
-                other.code.as_str().eq_ignore_ascii_case(dep.trim())
-                    && crate::queue::TaskQueue::is_entry_prerequisite_satisfied(other)
-            })
-        })
-    }
-
     pub(super) fn build_start_dependency_snapshot(
         tasks: &[TaskEntry],
         dir: &Path,
@@ -77,7 +68,13 @@ impl HttpServer {
             .collect();
         let completed_set: HashSet<String> = tasks
             .iter()
-            .filter(|t| crate::queue::TaskQueue::is_entry_prerequisite_satisfied(t))
+            .filter(|t| {
+                crate::queue::TaskQueue::is_task_dependency_satisfied(
+                    t.code.as_str(),
+                    tasks,
+                    Some(dir),
+                )
+            })
             .map(|t| t.code.as_str().to_ascii_uppercase())
             .collect();
         StartDependencySnapshot {
@@ -335,8 +332,14 @@ impl HttpServer {
         let target_entry = tasks_snap
             .iter()
             .find(|t| t.code.as_str().eq_ignore_ascii_case(params.code));
-        let has_unsatisfied = target_entry
-            .is_some_and(|entry| Self::entry_has_unsatisfied_blocked_by(entry, &tasks_snap));
+        let has_unsatisfied = target_entry.is_some_and(|entry| {
+            !crate::queue::TaskQueue::get_unresolved_dependencies(
+                entry,
+                &tasks_snap,
+                Some(params.dir),
+            )
+            .is_empty()
+        });
         if !has_unsatisfied {
             if params.queue_only && Self::is_start_task_code(params.code) && target_entry.is_some()
             {
@@ -564,5 +567,38 @@ mod tests {
         let cycle_err = HttpServer::evaluate_auto_queue_chain("T2", &cycle_tasks, &snap)
             .expect_err("cycle must reject");
         assert!(cycle_err.contains("Dependency cycle detected"));
+    }
+
+    #[test]
+    fn test_t13_status_log_completion_agrees_across_queue_start_snapshot_and_dispatch() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let store = crate::db::SqliteStore::open(dir.join("dusky.db")).unwrap();
+        let t1_dir = dir.join("T1-slug-t1");
+        std::fs::create_dir_all(&t1_dir).unwrap();
+        std::fs::write(
+            t1_dir.join("status.log"),
+            "review:\n  status: complete\n  verdict: pass\n",
+        )
+        .unwrap();
+
+        let tasks = vec![
+            make_task("T1", TaskStatus::TaskStarted, &[]),
+            make_task("T2", TaskStatus::Pending, &["T1"]),
+        ];
+
+        assert!(
+            crate::queue::TaskQueue::get_unresolved_dependencies(&tasks[1], &tasks, Some(dir))
+                .is_empty(),
+            "canonical check must recognise review-pass status.log"
+        );
+        let snap = HttpServer::build_start_dependency_snapshot(&tasks, dir, &store);
+        assert!(
+            snap.completed_set.contains("T1"),
+            "start snapshot must agree with canonical status.log satisfaction"
+        );
+        let plan = HttpServer::evaluate_auto_queue_plan("T2", &tasks, &snap).unwrap();
+        assert!(plan.idle_chain.is_empty());
+        assert!(plan.inflight_codes.is_empty());
     }
 }

@@ -1150,6 +1150,16 @@ fn test_t12_board_loading_skeleton_cached_hydration_and_housekeeping_tick() {
 }
 
 #[test]
+fn test_t13_ui_uses_server_unresolved_prerequisites_and_docs_explain_contract() {
+    let html = render_agentic_dev_ui();
+    assert!(html.contains("function getTaskUnresolvedDeps(task, allTasks)"));
+    assert!(html.contains("isDepSatisfied(depStr, tasks, t)"));
+    assert!(html.contains("OBSERVATION_DONE"));
+    assert!(crate::server::http::EMBEDDED_USER_GUIDE_HTML
+        .contains("TaskQueue::is_task_dependency_satisfied"));
+}
+
+#[test]
 fn test_t307_repositories_api_and_title_only_task_creation() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let repo_a = tmp.path().join("repo-alpha");

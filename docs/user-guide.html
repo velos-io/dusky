@@ -919,14 +919,19 @@ echo "Check clippy warnings" | <span class="cli-exe">dusky</span> --provider cod
           <code>{"queue_dependencies": true}</code>.
         </p>
         <p>
-          Prerequisite satisfaction is enforced <strong>just-in-time at dequeue</strong>: the dispatcher skips queued
-          tasks whose <code>blocked_by</code> prerequisites have not yet reached <code>REVIEW_DONE</code> or
-          <code>TASK_COMPLETED</code> without removing them from the queue, allowing eligible tasks behind them to run
-          when slots are free. <code>GET /api/tasks</code> surfaces <code>queue_state</code>
-          (<code>queued_awaiting_prerequisites</code>, <code>queued_awaiting_slot</code>, or <code>running</code>),
-          <code>unresolved_prerequisites</code>, and a distinct <code>queue_hold_reason</code> separating prerequisite
-          waits from slot-capacity and FIFO holds. Once prerequisites complete, queued dependent tasks drain
-          automatically on the next dispatch tick.
+          Prerequisite satisfaction is enforced <strong>just-in-time at dequeue</strong> via a single canonical check
+          (<code>TaskQueue::is_task_dependency_satisfied</code> / <code>get_unresolved_dependencies</code>) shared
+          across <code>POST /api/tasks/&lt;CODE&gt;/start</code>, the queue dispatcher, <code>GET /api/tasks</code>, and
+          the Kanban dependency modal. A prerequisite counts as satisfied once its <code>status.log</code> records
+          <code>git-commit: complete</code> or <code>review: complete</code> with a passing verdict — or, when no
+          <code>status.log</code> is present, once its index entry is <code>archived</code> or in a
+          <code>COMPLETED</code>/<code>TASK_COMPLETED</code>/<code>CLOSED</code>/<code>REVIEW_DONE</code>/<code>OBSERVATION_DONE</code>
+          state. The dispatcher skips queued tasks with unresolved prerequisites without removing them from the queue,
+          allowing eligible tasks behind them to run when slots are free. <code>GET /api/tasks</code> surfaces
+          <code>queue_state</code> (<code>queued_awaiting_prerequisites</code>, <code>queued_awaiting_slot</code>, or
+          <code>running</code>), <code>unresolved_prerequisites</code>, and a distinct <code>queue_hold_reason</code>
+          separating prerequisite waits from slot-capacity and FIFO holds. Once prerequisites complete, queued dependent
+          tasks drain automatically on the next dispatch tick.
         </p>
         <p>
           Decomposition plans are validated before anything is written: a plan whose children reference an unknown task

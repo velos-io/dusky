@@ -374,11 +374,10 @@
                 if (visited.has(code)) return;
                 visiting.add(code);
                 const t = byCode.get(code);
-                const deps = (t && Array.isArray(t.blocked_by)) ? t.blocked_by : [];
+                const deps = t ? getTaskUnresolvedDeps(t, tasks) : [];
                 for (const rawDep of deps) {
                     const dep = String(rawDep || '').trim().toUpperCase();
                     if (!dep) continue;
-                    if (isDepSatisfied(dep, tasks)) continue;
                     const depTask = byCode.get(dep);
                     if (depTask) {
                         const depRaw = String(depTask.status || '').toUpperCase().trim();
@@ -3131,13 +3130,31 @@
             }
         });
 
-        function isDepSatisfied(depCode, allTasks) {
+        function isDepSatisfied(depCode, allTasks, parentTask) {
             const norm = (depCode || '').trim().toUpperCase();
             if (!norm) return true;
+            if (parentTask && typeof parentTask.queued === 'boolean') {
+                const unresolved = Array.isArray(parentTask.unresolved_prerequisites)
+                    ? parentTask.unresolved_prerequisites
+                    : [];
+                return !unresolved.some(u => String(u || '').trim().toUpperCase() === norm);
+            }
             const found = allTasks.find(t => (t.code || '').toUpperCase() === norm);
             if (!found) return false;
-            const st = (found.stage || found.status || '').toUpperCase();
-            return st === 'TASK_COMPLETED' || st === 'COMPLETED' || st === 'REVIEW_DONE';
+            if (found.archived) return true;
+            const st = (found.stage || found.status || '').toUpperCase().trim();
+            const raw = (found.status || '').toUpperCase().trim();
+            return ['TASK_COMPLETED', 'COMPLETED', 'CLOSED', 'REVIEW_DONE', 'OBSERVATION_DONE'].includes(st)
+                || ['TASK_COMPLETED', 'COMPLETED', 'CLOSED', 'REVIEW_DONE', 'OBSERVATION_DONE'].includes(raw);
+        }
+
+        function getTaskUnresolvedDeps(task, allTasks) {
+            if (!task) return [];
+            if (typeof task.queued === 'boolean') {
+                return Array.isArray(task.unresolved_prerequisites) ? task.unresolved_prerequisites : [];
+            }
+            const deps = Array.isArray(task.blocked_by) ? task.blocked_by : [];
+            return deps.filter(d => !isDepSatisfied(d, allTasks));
         }
 
         function scrollToTask(code, e) {
@@ -3190,8 +3207,7 @@
             const st = (t.stage || t.status || 'TASK_CREATED').toUpperCase().trim();
             const rawStatus = (t.status || 'TASK_CREATED').toUpperCase().trim();
             if (t.queued) return 'TODO';
-            const deps = Array.isArray(t.blocked_by) ? t.blocked_by : [];
-            const unsatisfiedDeps = deps.filter(d => !isDepSatisfied(d, allTasks));
+            const unsatisfiedDeps = getTaskUnresolvedDeps(t, allTasks);
             const isFailedStatus = ['BLOCKED', 'FAILED', 'TIMED_OUT', 'VERIFY_FAIL', 'QUALITY_GATE_FAIL'].includes(rawStatus)
                 || ['BLOCKED', 'FAILED', 'TIMED_OUT'].includes(st);
             const isAttnRequired = t.userInput === 'REQUIRED';
@@ -3767,7 +3783,7 @@
                             && (t.paused !== false || !t.pid);
                         const isRunning = !isWorkflowCompleted(t) && !t.paused && Boolean(t.pid);
                         const deps = Array.isArray(t.blocked_by) ? t.blocked_by : [];
-                        const unsatisfiedDeps = deps.filter(d => !isDepSatisfied(d, tasks));
+                        const unsatisfiedDeps = getTaskUnresolvedDeps(t, tasks);
                         const isBlocked = unsatisfiedDeps.length > 0;
                         const failureStatus = (t.status || '').toUpperCase().trim();
                         const isFailed = ['FAILED', 'VERIFY_FAIL', 'QUALITY_GATE_FAIL', 'TIMED_OUT'].includes(failureStatus);
@@ -3830,7 +3846,7 @@
                         const isRunning = !isWorkflowCompleted(t) && !t.paused && Boolean(t.pid);
 
                         const deps = Array.isArray(t.blocked_by) ? t.blocked_by : [];
-                        const unsatisfiedDeps = deps.filter(d => !isDepSatisfied(d, tasks));
+                        const unsatisfiedDeps = getTaskUnresolvedDeps(t, tasks);
                         const isBlocked = unsatisfiedDeps.length > 0;
                         const failureStatus = (t.status || '').toUpperCase().trim();
                         const isFailed = ['FAILED', 'VERIFY_FAIL', 'QUALITY_GATE_FAIL', 'TIMED_OUT'].includes(failureStatus);
@@ -3963,7 +3979,7 @@
                             let pills = visibleDeps.map(dep => {
                                 const depStr = String(dep ?? '');
                                 const escapedDep = escapeHtml(depStr);
-                                const satisfied = isDepSatisfied(depStr, tasks);
+                                const satisfied = isDepSatisfied(depStr, tasks, t);
                                 const icon = satisfied ? '✓' : '🔒';
                                 const cls = satisfied ? 'satisfied' : 'unsatisfied';
                                 const depTitle = satisfied ? 'Prerequisite ' + depStr + ' satisfied' : 'Prerequisite ' + depStr + ' pending completion';
