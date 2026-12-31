@@ -51,14 +51,7 @@ impl HttpServer {
         entry.blocked_by.iter().any(|dep| {
             !tasks.iter().any(|other| {
                 other.code.as_str().eq_ignore_ascii_case(dep.trim())
-                    && matches!(
-                        other.status,
-                        TaskStatus::Completed
-                            | TaskStatus::ReviewDone
-                            | TaskStatus::ObservationDone
-                            | TaskStatus::Closed
-                            | TaskStatus::TaskCompleted
-                    )
+                    && crate::queue::TaskQueue::is_entry_prerequisite_satisfied(other)
             })
         })
     }
@@ -84,16 +77,7 @@ impl HttpServer {
             .collect();
         let completed_set: HashSet<String> = tasks
             .iter()
-            .filter(|t| {
-                matches!(
-                    t.status,
-                    TaskStatus::Completed
-                        | TaskStatus::ReviewDone
-                        | TaskStatus::ObservationDone
-                        | TaskStatus::Closed
-                        | TaskStatus::TaskCompleted
-                ) || t.archived
-            })
+            .filter(|t| crate::queue::TaskQueue::is_entry_prerequisite_satisfied(t))
             .map(|t| t.code.as_str().to_ascii_uppercase())
             .collect();
         StartDependencySnapshot {

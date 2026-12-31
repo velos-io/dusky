@@ -682,16 +682,7 @@ impl HttpServer {
         let now_secs = crate::traits::SystemClock::parse_iso8601_to_unix_secs(&now_iso);
         let completed_codes: std::collections::HashSet<String> = tasks
             .iter()
-            .filter(|t| {
-                matches!(
-                    t.status,
-                    crate::model::TaskStatus::Completed
-                        | crate::model::TaskStatus::ReviewDone
-                        | crate::model::TaskStatus::ObservationDone
-                        | crate::model::TaskStatus::Closed
-                        | crate::model::TaskStatus::TaskCompleted
-                ) || t.archived
-            })
+            .filter(|t| crate::queue::TaskQueue::is_entry_prerequisite_satisfied(t))
             .map(|t| t.code.as_str().to_ascii_uppercase())
             .collect();
         if sync_db {

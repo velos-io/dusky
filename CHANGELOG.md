@@ -4,6 +4,12 @@ All notable changes to Dusky are documented in this file.
 
 ## Unreleased
 
+### Added
+- **JIT prerequisite queue & permissive enqueue (`T9`, `T369`–`T376`):** Allows queueing tasks regardless of prerequisite state (`queue_only` modal option and `· awaiting deps` badge), enforces `blocked_by` at JIT dequeue while letting ready tasks behind blocked heads dispatch, prioritizes prerequisite hold reasons, and enriches start/board responses with dependency metadata.
+- **System-wide quota pause & resume (`T11`):** Adds a durable workspace quota latch (`GET /api/system/quota-status`, `POST /api/system/quota-pause`, `POST /api/system/quota-resume`) that terminates running workers for paused providers without marking tasks failed, snapshots and re-enqueues interrupted work for automatic resume, and supports Phase 1 local hour windows plus Phase 2 FinOps CLI quota probes for Gemini and Cursor.
+- **Task agent execution history (`T10`):** Records provider and model invocations per stage in SQLite and `status.log`, surfaced in the Execution Inspector.
+- **Unified `TaskControlPlane` (`T7`, `T8`):** Extracts `TaskControlPlane` and `LocalControlPlane` across HTTP server, CLI `serve`, and Telegram intake.
+
 ## v0.3.1 (2026-12-29)
 
 ### Added

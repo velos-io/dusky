@@ -5,13 +5,137 @@ on:
     tags:
       - 'v*'
   workflow_dispatch:
+    inputs:
+      bump:
+        description: 'Semver bump type (ignored when version is provided)'
+        required: true
+        default: 'patch'
+        type: choice
+        options:
+          - patch
+          - minor
+          - major
+      version:
+        description: 'Optional explicit semver version (e.g. 0.4.0)'
+        required: false
+        default: ''
+        type: string
 
 permissions:
   contents: write
+  actions: read
 
 jobs:
+  bump-and-tag:
+    name: Verify Main CI, Bump Version & Tag
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.bump.outputs.tag }}
+    steps:
+      - name: Ensure workflow runs from main
+        run: |
+          if [[ "${GITHUB_REF}" != "refs/heads/main" ]]; then
+            echo "Error: Release may only be cut from 'main' (got '${GITHUB_REF}')." >&2
+            exit 1
+          fi
+
+      - name: Verify CI succeeded for current main HEAD
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          PASSED_COUNT=$(gh api \
+            "repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yml/runs?branch=main&head_sha=${GITHUB_SHA}&status=completed" \
+            --jq '[.workflow_runs[] | select(.conclusion == "success")] | length')
+          if [[ "${PASSED_COUNT:-0}" -lt 1 ]]; then
+            echo "Error: No successful CI workflow run found for main commit ${GITHUB_SHA}." >&2
+            echo "Wait for CI to pass on main before cutting a release." >&2
+            exit 1
+          fi
+          echo "Confirmed successful CI run for main commit ${GITHUB_SHA}."
+
+      - name: Checkout main
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Bump version in Cargo.toml and Cargo.lock
+        id: bump
+        env:
+          BUMP: ${{ inputs.bump }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          bash scripts/bump-version.sh
+          NEW_VERSION=$(grep -m1 '^version' Cargo.toml | tr -d ' "' | cut -d'=' -f2)
+          NEW_TAG="v${NEW_VERSION}"
+          if git rev-parse -q --verify "refs/tags/${NEW_TAG}" >/dev/null; then
+            echo "Error: Tag '${NEW_TAG}' already exists." >&2
+            exit 1
+          fi
+          echo "tag=${NEW_TAG}" >> "${GITHUB_OUTPUT}"
+
+      - name: Commit version bump and push tag
+        env:
+          NEW_TAG: ${{ steps.bump.outputs.tag }}
+        run: |
+          git config user.name "Suresh Khatri"
+          git config user.email "servlet2@msn.com"
+          git add Cargo.toml Cargo.lock
+          git commit -m "chore(release): bump version to ${NEW_TAG}"
+          git tag "${NEW_TAG}"
+          git push origin main "refs/tags/${NEW_TAG}"
+
+  verify-version:
+    name: Verify Release Tag Matches Cargo.toml
+    needs: [bump-and-tag]
+    if: always() && (needs.bump-and-tag.result == 'success' || needs.bump-and-tag.result == 'skipped')
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.check.outputs.tag }}
+    steps:
+      - name: Checkout release ref
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.bump-and-tag.outputs.tag || github.ref }}
+
+      - name: Verify tag matches Cargo.toml version
+        id: check
+        env:
+          BUMPED_TAG: ${{ needs.bump-and-tag.outputs.tag }}
+        run: |
+          CARGO_VERSION=$(grep -m1 '^version' Cargo.toml | tr -d ' "' | cut -d'=' -f2)
+          if [[ -z "${CARGO_VERSION}" ]]; then
+            echo "Error: Could not extract version from Cargo.toml" >&2
+            exit 1
+          fi
+
+          RELEASE_TAG="${BUMPED_TAG}"
+          if [[ -z "${RELEASE_TAG}" && "${GITHUB_REF}" == refs/tags/* ]]; then
+            RELEASE_TAG="${GITHUB_REF_NAME}"
+          fi
+
+          if [[ -z "${RELEASE_TAG}" ]]; then
+            echo "Error: No release tag resolved for release build." >&2
+            exit 1
+          fi
+
+          EXPECTED_TAG="v${CARGO_VERSION}"
+          if [[ "${RELEASE_TAG}" != "${EXPECTED_TAG}" ]]; then
+            echo "Error: Release tag '${RELEASE_TAG}' does not match Cargo.toml version '${CARGO_VERSION}' (expected '${EXPECTED_TAG}')." >&2
+            echo "Run 'Release Dusky Binary' from main (or scripts/bump-version.sh) so Cargo.toml and the tag stay in sync." >&2
+            exit 1
+          fi
+
+          echo "Verified tag ${RELEASE_TAG} matches Cargo.toml (${CARGO_VERSION})."
+          echo "tag=${RELEASE_TAG}" >> "${GITHUB_OUTPUT}"
+
   build:
     name: Build (${{ matrix.target }})
+    needs: [verify-version]
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -30,6 +154,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.verify-version.outputs.tag }}
 
       - name: Install Linux ARM64 cross-linker
         if: matrix.use-cross-linker
@@ -63,10 +189,12 @@ jobs:
   publish-release:
     name: Consolidate Variations & Publish Release
     runs-on: ubuntu-latest
-    needs: [build]
+    needs: [verify-version, build]
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.verify-version.outputs.tag }}
 
       - name: Download all variation artifacts
         uses: actions/download-artifact@v4
@@ -85,8 +213,8 @@ jobs:
 
       - name: Publish to GitHub Release
         uses: softprops/action-gh-release@v2
-        if: startsWith(github.ref, 'refs/tags/')
         with:
+          tag_name: ${{ needs.verify-version.outputs.tag }}
           files: |
             dist/dusky-*.tar.gz
             dist/checksums.txt
@@ -95,7 +223,6 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Sync Homebrew tap formula
-        if: startsWith(github.ref, 'refs/tags/')
         env:
           RELEASE_REPO: ${{ github.repository }}
           VELOS_GITHUB_TOKEN: ${{ secrets.VELOS_GITHUB_TOKEN }}

@@ -1183,6 +1183,14 @@ impl TaskQueue {
         Some(false)
     }
 
+    pub fn is_entry_prerequisite_satisfied(entry: &TaskEntry) -> bool {
+        entry.archived
+            || matches!(
+                entry.status.lifecycle(),
+                TaskStatus::Completed | TaskStatus::ReviewDone
+            )
+    }
+
     fn dependency_satisfied_in_index(
         trimmed_code: &str,
         normalized_code: &str,
@@ -1195,10 +1203,7 @@ impl TaskQueue {
                     || t.code.as_str() == normalized_code
                     || crate::flow::FlowEngine::normalize_code(t.code.as_str()) == normalized_code
             })
-            .is_some_and(|dep_task| {
-                dep_task.status.lifecycle() == TaskStatus::Completed
-                    || dep_task.status.lifecycle() == TaskStatus::ReviewDone
-            })
+            .is_some_and(Self::is_entry_prerequisite_satisfied)
     }
 
     pub fn is_task_dependency_satisfied(

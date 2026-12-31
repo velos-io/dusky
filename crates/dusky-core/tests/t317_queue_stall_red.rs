@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-const ROW_WINDOW: Duration = Duration::from_millis(3_500);
+const ROW_WINDOW: Duration = Duration::from_millis(6_000);
 const GATE_WINDOW: Duration = Duration::from_secs(10);
 
 struct EnvRestoreGuard {
@@ -137,8 +137,9 @@ if ! mkdir "$LOCK_DIR" 2>/dev/null; then
 fi
 
 # Give the client time to enqueue tasks behind the running one while it holds slot 0.
-sleep 0.12
+sleep 0.45
 
+[ -d "$ACTIVE_DIR" ] || exit 0
 printf '%s\n' "$CODE" >> "$ORDER_LOG"
 
 python3 - "$ACTIVE_DIR/index.json" "$CODE" <<'PY'

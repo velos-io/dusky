@@ -28,3 +28,4 @@ agent-work/log/T*
 _adhoc.md
 *.pid
 .consensus
+docs/baking/

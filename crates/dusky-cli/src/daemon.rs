@@ -1254,7 +1254,7 @@ mod tests {
             crate::is_process_alive,
             |ready_dir, log_out, log_err| {
                 let script = format!(
-                    "printf '{{\"status\":\"ready\",\"pid\":%s,\"addr\":\"127.0.0.1:41234\"}}' \"$$\" > \"{}/readiness.json\"\nsleep 10\n",
+                    "printf '{{\"status\":\"ready\",\"pid\":%s,\"addr\":\"127.0.0.1:41234\"}}' \"$$\" > \"{0}/readiness.json.tmp\" && mv \"{0}/readiness.json.tmp\" \"{0}/readiness.json\"\nsleep 10\n",
                     ready_dir.display()
                 );
                 Command::new("/bin/sh")
@@ -1300,7 +1300,7 @@ mod tests {
             crate::is_process_alive,
             |ready_dir, log_out, log_err| {
                 let script = format!(
-                    "printf '{{\"status\":\"failed\",\"pid\":%s,\"error\":\"Address already in use\"}}' \"$$\" > \"{}/readiness.json\"\nexit 1\n",
+                    "printf '{{\"status\":\"failed\",\"pid\":%s,\"error\":\"Address already in use\"}}' \"$$\" > \"{0}/readiness.json.tmp\" && mv \"{0}/readiness.json.tmp\" \"{0}/readiness.json\"\nexit 1\n",
                     ready_dir.display()
                 );
                 Command::new("/bin/sh")
@@ -1381,7 +1381,7 @@ mod tests {
                 move |ready_dir, log_out, log_err| {
                     let script = if body_clone.contains("$$") {
                         format!(
-                            "printf '{{\"status\":\"ready\",\"pid\":%s,\"addr\":\"127.0.0.1:0\"}}' \"$$\" > \"{}/readiness.json\"\nsleep 10\n",
+                            "printf '{{\"status\":\"ready\",\"pid\":%s,\"addr\":\"127.0.0.1:0\"}}' \"$$\" > \"{0}/readiness.json.tmp\" && mv \"{0}/readiness.json.tmp\" \"{0}/readiness.json\"\nsleep 10\n",
                             ready_dir.display()
                         )
                     } else {
@@ -1465,7 +1465,7 @@ mod tests {
             crate::is_process_alive,
             |ready_dir, log_out, log_err| {
                 let script = format!(
-                    "printf '{{\"status\":\"ready\",\"pid\":%s,\"addr\":\"127.0.0.1:41235\"}}' \"$$\" > \"{}/readiness.json\"\nsleep 10\n",
+                    "printf '{{\"status\":\"ready\",\"pid\":%s,\"addr\":\"127.0.0.1:41235\"}}' \"$$\" > \"{0}/readiness.json.tmp\" && mv \"{0}/readiness.json.tmp\" \"{0}/readiness.json\"\nsleep 10\n",
                     ready_dir.display()
                 );
                 Command::new("/bin/sh")

@@ -1372,6 +1372,7 @@ fn test_cli_watch_mode_survives_cycle_failure() {
         )
         .env("QWEN_BIN", "/nonexistent/qwen-binary")
         .env("WATCH_IDLE_SLEEP_SEC", "1")
+        .env_remove("TELEGRAM_NOTIFIER_SH")
         .args([
             "--repo-root",
             workspace.to_str().unwrap(),
@@ -2108,6 +2109,7 @@ fn test_cli_watch_subcommand_executes_recurring_loop() {
         )
         .env("QWEN_BIN", "/nonexistent/qwen-binary")
         .env("WATCH_IDLE_SLEEP_SEC", "1")
+        .env_remove("TELEGRAM_NOTIFIER_SH")
         .args([
             "--repo-root",
             workspace.to_str().unwrap(),
