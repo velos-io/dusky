@@ -589,44 +589,46 @@
             <button id="reveal-created-task" class="action-btn" type="button">Reveal task</button>
         </div>
 
-        <div class="swimlane-container" id="task-board" role="region" aria-label="Task board" tabindex="-1">
+        <div class="swimlane-container board-loading" id="task-board" role="region" aria-label="Task board" aria-busy="true" tabindex="-1">
             <div class="swimlane">
                 <div class="lane-header" style="border-left: 4px solid var(--swimlane-todo);">
                     <span>To Do</span>
-                    <span class="lane-badge" id="count-todo">0</span>
+                    <span class="lane-badge" id="count-todo">&hellip;</span>
                 </div>
                 <div class="lane-body" id="lane-todo">
-                    <div class="empty-placeholder">No tasks in to do</div>
+                    <div class="skeleton-card" aria-hidden="true"><div class="skeleton-line skeleton-badge"></div><div class="skeleton-line skeleton-title"></div><div class="skeleton-line skeleton-meta"></div></div>
+                    <div class="skeleton-card" aria-hidden="true"><div class="skeleton-line skeleton-badge"></div><div class="skeleton-line skeleton-title short"></div><div class="skeleton-line skeleton-meta"></div></div>
                 </div>
             </div>
 
             <div class="swimlane">
                 <div class="lane-header" style="border-left: 4px solid var(--swimlane-progress);">
                     <span>In Progress</span>
-                    <span class="lane-badge" id="count-progress">0</span>
+                    <span class="lane-badge" id="count-progress">&hellip;</span>
                 </div>
                 <div class="lane-body" id="lane-progress">
-                    <div class="empty-placeholder">No active execution</div>
+                    <div class="skeleton-card" aria-hidden="true"><div class="skeleton-line skeleton-badge"></div><div class="skeleton-line skeleton-title"></div><div class="skeleton-line skeleton-meta"></div></div>
                 </div>
             </div>
 
             <div class="swimlane">
                 <div class="lane-header" style="border-left: 4px solid var(--swimlane-review);">
                     <span>Review</span>
-                    <span class="lane-badge" id="count-review">0</span>
+                    <span class="lane-badge" id="count-review">&hellip;</span>
                 </div>
                 <div class="lane-body" id="lane-review">
-                    <div class="empty-placeholder">No tasks under review</div>
+                    <div class="skeleton-card" aria-hidden="true"><div class="skeleton-line skeleton-badge"></div><div class="skeleton-line skeleton-title short"></div><div class="skeleton-line skeleton-meta"></div></div>
                 </div>
             </div>
 
             <div class="swimlane">
                 <div class="lane-header" style="border-left: 4px solid var(--swimlane-completed);">
                     <span>Completed</span>
-                    <span class="lane-badge" id="count-completed">0</span>
+                    <span class="lane-badge" id="count-completed">&hellip;</span>
                 </div>
                 <div class="lane-body" id="lane-completed">
-                    <div class="empty-placeholder">No completed tasks</div>
+                    <div class="skeleton-card" aria-hidden="true"><div class="skeleton-line skeleton-badge"></div><div class="skeleton-line skeleton-title"></div><div class="skeleton-line skeleton-meta"></div></div>
+                    <div class="skeleton-card" aria-hidden="true"><div class="skeleton-line skeleton-badge"></div><div class="skeleton-line skeleton-title short"></div><div class="skeleton-line skeleton-meta"></div></div>
                 </div>
             </div>
 

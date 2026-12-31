@@ -634,8 +634,10 @@ impl HttpServer {
     }
 
     pub fn serve_loop(&self, stop_signal: Arc<AtomicBool>, oneshot: bool) -> Result<()> {
+        const HOUSEKEEPING_TICK_INTERVAL: Duration = Duration::from_secs(60);
         let mut last_dispatch = std::time::Instant::now() - Duration::from_secs(1);
         let mut last_schedule_tick = std::time::Instant::now() - Duration::from_secs(30);
+        let mut last_housekeeping_tick = std::time::Instant::now() - HOUSEKEEPING_TICK_INTERVAL;
         let queue_wake = Arc::new(AtomicBool::new(false));
         let mut workers: Vec<ActiveWorker> = Vec::new();
         let max_workers = self.config.max_workers;
@@ -672,6 +674,15 @@ impl HttpServer {
                     Some(&queue_wake),
                 );
                 last_schedule_tick = std::time::Instant::now();
+            }
+
+            if !oneshot && last_housekeeping_tick.elapsed() >= HOUSEKEEPING_TICK_INTERVAL {
+                Self::tick_board_housekeeping(
+                    self.db.as_ref(),
+                    self.active_dir.as_deref(),
+                    self.repo_root.as_deref(),
+                );
+                last_housekeeping_tick = std::time::Instant::now();
             }
 
             let should_dispatch = !oneshot

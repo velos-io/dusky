@@ -377,13 +377,13 @@ impl HttpServer {
         }
     }
 
-    fn run_scheduled_housekeeping(
+    fn run_fast_db_housekeeping(
         store: &crate::db::SqliteStore,
         active_dir: &Path,
-        repo_meta: Option<&crate::db::RepositoryRecord>,
         now_secs: u64,
         now_iso: &str,
     ) {
+        Self::purge_expired_recycle_bin(store, active_dir, now_secs);
         let app_settings = store.get_app_settings().unwrap_or_default();
         if app_settings.auto_archive && app_settings.archive_days > 0 {
             let _ = store.archive_completed_tasks_older_than(
@@ -392,7 +392,15 @@ impl HttpServer {
                 now_iso,
             );
         }
+    }
 
+    fn sweep_repo_worktrees_if_enabled(
+        store: &crate::db::SqliteStore,
+        active_dir: &Path,
+        repo_meta: Option<&crate::db::RepositoryRecord>,
+        now_secs: u64,
+    ) {
+        let app_settings = store.get_app_settings().unwrap_or_default();
         if app_settings.auto_cleanup_worktrees && app_settings.worktree_cleanup_days > 0 {
             if let Some(repo) = repo_meta {
                 let repo_path = Path::new(&repo.path);
@@ -408,6 +416,41 @@ impl HttpServer {
                     app_settings.worktree_cleanup_days,
                     now_secs,
                 );
+            }
+        }
+    }
+
+    pub(crate) fn tick_board_housekeeping(
+        db: Option<&crate::db::SqliteStore>,
+        default_active_dir: Option<&Path>,
+        default_repo_root: Option<&Path>,
+    ) {
+        let Some(store) = db else {
+            return;
+        };
+        let clock = crate::traits::SystemClock::new();
+        use crate::traits::Clock;
+        let now_iso = clock.now_iso8601();
+        let now_secs =
+            crate::traits::SystemClock::parse_iso8601_to_unix_secs(&now_iso).unwrap_or(0);
+
+        let repos = store.list_repositories().unwrap_or_default();
+        if repos.is_empty() {
+            if let Some(dir) = default_active_dir {
+                Self::run_fast_db_housekeeping(store, dir, now_secs, &now_iso);
+            }
+            return;
+        }
+
+        let mut seen_dirs: std::collections::HashSet<std::path::PathBuf> =
+            std::collections::HashSet::new();
+        for repo in &repos {
+            let repo_path = Path::new(&repo.path);
+            let r_dir = resolve_repo_active_dir(repo_path, default_repo_root, default_active_dir);
+            let canon = std::fs::canonicalize(&r_dir).unwrap_or_else(|_| r_dir.clone());
+            if seen_dirs.insert(canon) {
+                Self::run_fast_db_housekeeping(store, &r_dir, now_secs, &now_iso);
+                Self::sweep_repo_worktrees_if_enabled(store, &r_dir, Some(repo), now_secs);
             }
         }
     }
@@ -612,8 +655,7 @@ impl HttpServer {
                 let now_secs =
                     crate::traits::SystemClock::parse_iso8601_to_unix_secs(&now_iso).unwrap_or(0);
 
-                Self::purge_expired_recycle_bin(store, dir, now_secs);
-                Self::run_scheduled_housekeeping(store, dir, repo_meta, now_secs, &now_iso);
+                Self::run_fast_db_housekeeping(store, dir, now_secs, &now_iso);
 
                 let removed = Self::filter_soft_deleted_tasks(store, &mut tasks);
                 if !removed.is_empty() {

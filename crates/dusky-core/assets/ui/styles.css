@@ -1410,3 +1410,48 @@
     background: rgba(217, 164, 0, 0.12);
 }
 .quota-pause-banner[hidden] { display: none; }
+
+#task-board {
+    transition: filter 180ms ease, opacity 180ms ease;
+}
+
+#task-board.board-loading .lane-body,
+#task-board.board-refreshing-cache .lane-body {
+    filter: blur(2px);
+    opacity: 0.72;
+    pointer-events: none;
+}
+
+.skeleton-card {
+    background: var(--card-bg, rgba(148, 163, 184, 0.08));
+    border: 1px solid var(--border-color, rgba(148, 163, 184, 0.18));
+    border-radius: 10px;
+    padding: 0.85rem;
+    margin-bottom: 0.65rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+}
+
+.skeleton-line {
+    height: 0.72rem;
+    border-radius: 6px;
+    background: linear-gradient(90deg, rgba(148, 163, 184, 0.14) 25%, rgba(148, 163, 184, 0.28) 50%, rgba(148, 163, 184, 0.14) 75%);
+    background-size: 200% 100%;
+    animation: dusky-skeleton-shimmer 1.4s ease-in-out infinite;
+}
+
+.skeleton-line.skeleton-badge { width: 32%; height: 0.6rem; }
+.skeleton-line.skeleton-title { width: 88%; height: 0.85rem; }
+.skeleton-line.skeleton-title.short { width: 64%; }
+.skeleton-line.skeleton-meta { width: 52%; height: 0.6rem; }
+
+@keyframes dusky-skeleton-shimmer {
+    0% { background-position: 200% 0; }
+    100% { background-position: -200% 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    #task-board { transition: none; }
+    .skeleton-line { animation: none; }
+}

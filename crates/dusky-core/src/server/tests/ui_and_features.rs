@@ -1074,6 +1074,82 @@ fn test_t11_quota_pause_ui_controls_present() {
 }
 
 #[test]
+fn test_t12_board_loading_skeleton_cached_hydration_and_housekeeping_tick() {
+    let html = render_agentic_dev_ui();
+    assert!(html.contains(r#"class="swimlane-container board-loading""#));
+    assert!(html.contains(r#"class="skeleton-card""#));
+    assert!(html.contains("board-refreshing-cache"));
+    assert!(html.contains("hydrateCachedBoard"));
+    assert!(html.contains("BOARD_CACHE_KEY"));
+    assert!(html.contains("dusky-skeleton-shimmer"));
+
+    let refresh_pos = html
+        .find("function refreshBoard() {\n            fetchTasks();")
+        .expect("refreshBoard must prioritise fetchTasks() first");
+    assert!(refresh_pos > 0);
+
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let store = crate::db::SqliteStore::open(dir.join("dusky.db")).unwrap();
+    let mut settings = store.get_app_settings().unwrap();
+    settings.auto_archive = true;
+    settings.archive_days = 1;
+    store.update_app_settings(&settings).unwrap();
+
+    let old_task = crate::model::TaskEntry {
+        code: crate::model::TaskCode::new("T1").unwrap(),
+        slug: "old-done".to_string(),
+        title: "Old done task".to_string(),
+        status: crate::model::TaskStatus::TaskCompleted,
+        priority: "MEDIUM".to_string(),
+        created: "2020-01-01T00:00:00Z".to_string(),
+        last_updated: "2020-01-01T00:00:00Z".to_string(),
+        description: None,
+        commit: None,
+        user_input: None,
+        paused: false,
+        pid: None,
+        blocked_by: Vec::new(),
+        mode: None,
+        cli_override: None,
+        archived: false,
+        started_at: None,
+        archived_at: None,
+        deleted_at: None,
+        target_repos: Vec::new(),
+        worktree_name: None,
+        worktree_path: None,
+        worktree_key: None,
+        branch: None,
+        rebase_on_complete: None,
+        merge_on_complete: None,
+        merged_at: None,
+    };
+    crate::queue::TaskQueue::save_index(&dir.join("index.json"), std::slice::from_ref(&old_task))
+        .unwrap();
+    store.import_tasks(&[old_task]).unwrap();
+
+    HttpServer::tick_board_housekeeping(Some(&store), Some(dir), None);
+    let after_tick = store.query_tasks().unwrap();
+    assert!(
+        after_tick[0].archived,
+        "background tick_board_housekeeping must archive expired completed tasks"
+    );
+
+    let req = HttpRequest {
+        method: HttpMethod::Get,
+        path: "/api/tasks".to_string(),
+        query: None,
+        headers: browser_headers(),
+        body: Vec::new(),
+    };
+    let resp = HttpServer::handle_request_with_context(&req, Some(&store), Some(dir));
+    assert_eq!(resp.status, HttpStatus::Ok);
+    let board: Vec<serde_json::Value> = serde_json::from_slice(&resp.body).unwrap();
+    assert_eq!(board[0]["archived"], true);
+}
+
+#[test]
 fn test_t307_repositories_api_and_title_only_task_creation() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let repo_a = tmp.path().join("repo-alpha");

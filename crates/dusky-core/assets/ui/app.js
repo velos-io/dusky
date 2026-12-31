@@ -5234,13 +5234,51 @@
             .catch(err => showToast(err.message || 'Failed to remove repository', true));
         }
 
+        const BOARD_CACHE_KEY = 'dusky_board_tasks_cache_v1';
+
+        function clearBoardLoadingState() {
+            const board = document.getElementById('task-board');
+            if (!board) return;
+            board.classList.remove('board-loading', 'board-refreshing-cache');
+            board.removeAttribute('aria-busy');
+        }
+
+        function hydrateCachedBoard() {
+            try {
+                const raw = window.sessionStorage ? window.sessionStorage.getItem(BOARD_CACHE_KEY) : null;
+                if (!raw) return false;
+                const cached = JSON.parse(raw);
+                if (!Array.isArray(cached) || cached.length === 0) return false;
+                const board = document.getElementById('task-board');
+                renderTasks(cached);
+                if (board) {
+                    board.classList.remove('board-loading');
+                    board.classList.add('board-refreshing-cache');
+                    board.setAttribute('aria-busy', 'true');
+                }
+                return true;
+            } catch (_) {
+                return false;
+            }
+        }
+
         function fetchTasks() {
             return duskyFetch('/api/tasks')
                 .then(r => r.json())
                 .then(tasks => {
-                    if (Array.isArray(tasks)) renderTasks(tasks);
+                    if (Array.isArray(tasks)) {
+                        try {
+                            if (window.sessionStorage) {
+                                window.sessionStorage.setItem(BOARD_CACHE_KEY, JSON.stringify(tasks));
+                            }
+                        } catch (_) {}
+                        clearBoardLoadingState();
+                        renderTasks(tasks);
+                    }
                 })
-                .catch(() => {});
+                .catch(() => {
+                    clearBoardLoadingState();
+                });
         }
 
         const QUOTA_PROVIDERS = ['gemini', 'cursor'];
@@ -5338,6 +5376,7 @@
         }
 
         function refreshBoard() {
+            fetchTasks();
             refreshQuotaPauseBanner();
             duskyFetch('/api/health')
                 .then(r => r.json())
@@ -5349,7 +5388,6 @@
                 });
             loadSettings(false);
             loadRepositories();
-            fetchTasks();
             duskyFetch('/api/finops')
                 .then(r => r.ok ? r.json() : null)
                 .then(ov => { if (ov) updateFinOpsHeaderBadge(ov); })
@@ -5597,6 +5635,7 @@
                 .catch(err => showToast(err.message || 'Failed to delete schedule', true));
         }
 
+        hydrateCachedBoard();
         refreshBoard();
         fetchSchedulesBadge();
         setInterval(refreshBoard, 5000);
