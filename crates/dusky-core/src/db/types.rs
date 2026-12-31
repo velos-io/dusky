@@ -381,7 +381,7 @@ fn default_scheduled_json_version() -> u32 {
     1
 }
 
-fn parse_hh_mm(raw: &str) -> std::result::Result<(u32, u32), String> {
+pub(crate) fn parse_hh_mm(raw: &str) -> std::result::Result<(u32, u32), String> {
     let trimmed = raw.trim();
     let Some((h_str, m_str)) = trimmed.split_once(':') else {
         return Err(format!("time_of_day must be HH:MM, got '{trimmed}'"));
@@ -614,6 +614,201 @@ pub struct TaskDecompositionMeta {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProviderQuotaPolicy {
+    #[serde(default = "default_quota_policy_mode")]
+    pub mode: String,
+    #[serde(default = "default_quota_window_start")]
+    pub window_start: String,
+    #[serde(default = "default_quota_window_end")]
+    pub window_end: String,
+    #[serde(default)]
+    pub utc_offset_minutes: i32,
+    #[serde(default = "default_quota_min_remaining_pct")]
+    pub min_remaining_pct: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub probe_command: Option<String>,
+}
+
+pub fn default_quota_policy_mode() -> String {
+    "off".to_string()
+}
+
+pub fn default_quota_window_start() -> String {
+    "09:00".to_string()
+}
+
+pub fn default_quota_window_end() -> String {
+    "17:00".to_string()
+}
+
+pub fn default_quota_min_remaining_pct() -> u8 {
+    10
+}
+
+pub fn default_quota_auto_resume() -> bool {
+    true
+}
+
+pub fn default_quota_finops_poll_sec() -> u64 {
+    60
+}
+
+impl Default for ProviderQuotaPolicy {
+    fn default() -> Self {
+        Self {
+            mode: default_quota_policy_mode(),
+            window_start: default_quota_window_start(),
+            window_end: default_quota_window_end(),
+            utc_offset_minutes: 0,
+            min_remaining_pct: default_quota_min_remaining_pct(),
+            probe_command: None,
+        }
+    }
+}
+
+impl ProviderQuotaPolicy {
+    pub fn validate_and_normalise(&self) -> std::result::Result<Self, String> {
+        let mode = self.mode.trim().to_ascii_lowercase();
+        if !matches!(mode.as_str(), "off" | "hour_window" | "finops") {
+            return Err(format!(
+                "Invalid quota policy mode '{}'; expected off, hour_window, or finops",
+                self.mode
+            ));
+        }
+        let (sh, sm) = parse_hh_mm(&self.window_start)?;
+        let (eh, em) = parse_hh_mm(&self.window_end)?;
+        if self.utc_offset_minutes < -840 || self.utc_offset_minutes > 840 {
+            return Err("utc_offset_minutes must be between -840 and +840".to_string());
+        }
+        if self.min_remaining_pct > 100 {
+            return Err("min_remaining_pct must be between 0 and 100".to_string());
+        }
+        let probe_command = match self.probe_command.as_deref().map(str::trim) {
+            Some(cmd) if !cmd.is_empty() => {
+                let parsed = crate::provider::parse_provider_cli_args(cmd)
+                    .map_err(|e| format!("Invalid probe_command: {e}"))?;
+                if parsed.is_empty() {
+                    None
+                } else {
+                    Some(cmd.to_string())
+                }
+            }
+            _ => None,
+        };
+        Ok(Self {
+            mode,
+            window_start: format!("{sh:02}:{sm:02}"),
+            window_end: format!("{eh:02}:{em:02}"),
+            utc_offset_minutes: self.utc_offset_minutes,
+            min_remaining_pct: self.min_remaining_pct,
+            probe_command,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QuotaPauseConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default = "default_quota_auto_resume")]
+    pub auto_resume: bool,
+    #[serde(default = "default_quota_finops_poll_sec")]
+    pub finops_poll_sec: u64,
+    #[serde(default)]
+    pub gemini: ProviderQuotaPolicy,
+    #[serde(default)]
+    pub cursor: ProviderQuotaPolicy,
+}
+
+impl Default for QuotaPauseConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            auto_resume: default_quota_auto_resume(),
+            finops_poll_sec: default_quota_finops_poll_sec(),
+            gemini: ProviderQuotaPolicy::default(),
+            cursor: ProviderQuotaPolicy::default(),
+        }
+    }
+}
+
+impl QuotaPauseConfig {
+    pub fn validate_and_normalise(&self) -> std::result::Result<Self, String> {
+        let finops_poll_sec = self.finops_poll_sec.clamp(5, 3600);
+        Ok(Self {
+            enabled: self.enabled,
+            auto_resume: self.auto_resume,
+            finops_poll_sec,
+            gemini: self.gemini.validate_and_normalise()?,
+            cursor: self.cursor.validate_and_normalise()?,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InterruptedTaskSnapshot {
+    pub task_code: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_dir: Option<String>,
+    pub provider: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub killed_pid: Option<u32>,
+    pub was_running: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QuotaPauseLatch {
+    pub active: bool,
+    #[serde(default)]
+    pub source: String,
+    #[serde(default)]
+    pub providers: Vec<String>,
+    #[serde(default)]
+    pub reason: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_probe_summary: Option<String>,
+    #[serde(default)]
+    pub snapshot: Vec<InterruptedTaskSnapshot>,
+}
+
+impl QuotaPauseLatch {
+    pub fn blocks_all(&self) -> bool {
+        self.active
+            && (self.providers.is_empty()
+                || self
+                    .providers
+                    .iter()
+                    .any(|p| p.trim().eq_ignore_ascii_case("all")))
+    }
+
+    pub fn blocks_provider(&self, provider: &str) -> bool {
+        if !self.active {
+            return false;
+        }
+        if self.blocks_all() {
+            return true;
+        }
+        let target = crate::provider::ProviderKind::from_str_relaxed(provider)
+            .map(|k| k.canonical_name().to_string())
+            .unwrap_or_else(|_| provider.trim().to_ascii_lowercase());
+        self.providers.iter().any(|p| {
+            let entry = crate::provider::ProviderKind::from_str_relaxed(p)
+                .map(|k| k.canonical_name().to_string())
+                .unwrap_or_else(|_| p.trim().to_ascii_lowercase());
+            entry == target
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AppSettings {
     pub theme: String,
     pub parallelism: usize,
@@ -640,6 +835,8 @@ pub struct AppSettings {
     pub auto_decompose: bool,
     #[serde(default)]
     pub auto_queue_dependencies: bool,
+    #[serde(default)]
+    pub quota_pause: QuotaPauseConfig,
 }
 
 pub fn default_auto_decompose() -> bool {
@@ -689,6 +886,7 @@ impl Default for AppSettings {
             observation_mode: default_observation_mode(),
             auto_decompose: default_auto_decompose(),
             auto_queue_dependencies: false,
+            quota_pause: QuotaPauseConfig::default(),
         }
     }
 }

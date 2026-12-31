@@ -45,11 +45,12 @@ pub use db::{
     default_queue_database_path, derive_slug_from_title, prepare_default_queue_database,
     prepare_wall_database, validate_git_repo_dir, AppSettings, AutoArchiveReport, BinPurgeReport,
     FinOpsOverview, FinOpsPhaseEntry, FinOpsTaskDetail, FinOpsTaskSummary, GateOverrideRecord,
-    InvalidLifecycleTimestamp, NewCommentaryParams, NewGateOverrideParams, NewPhaseLogParams,
-    NewRunParams, PhaseCommentaryRecord, PhaseLogRecord, PhaseTimingSummary, QueueDatabaseError,
-    QueueDatabaseResolution, RepositoryRecord, SqliteStore, StoreMutationError,
-    TaskAgentHistoryEntry, TaskDecompositionMeta, TaskExecutionAnalytics, TaskLifecycleMetrics,
-    TaskRunRecord, REPO_PASTEL_PALETTE_LEN,
+    InterruptedTaskSnapshot, InvalidLifecycleTimestamp, NewCommentaryParams, NewGateOverrideParams,
+    NewPhaseLogParams, NewRunParams, PhaseCommentaryRecord, PhaseLogRecord, PhaseTimingSummary,
+    ProviderQuotaPolicy, QueueDatabaseError, QueueDatabaseResolution, QuotaPauseConfig,
+    QuotaPauseLatch, RepositoryRecord, SqliteStore, StoreMutationError, TaskAgentHistoryEntry,
+    TaskDecompositionMeta, TaskExecutionAnalytics, TaskLifecycleMetrics, TaskRunRecord,
+    REPO_PASTEL_PALETTE_LEN,
 };
 pub use doctor::{
     check_binary_executable, check_local_llm, check_mcp_config, check_task_queue,
@@ -87,9 +88,10 @@ pub use server::{
     ChatAuditEntry, CreateCommentaryRequest, CreateTaskRequest, GateOverrideRequest,
     GateOverrideResponse, HealthResponse, HttpRequest, HttpResponse, HttpServer, HttpStatus,
     PauseTaskRequest, PauseTaskResponse, PromoteWwsdRequest, PromoteWwsdResponse,
-    RerunStageRequest, RerunStageResponse, ResumeTaskResponse, ServerConfig, SseEvent,
-    StartTaskResponse, TaskInputAnswerRequest, TaskInputAnswerResponse, TaskInputStatusResponse,
-    WebExecutionContext, WwsdDocumentResponse,
+    QuotaPauseRequest, QuotaResumeResponse, QuotaStatusResponse, RerunStageRequest,
+    RerunStageResponse, ResumeTaskResponse, ServerConfig, SseEvent, StartTaskResponse,
+    TaskInputAnswerRequest, TaskInputAnswerResponse, TaskInputStatusResponse, WebExecutionContext,
+    WwsdDocumentResponse,
 };
 pub use skills::{EmbeddedSkill, SkillProvisioner, EMBEDDED_SKILLS, MANIFEST_JSON};
 pub use slot::{ExecutionSlotInfo, SlotError, SlotManager};

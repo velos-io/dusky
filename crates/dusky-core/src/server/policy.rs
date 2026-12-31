@@ -288,6 +288,12 @@ impl MutationPolicy {
         ) {
             return true;
         }
+        if matches!(
+            req.path.as_str(),
+            "/api/system/quota-pause" | "/api/system/quota-resume"
+        ) {
+            return !req.body.is_empty();
+        }
         req.path.starts_with("/api/tasks/")
             && (["/provider", "/commentary", "/verdict", "/rerun", "/input"]
                 .iter()

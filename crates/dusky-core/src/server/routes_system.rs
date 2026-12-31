@@ -607,6 +607,10 @@ impl HttpServer {
                     observation_mode: app_settings.observation_mode,
                     auto_decompose: app_settings.auto_decompose,
                     auto_queue_dependencies: app_settings.auto_queue_dependencies,
+                    quota_pause: app_settings.quota_pause,
+                    quota_pause_latch: db
+                        .and_then(|s| s.get_quota_pause_latch().ok())
+                        .unwrap_or_default(),
                 };
 
                 HttpResponse::json(HttpStatus::Ok, &resp).unwrap_or_else(|_| {
@@ -722,6 +726,14 @@ impl HttpServer {
                         if let Some(auto_q) = update_req.auto_queue_dependencies {
                             current.auto_queue_dependencies = auto_q;
                         }
+                        if let Some(qp) = update_req.quota_pause {
+                            match qp.validate_and_normalise() {
+                                Ok(cleaned) => current.quota_pause = cleaned,
+                                Err(err) => {
+                                    return Some(HttpResponse::error(HttpStatus::BadRequest, err));
+                                }
+                            }
+                        }
                         if let Err(e) = store.update_app_settings(&current) {
                             return Some(HttpResponse::error(
                                 HttpStatus::InternalServerError,
@@ -758,6 +770,8 @@ impl HttpServer {
                             observation_mode: current.observation_mode,
                             auto_decompose: current.auto_decompose,
                             auto_queue_dependencies: current.auto_queue_dependencies,
+                            quota_pause: current.quota_pause.clone(),
+                            quota_pause_latch: store.get_quota_pause_latch().unwrap_or_default(),
                         };
 
                         HttpResponse::json(HttpStatus::Ok, &resp).unwrap_or_else(|_| {
@@ -776,6 +790,98 @@ impl HttpServer {
                     HttpStatus::ServiceUnavailable,
                     "Database store not configured",
                 ),
+            },
+            (HttpMethod::Get, "/api/system/quota-status") => match db {
+                Some(store) => {
+                    let resp = QuotaStatusResponse {
+                        latch: store.get_quota_pause_latch().unwrap_or_default(),
+                        config: store.get_app_settings().unwrap_or_default().quota_pause,
+                    };
+                    HttpResponse::json(HttpStatus::Ok, &resp).unwrap_or_else(|_| {
+                        HttpResponse::error(
+                            HttpStatus::InternalServerError,
+                            "Failed to serialize quota status",
+                        )
+                    })
+                }
+                None => {
+                    HttpResponse::error(HttpStatus::ServiceUnavailable, "Database not configured")
+                }
+            },
+            (HttpMethod::Post, "/api/system/quota-pause") => match db {
+                Some(store) => {
+                    let body = if req.body.is_empty() {
+                        QuotaPauseRequest::default()
+                    } else {
+                        match serde_json::from_slice::<QuotaPauseRequest>(&req.body) {
+                            Ok(r) => r,
+                            Err(e) => {
+                                return Some(HttpResponse::error(
+                                    HttpStatus::BadRequest,
+                                    format!("Invalid JSON request: {e}"),
+                                ));
+                            }
+                        }
+                    };
+                    let providers = body.providers.unwrap_or_default();
+                    if let Err(msg) = super::quota::normalise_pause_providers(&providers) {
+                        return Some(HttpResponse::error(HttpStatus::BadRequest, msg));
+                    }
+                    let reason = body.reason.unwrap_or_default();
+                    match Self::enter_quota_pause(
+                        store, active_dir, repo_root, &providers, &reason, "manual", None,
+                    ) {
+                        Ok(latch) => {
+                            let resp = QuotaStatusResponse {
+                                latch,
+                                config: store.get_app_settings().unwrap_or_default().quota_pause,
+                            };
+                            HttpResponse::json(HttpStatus::Ok, &resp).unwrap_or_else(|_| {
+                                HttpResponse::error(
+                                    HttpStatus::InternalServerError,
+                                    "Failed to serialize quota status",
+                                )
+                            })
+                        }
+                        Err(e) => HttpResponse::error(
+                            HttpStatus::InternalServerError,
+                            format!("Failed to enter quota pause: {e}"),
+                        ),
+                    }
+                }
+                None => {
+                    HttpResponse::error(HttpStatus::ServiceUnavailable, "Database not configured")
+                }
+            },
+            (HttpMethod::Post, "/api/system/quota-resume") => match db {
+                Some(store) => {
+                    match Self::exit_quota_pause(store, active_dir, repo_root, queue_wake) {
+                        Ok((latch, resumed_tasks)) => {
+                            let resp = QuotaResumeResponse {
+                                status: "resumed".to_string(),
+                                message: format!(
+                                    "Quota pause lifted; {} task(s) re-queued",
+                                    resumed_tasks.len()
+                                ),
+                                latch,
+                                resumed_tasks,
+                            };
+                            HttpResponse::json(HttpStatus::Ok, &resp).unwrap_or_else(|_| {
+                                HttpResponse::error(
+                                    HttpStatus::InternalServerError,
+                                    "Failed to serialize quota resume response",
+                                )
+                            })
+                        }
+                        Err(e) => HttpResponse::error(
+                            HttpStatus::InternalServerError,
+                            format!("Failed to resume from quota pause: {e}"),
+                        ),
+                    }
+                }
+                None => {
+                    HttpResponse::error(HttpStatus::ServiceUnavailable, "Database not configured")
+                }
             },
             (HttpMethod::Get, "/api/slots") => {
                 let slot_dirs = Self::collect_global_slot_dirs(db, active_dir, repo_root, None);

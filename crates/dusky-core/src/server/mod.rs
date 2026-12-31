@@ -4,6 +4,7 @@ mod engine;
 mod http;
 mod policy;
 mod process_tree;
+pub mod quota;
 mod routes_system;
 mod routes_tasks_actions;
 mod routes_tasks_core;

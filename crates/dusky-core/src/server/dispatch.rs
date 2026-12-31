@@ -17,7 +17,7 @@ struct WorkerProviderOptions {
 }
 
 impl HttpServer {
-    fn resolve_task_provider(code: &str, db: Option<&crate::db::SqliteStore>) -> String {
+    pub(super) fn resolve_task_provider(code: &str, db: Option<&crate::db::SqliteStore>) -> String {
         let raw_provider = db
             .and_then(|store| store.get_task_cli_override(code).ok().flatten())
             .or_else(|| {
@@ -242,6 +242,16 @@ impl HttpServer {
         }
 
         let provider = Self::resolve_task_provider(code, db);
+        if let Some(store) = db {
+            let latch = store.get_quota_pause_latch().unwrap_or_default();
+            if latch.blocks_provider(&provider) {
+                return Err(format!(
+                    "Quota pause active ({}): {}",
+                    latch.providers.join(", "),
+                    latch.reason
+                ));
+            }
+        }
         if !is_provider_accessible(&provider) {
             return Err(format!("Selected agent CLI '{provider}' is not accessible"));
         }
@@ -616,6 +626,21 @@ impl HttpServer {
         }
 
         let provider = Self::resolve_task_provider(code, db);
+        if let Some(store) = db {
+            let latch = store.get_quota_pause_latch().unwrap_or_default();
+            if latch.blocks_provider(&provider) {
+                return Self::enqueue_deferred_task_with_reason(
+                    store,
+                    code,
+                    repo_root,
+                    format!(
+                        "Task {code} queued; quota pause active ({}): {}",
+                        latch.providers.join(", "),
+                        latch.reason
+                    ),
+                );
+            }
+        }
         if !is_provider_accessible(&provider) {
             return Err(HttpResponse::json(
                 HttpStatus::BadRequest,
@@ -834,6 +859,16 @@ impl HttpServer {
         }
 
         let global_dirs = Self::collect_global_slot_dirs(db, Some(dir), repo_root, None);
+        if let Some(store) = db {
+            let latch = store.get_quota_pause_latch().unwrap_or_default();
+            if latch.active && latch.blocks_provider(&Self::resolve_task_provider(code, db)) {
+                return Some(format!(
+                    "Quota pause active ({}): {}",
+                    latch.providers.join(", "),
+                    latch.reason
+                ));
+            }
+        }
         let global_occupied = Self::inspect_global_slots(&global_dirs).occupied_count;
         if global_occupied >= limit {
             return Some(format!(
@@ -947,6 +982,7 @@ impl HttpServer {
             return;
         }
         let mut available = limit - occupied;
+        let quota_latch = store.get_quota_pause_latch().unwrap_or_default();
         let mut index_cache: std::collections::HashMap<PathBuf, Vec<crate::model::TaskEntry>> =
             std::collections::HashMap::new();
         for (code, rid_opt) in queued_pairs {
@@ -1005,6 +1041,15 @@ impl HttpServer {
             }
             let worktree_key =
                 resolve_execution_worktree_key(entry, Some(&target_repo), &target_dir);
+            if quota_latch.active
+                && quota_latch.blocks_provider(&Self::resolve_task_provider(&code, Some(store)))
+            {
+                Self::log_queue_dispatch_skip(
+                    &code,
+                    &format!("quota pause active: {}", quota_latch.reason),
+                );
+                continue;
+            }
             if let Some(holder) =
                 Self::find_global_worktree_key_blocker(&global_slot_dirs, &worktree_key)
             {

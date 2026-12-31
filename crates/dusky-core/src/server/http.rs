@@ -510,6 +510,10 @@ pub struct SettingsResponse {
     pub auto_decompose: bool,
     #[serde(default)]
     pub auto_queue_dependencies: bool,
+    #[serde(default)]
+    pub quota_pause: crate::db::QuotaPauseConfig,
+    #[serde(default)]
+    pub quota_pause_latch: crate::db::QuotaPauseLatch,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -542,6 +546,30 @@ pub struct UpdateSettingsRequest {
     pub auto_decompose: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_queue_dependencies: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quota_pause: Option<crate::db::QuotaPauseConfig>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QuotaPauseRequest {
+    #[serde(default)]
+    pub providers: Option<Vec<String>>,
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QuotaStatusResponse {
+    pub latch: crate::db::QuotaPauseLatch,
+    pub config: crate::db::QuotaPauseConfig,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QuotaResumeResponse {
+    pub status: String,
+    pub latch: crate::db::QuotaPauseLatch,
+    pub resumed_tasks: Vec<String>,
+    pub message: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

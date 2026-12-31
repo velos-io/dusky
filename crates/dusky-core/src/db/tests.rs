@@ -796,6 +796,7 @@ fn test_app_settings_lifecycle() {
         observation_mode: "create-tasks".to_string(),
         auto_decompose: false,
         auto_queue_dependencies: true,
+        quota_pause: QuotaPauseConfig::default(),
     };
     store
         .update_app_settings(&updated)
@@ -1236,6 +1237,7 @@ fn test_t110_save_web_application_settings_atomically() {
         observation_mode: "off".to_string(),
         auto_decompose: true,
         auto_queue_dependencies: false,
+        quota_pause: QuotaPauseConfig::default(),
     };
     store.update_app_settings(&initial).unwrap();
     assert_eq!(store.get_app_settings().unwrap(), initial);

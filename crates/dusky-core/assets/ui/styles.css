@@ -1397,3 +1397,16 @@
             justify-content: space-between;
             align-items: center;
         }
+
+.quota-pause-banner {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem;
+    margin: 0 0 0.75rem;
+    padding: 0.65rem 1rem;
+    border: 1px solid var(--warning, #d9a400);
+    border-radius: 8px;
+    background: rgba(217, 164, 0, 0.12);
+}
+.quota-pause-banner[hidden] { display: none; }

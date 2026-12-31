@@ -4287,6 +4287,7 @@
                         window.autoQueueDependencies = Boolean(data.auto_queue_dependencies);
                         const autoQueueDepsEl = document.getElementById('setting-auto-queue-dependencies');
                         if (autoQueueDepsEl) autoQueueDepsEl.checked = Boolean(data.auto_queue_dependencies);
+                        applyQuotaPauseSettings(data.quota_pause);
                         const mcpAllPhasesEl = document.getElementById('setting-mcp-all-phases');
                         if (mcpAllPhasesEl) mcpAllPhasesEl.checked = Boolean(data.mcp_all_phases);
                         setSettingsSaveEnabled(true);
@@ -4346,6 +4347,7 @@
             const autoQueueDepsInput = document.getElementById('setting-auto-queue-dependencies');
             const auto_queue_dependencies = autoQueueDepsInput ? Boolean(autoQueueDepsInput.checked) : false;
             window.autoQueueDependencies = auto_queue_dependencies;
+            const quota_pause = collectQuotaPauseSettings();
             const mcpAllPhasesInput = document.getElementById('setting-mcp-all-phases');
             const mcp_all_phases = mcpAllPhasesInput ? Boolean(mcpAllPhasesInput.checked) : false;
             const obsModeEl = document.getElementById('setting-observation-mode');
@@ -4372,7 +4374,7 @@
             duskyFetch('/api/settings', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ theme, parallelism, provider, provider_settings, provider_args, archive_days, auto_archive, auto_cleanup_worktrees, worktree_cleanup_days, session_mode, mcp_all_phases, observation_mode, auto_decompose, auto_queue_dependencies })
+                body: JSON.stringify({ theme, parallelism, provider, provider_settings, provider_args, archive_days, auto_archive, auto_cleanup_worktrees, worktree_cleanup_days, session_mode, mcp_all_phases, observation_mode, auto_decompose, auto_queue_dependencies, quota_pause })
             })
             .then(r => {
                 if (!r.ok) return r.json().then(j => { throw new Error(j.error || 'Server error'); });
@@ -5241,7 +5243,102 @@
                 .catch(() => {});
         }
 
+        const QUOTA_PROVIDERS = ['gemini', 'cursor'];
+
+        function applyQuotaPauseSettings(cfg) {
+            const config = cfg || {};
+            const enabled = document.getElementById('setting-quota-pause-enabled');
+            if (enabled) enabled.checked = Boolean(config.enabled);
+            const autoResume = document.getElementById('setting-quota-auto-resume');
+            if (autoResume) autoResume.checked = config.auto_resume !== false;
+            QUOTA_PROVIDERS.forEach(name => {
+                const policy = config[name] || {};
+                const set = (suffix, value) => {
+                    const el = document.getElementById('setting-quota-' + name + '-' + suffix);
+                    if (el && value !== undefined && value !== null) el.value = value;
+                };
+                set('mode', policy.mode || 'off');
+                set('start', policy.window_start || '09:00');
+                set('end', policy.window_end || '17:00');
+                set('min-pct', policy.min_remaining_pct === undefined ? 10 : policy.min_remaining_pct);
+            });
+        }
+
+        function collectQuotaPauseSettings() {
+            const read = (name, suffix, fallback) => {
+                const el = document.getElementById('setting-quota-' + name + '-' + suffix);
+                return el && el.value !== '' ? el.value : fallback;
+            };
+            const config = {
+                enabled: Boolean((document.getElementById('setting-quota-pause-enabled') || {}).checked),
+                auto_resume: (document.getElementById('setting-quota-auto-resume') || { checked: true }).checked,
+                finops_poll_sec: 60
+            };
+            QUOTA_PROVIDERS.forEach(name => {
+                const pct = parseInt(read(name, 'min-pct', '10'), 10);
+                config[name] = {
+                    mode: read(name, 'mode', 'off'),
+                    window_start: read(name, 'start', '09:00'),
+                    window_end: read(name, 'end', '17:00'),
+                    utc_offset_minutes: 0,
+                    min_remaining_pct: Number.isFinite(pct) ? Math.min(100, Math.max(0, pct)) : 10
+                };
+            });
+            return config;
+        }
+
+        function renderQuotaPauseBanner(latch) {
+            const banner = document.getElementById('quota-pause-banner');
+            if (!banner) return;
+            if (!latch || !latch.active) {
+                banner.hidden = true;
+                return;
+            }
+            const scope = (latch.providers && latch.providers.length ? latch.providers : ['all']).join(', ');
+            const interrupted = (latch.snapshot || []).length;
+            const detail = document.getElementById('quota-pause-detail');
+            if (detail) {
+                detail.textContent = ' (' + scope + ', ' + latch.source + '): ' + (latch.reason || 'no reason recorded') +
+                    (interrupted ? ' \u2022 ' + interrupted + ' interrupted task(s) will resume' : '');
+            }
+            banner.hidden = false;
+        }
+
+        function refreshQuotaPauseBanner() {
+            duskyFetch('/api/system/quota-status')
+                .then(r => (r.ok ? r.json() : null))
+                .then(data => renderQuotaPauseBanner(data && data.latch))
+                .catch(() => {});
+        }
+
+        function manualQuotaPause() {
+            duskyFetch('/api/system/quota-pause', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ providers: ['all'], reason: 'Manual operator pause' })
+            })
+                .then(r => r.json().then(j => { if (!r.ok) throw new Error(j.error || 'Server error'); return j; }))
+                .then(data => {
+                    renderQuotaPauseBanner(data.latch);
+                    showToast('Quota pause active; running workers were stopped', false);
+                    refreshBoard();
+                })
+                .catch(err => showToast('Failed to pause: ' + err.message, true));
+        }
+
+        function resumeQuotaPause() {
+            duskyFetch('/api/system/quota-resume', { method: 'POST' })
+                .then(r => r.json().then(j => { if (!r.ok) throw new Error(j.error || 'Server error'); return j; }))
+                .then(data => {
+                    renderQuotaPauseBanner(data.latch);
+                    showToast(data.message || 'Workload resumed', false);
+                    refreshBoard();
+                })
+                .catch(err => showToast('Failed to resume: ' + err.message, true));
+        }
+
         function refreshBoard() {
+            refreshQuotaPauseBanner();
             duskyFetch('/api/health')
                 .then(r => r.json())
                 .then(data => {

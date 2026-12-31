@@ -403,6 +403,8 @@ impl HttpServer {
     fn controls_execution_route(method: &HttpMethod, path: &str) -> bool {
         (*method == HttpMethod::Post
             && (path == "/api/settings"
+                || path == "/api/system/quota-pause"
+                || path == "/api/system/quota-resume"
                 || path == "/api/tasks/archive-completed"
                 || path == "/api/bin/empty"
                 || path.ends_with("/start")
@@ -418,7 +420,11 @@ impl HttpServer {
             || (*method == HttpMethod::Get
                 && matches!(
                     path,
-                    "/api/tasks" | "/api/settings" | "/api/slots" | "/api/bin"
+                    "/api/tasks"
+                        | "/api/settings"
+                        | "/api/slots"
+                        | "/api/bin"
+                        | "/api/system/quota-status"
                 ))
     }
 
@@ -654,6 +660,12 @@ impl HttpServer {
 
             if !oneshot && last_schedule_tick.elapsed() >= Duration::from_secs(30) {
                 Self::tick_scheduled_tasks(
+                    self.db.as_ref(),
+                    self.active_dir.as_deref(),
+                    self.repo_root.as_deref(),
+                    Some(&queue_wake),
+                );
+                Self::tick_quota_pause(
                     self.db.as_ref(),
                     self.active_dir.as_deref(),
                     self.repo_root.as_deref(),

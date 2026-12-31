@@ -2009,6 +2009,7 @@ fn test_server_api_settings_and_providers() {
         observation_mode: None,
         auto_decompose: None,
         auto_queue_dependencies: None,
+        quota_pause: None,
     })
     .unwrap();
 

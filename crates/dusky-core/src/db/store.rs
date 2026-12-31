@@ -3335,7 +3335,7 @@ impl SqliteStore {
 
         let mut stmt = conn
             .prepare(
-                "SELECT key, value FROM app_settings WHERE key IN ('theme', 'parallelism', 'provider', 'provider_settings', 'provider_args', 'archive_days', 'auto_archive', 'auto_cleanup_worktrees', 'worktree_cleanup_days', 'session_mode', 'mcp_all_phases', 'observation_mode', 'auto_decompose', 'auto_queue_dependencies')",
+                "SELECT key, value FROM app_settings WHERE key IN ('theme', 'parallelism', 'provider', 'provider_settings', 'provider_args', 'archive_days', 'auto_archive', 'auto_cleanup_worktrees', 'worktree_cleanup_days', 'session_mode', 'mcp_all_phases', 'observation_mode', 'auto_decompose', 'auto_queue_dependencies', 'quota_pause')",
             )
             .map_err(|e| OrchestratorError::Database(format!("Failed to prepare query: {e}")))?;
 
@@ -3425,6 +3425,11 @@ impl SqliteStore {
             .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "true" | "1" | "yes"))
             .unwrap_or(false);
 
+        let quota_pause: QuotaPauseConfig = map
+            .remove("quota_pause")
+            .and_then(|v| serde_json::from_str(&v).ok())
+            .unwrap_or_default();
+
         Ok(AppSettings {
             theme,
             parallelism,
@@ -3440,6 +3445,7 @@ impl SqliteStore {
             observation_mode,
             auto_decompose,
             auto_queue_dependencies,
+            quota_pause,
         })
     }
 
@@ -3489,6 +3495,8 @@ impl SqliteStore {
         } else {
             "false"
         };
+        let quota_pause_json =
+            serde_json::to_string(&settings.quota_pause).unwrap_or_else(|_| "{}".to_string());
 
         let clock = crate::traits::SystemClock::new();
         use crate::traits::Clock;
@@ -3509,6 +3517,7 @@ impl SqliteStore {
             ("observation_mode", &observation_mode),
             ("auto_decompose", auto_decompose),
             ("auto_queue_dependencies", auto_queue_dependencies),
+            ("quota_pause", &quota_pause_json),
         ];
 
         let mut conn = self.conn.lock().map_err(|_| {
@@ -3534,6 +3543,46 @@ impl SqliteStore {
             OrchestratorError::Database(format!("Failed to commit settings transaction: {e}"))
         })?;
 
+        Ok(())
+    }
+
+    pub fn get_quota_pause_latch(&self) -> Result<QuotaPauseLatch> {
+        let conn = self.conn.lock().map_err(|_| {
+            OrchestratorError::Database("Poisoned lock on SQLite connection".to_string())
+        })?;
+        let raw: Option<String> = conn
+            .query_row(
+                "SELECT value FROM app_settings WHERE key = 'quota_pause_state'",
+                [],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|e| OrchestratorError::Database(e.to_string()))?;
+        Ok(raw
+            .and_then(|v| serde_json::from_str(&v).ok())
+            .unwrap_or_default())
+    }
+
+    pub fn save_quota_pause_latch(&self, latch: &QuotaPauseLatch) -> Result<()> {
+        let json = serde_json::to_string(latch).map_err(|e| {
+            OrchestratorError::Database(format!("Failed to serialize quota latch: {e}"))
+        })?;
+        let now_iso = {
+            use crate::traits::Clock;
+            crate::traits::SystemClock::new().now_iso8601()
+        };
+        let conn = self.conn.lock().map_err(|_| {
+            OrchestratorError::Database("Poisoned lock on SQLite connection".to_string())
+        })?;
+        conn.execute(
+            r#"
+            INSERT INTO app_settings (key, value, updated_at)
+            VALUES ('quota_pause_state', ?1, ?2)
+            ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
+            "#,
+            params![json, now_iso],
+        )
+        .map_err(|e| OrchestratorError::Database(format!("Failed to save quota latch: {e}")))?;
         Ok(())
     }
 

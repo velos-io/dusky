@@ -1061,6 +1061,19 @@ fn test_t305_todo_lane_dep_overflow_and_auto_queue_dependencies() {
 }
 
 #[test]
+fn test_t11_quota_pause_ui_controls_present() {
+    let html = render_agentic_dev_ui();
+    assert!(html.contains(r#"id="quota-pause-banner""#));
+    assert!(html.contains(r#"id="quota-resume-btn""#));
+    assert!(html.contains(r#"id="setting-quota-pause-enabled""#));
+    assert!(html.contains(r#"id="setting-quota-gemini-mode""#));
+    assert!(html.contains(r#"id="setting-quota-cursor-min-pct""#));
+    assert!(html.contains("/api/system/quota-resume"));
+    assert!(html.contains("/api/system/quota-status"));
+    assert!(html.contains("collectQuotaPauseSettings"));
+}
+
+#[test]
 fn test_t307_repositories_api_and_title_only_task_creation() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let repo_a = tmp.path().join("repo-alpha");
