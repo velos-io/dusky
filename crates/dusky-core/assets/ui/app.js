@@ -5255,6 +5255,13 @@
         }
 
         const BOARD_CACHE_KEY = 'dusky_board_tasks_cache_v1';
+        let lastTasksEtag = null;
+        let lastRenderedTasksJson = null;
+
+        function hasLiveTickingTasks(tasks) {
+            if (!Array.isArray(tasks)) return false;
+            return tasks.some(t => t && ((!t.paused && Boolean(t.pid)) || Boolean(t.blocked_since)));
+        }
 
         function clearBoardLoadingState() {
             const board = document.getElementById('task-board');
@@ -5283,18 +5290,36 @@
         }
 
         function fetchTasks() {
-            return duskyFetch('/api/tasks')
-                .then(r => r.json())
-                .then(tasks => {
-                    if (Array.isArray(tasks)) {
-                        try {
-                            if (window.sessionStorage) {
-                                window.sessionStorage.setItem(BOARD_CACHE_KEY, JSON.stringify(tasks));
-                            }
-                        } catch (_) {}
+            const opts = lastTasksEtag ? { headers: { 'If-None-Match': lastTasksEtag } } : {};
+            return duskyFetch('/api/tasks', opts)
+                .then(r => {
+                    if (r.status === 304) {
                         clearBoardLoadingState();
-                        renderTasks(tasks);
+                        if (hasLiveTickingTasks(window.lastLoadedTasks)) {
+                            renderTasks(window.lastLoadedTasks);
+                        }
+                        return null;
                     }
+                    const nextEtag = r.headers && typeof r.headers.get === 'function' ? r.headers.get('ETag') : null;
+                    if (nextEtag) lastTasksEtag = nextEtag;
+                    return r.json();
+                })
+                .then(tasks => {
+                    if (!Array.isArray(tasks)) return;
+                    const rawJson = JSON.stringify(tasks);
+                    try {
+                        if (window.sessionStorage) {
+                            window.sessionStorage.setItem(BOARD_CACHE_KEY, rawJson);
+                        }
+                    } catch (_) {}
+                    const board = document.getElementById('task-board');
+                    const wasLoading = Boolean(board && (board.classList.contains('board-loading') || board.classList.contains('board-refreshing-cache')));
+                    clearBoardLoadingState();
+                    if (!wasLoading && rawJson === lastRenderedTasksJson && !hasLiveTickingTasks(tasks)) {
+                        return;
+                    }
+                    lastRenderedTasksJson = rawJson;
+                    renderTasks(tasks);
                 })
                 .catch(() => {
                     clearBoardLoadingState();
@@ -5421,6 +5446,10 @@
                 .then(r => r.ok ? r.json() : null)
                 .then(ov => { if (ov) updateFinOpsHeaderBadge(ov); })
                 .catch(() => {});
+        }
+
+        function pollTasksOnly() {
+            fetchTasks();
         }
 
         function refreshBoard() {
@@ -5671,4 +5700,5 @@
         hydrateCachedBoard();
         refreshBoard();
         fetchSchedulesBadge();
-        setInterval(refreshBoard, 5000);
+        setInterval(pollTasksOnly, 5000);
+        setInterval(refreshBoardSecondaryMetadata, 30000);

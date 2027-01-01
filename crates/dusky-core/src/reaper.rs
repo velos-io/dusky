@@ -1,8 +1,7 @@
 use crate::slot::{ExecutionSlotInfo, SlotDirectoryGuard, SlotError, SlotManager};
 use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
-use std::sync::mpsc;
-use std::sync::Mutex;
+use std::sync::{mpsc, Mutex, RwLock};
 use std::time::Duration;
 
 pub const WAIT_RETRY_ATTEMPTS: u32 = 5;
@@ -146,7 +145,7 @@ fn abort_unadmitted_runner<P: RunnerProcess>(
 }
 
 pub fn admit_runner_with_on_release<P, F>(
-    mut child: P,
+    child: P,
     slots_dir: &Path,
     limit: usize,
     task_code: &str,
@@ -156,6 +155,61 @@ pub fn admit_runner_with_on_release<P, F>(
 ) -> Result<ExecutionSlotInfo, AdmitError>
 where
     P: RunnerProcess,
+    F: FnOnce(ReleaseOutcome) + Send + 'static,
+{
+    admit_runner_core(
+        child,
+        slots_dir,
+        limit,
+        task_code,
+        worktree_key,
+        move |f| {
+            let _guard = control.lock().unwrap_or_else(|e| e.into_inner());
+            f()
+        },
+        on_release,
+    )
+}
+
+pub fn admit_runner_with_rwlock_on_release<P, F>(
+    child: P,
+    slots_dir: &Path,
+    limit: usize,
+    task_code: &str,
+    worktree_key: Option<&str>,
+    control: &'static RwLock<()>,
+    on_release: F,
+) -> Result<ExecutionSlotInfo, AdmitError>
+where
+    P: RunnerProcess,
+    F: FnOnce(ReleaseOutcome) + Send + 'static,
+{
+    admit_runner_core(
+        child,
+        slots_dir,
+        limit,
+        task_code,
+        worktree_key,
+        move |f| {
+            let _guard = control.write().unwrap_or_else(|e| e.into_inner());
+            f()
+        },
+        on_release,
+    )
+}
+
+fn admit_runner_core<P, L, F>(
+    mut child: P,
+    slots_dir: &Path,
+    limit: usize,
+    task_code: &str,
+    worktree_key: Option<&str>,
+    with_lock: L,
+    on_release: F,
+) -> Result<ExecutionSlotInfo, AdmitError>
+where
+    P: RunnerProcess,
+    L: FnOnce(&mut dyn FnMut() -> ReleaseOutcome) -> ReleaseOutcome + Send + 'static,
     F: FnOnce(ReleaseOutcome) + Send + 'static,
 {
     let pid = child.id();
@@ -173,7 +227,7 @@ where
     let thread_info = info.clone();
     let spawned = std::thread::Builder::new()
         .name(format!("dusky-reap-{task_code}-{pid}"))
-        .spawn(move || reaper_body(handoff_rx, thread_slots, thread_info, control, on_release));
+        .spawn(move || reaper_body(handoff_rx, thread_slots, thread_info, with_lock, on_release));
 
     if let Err(err) = spawned {
         abort_unadmitted_runner(&mut child, slots_dir, &info);
@@ -190,14 +244,15 @@ where
     Ok(info)
 }
 
-fn reaper_body<P, F>(
+fn reaper_body<P, L, F>(
     handoff_rx: mpsc::Receiver<P>,
     slots_dir: PathBuf,
     info: ExecutionSlotInfo,
-    control: &'static Mutex<()>,
+    with_lock: L,
     on_release: F,
 ) where
     P: RunnerProcess,
+    L: FnOnce(&mut dyn FnMut() -> ReleaseOutcome) -> ReleaseOutcome,
     F: FnOnce(ReleaseOutcome),
 {
     let Ok(mut child) = handoff_rx.recv() else {
@@ -208,10 +263,7 @@ fn reaper_body<P, F>(
         child.terminate();
     }
 
-    let release = {
-        let _guard = control.lock().unwrap_or_else(|e| e.into_inner());
-        release_if_owned(&slots_dir, &info)
-    };
+    let release = with_lock(&mut || release_if_owned(&slots_dir, &info));
 
     log_reap(&info, &outcome, release);
     on_release(release);

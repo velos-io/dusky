@@ -565,59 +565,74 @@ impl HttpServer {
                 .find(|s| s.task_code == code_str && crate::slot::is_pid_alive(s.pid));
             let is_slot_active = active_slot.is_some();
 
-            if let Some(task_dir) = task_dirs.get(&code_str.to_ascii_uppercase()) {
-                let status_log_path = task_dir.join("status.log");
-                if status_log_path.is_file() {
-                    if let Ok(log) = crate::status_log::StatusLog::load_from_file(&status_log_path)
-                    {
-                        if !t.status.is_detailed()
-                            || log.get_stage_status(crate::model::StageKind::Commit) == "complete"
-                        {
-                            let commit_st = log.get_stage_status(crate::model::StageKind::Commit);
-                            let review_st = log.get_stage_status(crate::model::StageKind::Review);
-                            let review_vd = log.get_stage_verdict(crate::model::StageKind::Review);
+            let skip_status_log = t.status.lifecycle() == crate::model::TaskStatus::Completed
+                && !is_slot_active
+                && t.pid.is_none()
+                && t.user_input.is_none();
 
-                            if commit_st == "complete" {
-                                let before_user_input = t.user_input.clone();
-                                let had_wait_file = task_dir.join(".waiting-answer").is_file();
-                                if t.status.lifecycle() != crate::model::TaskStatus::Completed {
-                                    t.status = crate::model::TaskStatus::Completed;
+            if !skip_status_log {
+                if let Some(task_dir) = task_dirs.get(&code_str.to_ascii_uppercase()) {
+                    let status_log_path = task_dir.join("status.log");
+                    if status_log_path.is_file() {
+                        if let Ok(log) =
+                            crate::status_log::StatusLog::load_from_file(&status_log_path)
+                        {
+                            if !t.status.is_detailed()
+                                || log.get_stage_status(crate::model::StageKind::Commit)
+                                    == "complete"
+                            {
+                                let commit_st =
+                                    log.get_stage_status(crate::model::StageKind::Commit);
+                                let review_st =
+                                    log.get_stage_status(crate::model::StageKind::Review);
+                                let review_vd =
+                                    log.get_stage_verdict(crate::model::StageKind::Review);
+
+                                if commit_st == "complete" {
+                                    let before_user_input = t.user_input.clone();
+                                    let had_wait_file = task_dir.join(".waiting-answer").is_file();
+                                    if t.status.lifecycle() != crate::model::TaskStatus::Completed {
+                                        t.status = crate::model::TaskStatus::Completed;
+                                        t.paused = false;
+                                        t.pid = None;
+                                        index_changed = true;
+                                    }
+                                    crate::queue::TaskQueue::scrub_residual_wait_state_on_completed(
+                                        t, task_dir,
+                                    );
+                                    if (t.user_input != before_user_input || had_wait_file)
+                                        && t.status.lifecycle()
+                                            == crate::model::TaskStatus::Completed
+                                    {
+                                        index_changed = true;
+                                    }
+                                } else if !is_slot_active
+                                    && crate::status_log::StatusLog::ALL_STAGES
+                                        .iter()
+                                        .any(|stage| log.get_stage_status(*stage) == "failed")
+                                {
+                                    if t.status.lifecycle() != crate::model::TaskStatus::Failed {
+                                        t.status = crate::model::TaskStatus::Failed;
+                                        t.paused = true;
+                                        index_changed = true;
+                                    }
+                                } else if review_st == "complete" && review_vd == Some("pass") {
+                                    if t.status.lifecycle() != crate::model::TaskStatus::ReviewDone
+                                        && t.status.lifecycle()
+                                            != crate::model::TaskStatus::Completed
+                                    {
+                                        t.status = crate::model::TaskStatus::ReviewDone;
+                                        index_changed = true;
+                                    }
+                                } else if is_slot_active
+                                    && (t.status.lifecycle()
+                                        != crate::model::TaskStatus::TaskStarted
+                                        || t.paused)
+                                {
+                                    t.status = crate::model::TaskStatus::TaskStarted;
                                     t.paused = false;
-                                    t.pid = None;
                                     index_changed = true;
                                 }
-                                crate::queue::TaskQueue::scrub_residual_wait_state_on_completed(
-                                    t, task_dir,
-                                );
-                                if (t.user_input != before_user_input || had_wait_file)
-                                    && t.status.lifecycle() == crate::model::TaskStatus::Completed
-                                {
-                                    index_changed = true;
-                                }
-                            } else if !is_slot_active
-                                && crate::status_log::StatusLog::ALL_STAGES
-                                    .iter()
-                                    .any(|stage| log.get_stage_status(*stage) == "failed")
-                            {
-                                if t.status.lifecycle() != crate::model::TaskStatus::Failed {
-                                    t.status = crate::model::TaskStatus::Failed;
-                                    t.paused = true;
-                                    index_changed = true;
-                                }
-                            } else if review_st == "complete" && review_vd == Some("pass") {
-                                if t.status.lifecycle() != crate::model::TaskStatus::ReviewDone
-                                    && t.status.lifecycle() != crate::model::TaskStatus::Completed
-                                {
-                                    t.status = crate::model::TaskStatus::ReviewDone;
-                                    index_changed = true;
-                                }
-                            } else if is_slot_active
-                                && (t.status.lifecycle() != crate::model::TaskStatus::TaskStarted
-                                    || t.paused)
-                            {
-                                t.status = crate::model::TaskStatus::TaskStarted;
-                                t.paused = false;
-                                index_changed = true;
                             }
                         }
                     }
@@ -1011,6 +1026,42 @@ impl HttpServer {
             .collect())
     }
 
+    fn board_tasks_response_with_etag(req: &HttpRequest, tasks: &[BoardTask]) -> HttpResponse {
+        let Ok(json_bytes) = serde_json::to_vec(tasks) else {
+            return HttpResponse::error(
+                HttpStatus::InternalServerError,
+                "Failed to serialize tasks",
+            );
+        };
+        let mut hash: u64 = 0xcbf29ce484222325;
+        for byte in &json_bytes {
+            hash ^= u64::from(*byte);
+            hash = hash.wrapping_mul(0x100000001b3);
+        }
+        let etag = format!("W/\"{hash:016x}\"");
+        let if_none_match = req
+            .headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case("if-none-match"))
+            .map(|(_, v)| v.trim());
+        if if_none_match == Some(etag.as_str()) {
+            let mut resp = HttpResponse::new(HttpStatus::NotModified, Vec::new());
+            resp.headers.push(("ETag".to_string(), etag));
+            resp.headers
+                .push(("Cache-Control".to_string(), "no-cache".to_string()));
+            return resp;
+        }
+        let mut resp = HttpResponse::new(HttpStatus::Ok, json_bytes);
+        resp.headers.push((
+            "Content-Type".to_string(),
+            "application/json; charset=utf-8".to_string(),
+        ));
+        resp.headers.push(("ETag".to_string(), etag));
+        resp.headers
+            .push(("Cache-Control".to_string(), "no-cache".to_string()));
+        resp
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(super) fn handle_task_core_routes(
         req: &HttpRequest,
@@ -1034,15 +1085,7 @@ impl HttpServer {
                         .map(|r| r.path.clone())
                         .collect();
                     if selected_paths.is_empty() {
-                        return Some(
-                            HttpResponse::json(HttpStatus::Ok, &Vec::<BoardTask>::new())
-                                .unwrap_or_else(|_| {
-                                    HttpResponse::error(
-                                        HttpStatus::InternalServerError,
-                                        "Failed to serialize tasks",
-                                    )
-                                }),
-                        );
+                        return Some(Self::board_tasks_response_with_etag(req, &[]));
                     }
                     let sync_db = selected_paths.len() == 1 && registered_repos.len() == 1;
                     let mut aggregated: Vec<BoardTask> = Vec::new();
@@ -1085,22 +1128,13 @@ impl HttpServer {
                             }));
                         }
                     }
-                    HttpResponse::json(HttpStatus::Ok, &aggregated).unwrap_or_else(|_| {
-                        HttpResponse::error(
-                            HttpStatus::InternalServerError,
-                            "Failed to serialize tasks",
-                        )
-                    })
+                    Self::board_tasks_response_with_etag(req, &aggregated)
                 } else {
                     match active_dir {
                         Some(dir) => match Self::collect_board_tasks_for_dir(dir, db, None, true) {
-                            Ok(board_tasks) => HttpResponse::json(HttpStatus::Ok, &board_tasks)
-                                .unwrap_or_else(|_| {
-                                    HttpResponse::error(
-                                        HttpStatus::InternalServerError,
-                                        "Failed to serialize tasks",
-                                    )
-                                }),
+                            Ok(board_tasks) => {
+                                Self::board_tasks_response_with_etag(req, &board_tasks)
+                            }
                             Err(err) => HttpResponse::error(HttpStatus::InternalServerError, err),
                         },
                         None => HttpResponse::error(

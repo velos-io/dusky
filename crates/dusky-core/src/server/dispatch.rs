@@ -418,13 +418,13 @@ impl HttpServer {
                         let index_path = index_path_for_reaper.clone();
                         let code_obj = task_code_for_reaper.clone();
                         let wake = wake_for_reaper.clone();
-                        match crate::reaper::admit_runner_with_on_release(
+                        match crate::reaper::admit_runner_with_rwlock_on_release(
                             child,
                             slots_dir,
                             parallelism_limit,
                             task_code,
                             Some(worktree_key_for_slot.as_str()),
-                            super::coordinator::ExecutionCoordinator::default_shared().as_mutex(),
+                            super::coordinator::ExecutionCoordinator::default_shared().as_rwlock(),
                             move |release| {
                                 if index_path.is_file() {
                                     let _ = crate::queue::TaskQueue::clear_stale_task_pid(

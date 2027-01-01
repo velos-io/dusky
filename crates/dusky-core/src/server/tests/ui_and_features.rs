@@ -1164,6 +1164,50 @@ fn test_t13_ui_uses_server_unresolved_prerequisites_and_docs_explain_contract() 
 }
 
 #[test]
+fn test_t15_tasks_etag_304_and_decoupled_polling() {
+    let html = render_agentic_dev_ui();
+    assert!(html.contains("setInterval(pollTasksOnly, 5000)"));
+    assert!(html.contains("setInterval(refreshBoardSecondaryMetadata, 30000)"));
+    assert!(html.contains("If-None-Match"));
+    assert!(html.contains("r.status === 304"));
+    assert!(html.contains("hasLiveTickingTasks"));
+
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let store = crate::db::SqliteStore::open(dir.join("dusky.db")).unwrap();
+    crate::queue::TaskQueue::save_index(&dir.join("index.json"), &[]).unwrap();
+
+    let req1 = HttpRequest {
+        method: HttpMethod::Get,
+        path: "/api/tasks".to_string(),
+        query: None,
+        headers: browser_headers(),
+        body: Vec::new(),
+    };
+    let resp1 = HttpServer::handle_request_with_context(&req1, Some(&store), Some(dir));
+    assert_eq!(resp1.status, HttpStatus::Ok);
+    let etag = resp1
+        .headers
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case("etag"))
+        .map(|(_, v)| v.clone())
+        .expect("GET /api/tasks must emit ETag");
+
+    let mut headers2 = browser_headers();
+    headers2.push(("If-None-Match".to_string(), etag.clone()));
+    let req2 = HttpRequest {
+        method: HttpMethod::Get,
+        path: "/api/tasks".to_string(),
+        query: None,
+        headers: headers2,
+        body: Vec::new(),
+    };
+    let resp2 = HttpServer::handle_request_with_context(&req2, Some(&store), Some(dir));
+    assert_eq!(resp2.status, HttpStatus::NotModified);
+    assert!(resp2.body.is_empty());
+}
+
+#[test]
 fn test_t307_repositories_api_and_title_only_task_creation() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let repo_a = tmp.path().join("repo-alpha");

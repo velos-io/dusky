@@ -81,6 +81,13 @@ struct ActiveWorker {
     shutdown_stream: std::net::TcpStream,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RouteLockMode {
+    None,
+    Read,
+    Write,
+}
+
 struct ScopedTaskContext {
     repo_root: Option<PathBuf>,
     active_dir: Option<PathBuf>,
@@ -400,8 +407,8 @@ impl HttpServer {
         )
     }
 
-    fn controls_execution_route(method: &HttpMethod, path: &str) -> bool {
-        (*method == HttpMethod::Post
+    fn execution_route_lock_mode(method: &HttpMethod, path: &str) -> RouteLockMode {
+        if (*method == HttpMethod::Post
             && (path == "/api/settings"
                 || path == "/api/system/quota-pause"
                 || path == "/api/system/quota-resume"
@@ -417,15 +424,22 @@ impl HttpServer {
                 || path.ends_with("/archive")
                 || path.ends_with("/unarchive")))
             || *method == HttpMethod::Delete
-            || (*method == HttpMethod::Get
-                && matches!(
-                    path,
-                    "/api/tasks"
-                        | "/api/settings"
-                        | "/api/slots"
-                        | "/api/bin"
-                        | "/api/system/quota-status"
-                ))
+        {
+            RouteLockMode::Write
+        } else if *method == HttpMethod::Get
+            && matches!(
+                path,
+                "/api/tasks"
+                    | "/api/settings"
+                    | "/api/slots"
+                    | "/api/bin"
+                    | "/api/system/quota-status"
+            )
+        {
+            RouteLockMode::Read
+        } else {
+            RouteLockMode::None
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -455,8 +469,14 @@ impl HttpServer {
                 }
             }
         }
-        let _control = Self::controls_execution_route(&req.method, &req.path)
-            .then(|| ExecutionCoordinator::default_shared().lock());
+        let (_read_guard, _write_guard) =
+            match Self::execution_route_lock_mode(&req.method, &req.path) {
+                RouteLockMode::Read => (Some(ExecutionCoordinator::default_shared().read()), None),
+                RouteLockMode::Write => {
+                    (None, Some(ExecutionCoordinator::default_shared().write()))
+                }
+                RouteLockMode::None => (None, None),
+            };
         Self::handle_request_unlocked(
             req,
             db,
