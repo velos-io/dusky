@@ -1816,4 +1816,37 @@ mod tests {
             .unwrap();
         assert_eq!(ok.status, TaskStatus::Backlog);
     }
+
+    #[test]
+    fn test_t18_command_id_replay_on_enqueue_execution_queue() {
+        let tmp = tempfile::tempdir().unwrap();
+        let plane = test_plane(&tmp);
+
+        let created = plane
+            .submit_task(CommandEnvelope::local(SubmitTask {
+                slug: "enqueue-replay".to_string(),
+                title: Some("Enqueue Replay".to_string()),
+                ..Default::default()
+            }))
+            .unwrap();
+
+        let cmd = CommandEnvelope::local(EnqueueTask {
+            task_code: created.code.clone(),
+            repo_id: None,
+        })
+        .with_idempotency("cmd-enqueue-001", None);
+
+        let first = plane.enqueue_execution_queue(cmd.clone()).unwrap();
+        let replayed = plane.enqueue_execution_queue(cmd).unwrap();
+        assert_eq!(first, replayed);
+        assert_eq!(first.entity_id, created.code.as_str());
+
+        let candidates = plane.list_pending_execution_candidates().unwrap();
+        assert_eq!(
+            candidates.len(),
+            1,
+            "replaying enqueue_execution_queue with the same command_id must not duplicate queue rows"
+        );
+        assert_eq!(candidates[0].0, created.code.as_str());
+    }
 }

@@ -49,10 +49,21 @@ impl HttpServer {
         }
     }
 
+    #[cfg(test)]
     pub(super) fn build_start_dependency_snapshot(
         tasks: &[TaskEntry],
         dir: &Path,
         store: &crate::db::SqliteStore,
+    ) -> StartDependencySnapshot {
+        let orch = super::orchestrator::ExecutionOrchestrator::for_dir(dir, Some(store));
+        Self::build_start_dependency_snapshot_with_orchestrator(tasks, dir, store, &orch)
+    }
+
+    pub(super) fn build_start_dependency_snapshot_with_orchestrator(
+        tasks: &[TaskEntry],
+        dir: &Path,
+        store: &crate::db::SqliteStore,
+        orch: &super::orchestrator::ExecutionOrchestrator,
     ) -> StartDependencySnapshot {
         let slots_dir = crate::slot::SlotManager::slots_dir(dir);
         let occupancy = crate::slot::SlotManager::inspect_slots(&slots_dir);
@@ -68,7 +79,6 @@ impl HttpServer {
             .into_iter()
             .map(|c| c.to_ascii_uppercase())
             .collect();
-        let orch = super::orchestrator::ExecutionOrchestrator::for_dir(dir, Some(store));
         let completed_set: HashSet<String> = tasks
             .iter()
             .filter(|t| orch.is_dependency_satisfied(t.code.as_str(), tasks))
@@ -286,16 +296,16 @@ impl HttpServer {
 
     pub(super) fn commit_execution_queue_enqueue(
         store: &crate::db::SqliteStore,
+        orch: &super::orchestrator::ExecutionOrchestrator,
         code: &str,
         repo_root: Option<&Path>,
         queue_wake: Option<&Arc<AtomicBool>>,
         message: String,
     ) -> Result<StartTaskResponse, HttpResponse> {
         let matched_repo_id = Self::resolve_matched_repo_id(store, repo_root);
-        if store
-            .enqueue_task_for_repo(code, matched_repo_id.as_deref())
-            .is_err()
-        {
+        let task_code = crate::model::TaskCode::new(code)
+            .map_err(|_| HttpResponse::error(HttpStatus::BadRequest, "Invalid task code format"))?;
+        if orch.enqueue_task(task_code, matched_repo_id).is_err() {
             return Err(HttpResponse::error(
                 HttpStatus::InternalServerError,
                 "Failed to queue task",
@@ -329,12 +339,11 @@ impl HttpServer {
         let target_entry = tasks_snap
             .iter()
             .find(|t| t.code.as_str().eq_ignore_ascii_case(params.code));
-        let orch = match params.control_plane {
-            Some(cp) => {
-                super::orchestrator::ExecutionOrchestrator::from_control_plane(Arc::clone(cp))
-            }
-            None => super::orchestrator::ExecutionOrchestrator::for_dir(params.dir, Some(store)),
-        };
+        let orch = super::orchestrator::ExecutionOrchestrator::resolve(
+            params.control_plane,
+            params.dir,
+            Some(store),
+        );
         let has_unsatisfied = target_entry
             .is_some_and(|entry| !orch.unresolved_dependencies(entry, &tasks_snap).is_empty());
         if !has_unsatisfied {
@@ -349,12 +358,16 @@ impl HttpServer {
                         ),
                     ));
                 }
+                if let Ok(tc) = crate::model::TaskCode::new(params.code) {
+                    let _ = orch.start_task(tc, params.allow_auto_chain);
+                }
                 let message = format!(
                     "Task {} queued; will start when an execution slot is available",
                     params.code
                 );
                 let response = match Self::commit_execution_queue_enqueue(
                     store,
+                    &orch,
                     params.code,
                     params.repo_root,
                     params.queue_wake,
@@ -383,18 +396,29 @@ impl HttpServer {
                 ),
             ));
         }
-        let snap = Self::build_start_dependency_snapshot(&tasks_snap, params.dir, store);
+        let snap = Self::build_start_dependency_snapshot_with_orchestrator(
+            &tasks_snap,
+            params.dir,
+            store,
+            &orch,
+        );
         let plan = match Self::evaluate_auto_queue_plan(params.code, &tasks_snap, &snap) {
             Err(msg) => return Some(HttpResponse::error(HttpStatus::BadRequest, msg)),
             Ok(plan) => plan,
         };
         if params.allow_auto_chain {
+            if let Ok(tc) = crate::model::TaskCode::new(params.code) {
+                let _ = orch.start_task(tc, true);
+            }
             let matched_repo_id = Self::resolve_matched_repo_id(store, params.repo_root);
             for dep_code in &plan.idle_chain {
-                if store
-                    .enqueue_task_for_repo(dep_code, matched_repo_id.as_deref())
-                    .is_err()
-                {
+                let Ok(dep_tc) = crate::model::TaskCode::new(dep_code) else {
+                    return Some(HttpResponse::error(
+                        HttpStatus::InternalServerError,
+                        "Failed to queue task",
+                    ));
+                };
+                if orch.enqueue_task(dep_tc, matched_repo_id.clone()).is_err() {
                     return Some(HttpResponse::error(
                         HttpStatus::InternalServerError,
                         "Failed to queue task",
@@ -404,6 +428,7 @@ impl HttpServer {
             let message = Self::compose_dependency_queue_message(params.code, true, &plan);
             let mut response = match Self::commit_execution_queue_enqueue(
                 store,
+                &orch,
                 params.code,
                 params.repo_root,
                 params.queue_wake,
@@ -424,9 +449,13 @@ impl HttpServer {
             );
         }
         if params.queue_only {
+            if let Ok(tc) = crate::model::TaskCode::new(params.code) {
+                let _ = orch.start_task(tc, false);
+            }
             let message = Self::compose_dependency_queue_message(params.code, false, &plan);
             let mut response = match Self::commit_execution_queue_enqueue(
                 store,
+                &orch,
                 params.code,
                 params.repo_root,
                 params.queue_wake,

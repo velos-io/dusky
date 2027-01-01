@@ -3125,3 +3125,261 @@ fn test_t17_no_direct_task_queue_calls_in_server_production_code() {
         violations.join("\n")
     );
 }
+
+#[test]
+fn test_t18_no_direct_enqueue_task_for_repo_in_server_production_code() {
+    let server_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/server");
+    let mut violations = Vec::new();
+    for entry in std::fs::read_dir(&server_dir).unwrap().flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|e| e.to_str()) != Some("rs") {
+            continue;
+        }
+        let source = std::fs::read_to_string(&path).unwrap();
+        let prod_slice = match source.find("#[cfg(test)]") {
+            Some(idx) => &source[..idx],
+            None => source.as_str(),
+        };
+        for (line_idx, line) in prod_slice.lines().enumerate() {
+            if line.contains("enqueue_task_for_repo") {
+                violations.push(format!(
+                    "{}:{}: {}",
+                    path.file_name().unwrap().to_string_lossy(),
+                    line_idx + 1,
+                    line.trim()
+                ));
+            }
+        }
+    }
+    assert!(
+        violations.is_empty(),
+        "production server/*.rs must route execution queue enqueues through TaskControlPlane, found direct enqueue_task_for_repo calls:\n{}",
+        violations.join("\n")
+    );
+}
+
+#[test]
+fn test_t18_http_start_invokes_injected_control_plane_start_task_and_enqueue() {
+    use crate::control_plane::{
+        AddCommentary, ClarificationAnswer, CommandEnvelope, CommitReceipt, ControlPlaneResult,
+        EnqueueTask, GateOverride, LocalControlPlane, PromoteWwsd, RegisterProject, RerunOutcome,
+        RerunStage, StageDecision, StartOutcome, StartTask, SubmitTask, TaskControlPlane,
+        TaskDetail, TaskFilter, TaskIndexMutation,
+    };
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct SpyControlPlane {
+        inner: LocalControlPlane,
+        start_calls: Arc<AtomicUsize>,
+        enqueue_calls: Arc<AtomicUsize>,
+    }
+
+    impl TaskControlPlane for SpyControlPlane {
+        fn submit_task(
+            &self,
+            cmd: CommandEnvelope<SubmitTask>,
+        ) -> ControlPlaneResult<crate::model::TaskEntry> {
+            self.inner.submit_task(cmd)
+        }
+        fn list_tasks(
+            &self,
+            filter: &TaskFilter,
+        ) -> ControlPlaneResult<Vec<crate::model::TaskEntry>> {
+            self.inner.list_tasks(filter)
+        }
+        fn list_pending_flow_codes(&self) -> ControlPlaneResult<Vec<crate::model::TaskCode>> {
+            self.inner.list_pending_flow_codes()
+        }
+        fn get_task_detail(&self, code: &crate::model::TaskCode) -> ControlPlaneResult<TaskDetail> {
+            self.inner.get_task_detail(code)
+        }
+        fn identify_next_stage(
+            &self,
+            code: &crate::model::TaskCode,
+        ) -> ControlPlaneResult<StageDecision> {
+            self.inner.identify_next_stage(code)
+        }
+        fn next_task_code(&self) -> ControlPlaneResult<crate::model::TaskCode> {
+            self.inner.next_task_code()
+        }
+        fn delete_task(
+            &self,
+            cmd: CommandEnvelope<crate::model::TaskCode>,
+        ) -> ControlPlaneResult<CommitReceipt> {
+            self.inner.delete_task(cmd)
+        }
+        fn restore_task(
+            &self,
+            cmd: CommandEnvelope<crate::model::TaskCode>,
+        ) -> ControlPlaneResult<CommitReceipt> {
+            self.inner.restore_task(cmd)
+        }
+        fn start_task(&self, cmd: CommandEnvelope<StartTask>) -> ControlPlaneResult<StartOutcome> {
+            self.start_calls.fetch_add(1, Ordering::SeqCst);
+            self.inner.start_task(cmd)
+        }
+        fn rerun_stage(
+            &self,
+            cmd: CommandEnvelope<RerunStage>,
+        ) -> ControlPlaneResult<RerunOutcome> {
+            self.inner.rerun_stage(cmd)
+        }
+        fn pause_task(
+            &self,
+            cmd: CommandEnvelope<crate::model::TaskCode>,
+        ) -> ControlPlaneResult<CommitReceipt> {
+            self.inner.pause_task(cmd)
+        }
+        fn resume_task(
+            &self,
+            cmd: CommandEnvelope<crate::model::TaskCode>,
+        ) -> ControlPlaneResult<CommitReceipt> {
+            self.inner.resume_task(cmd)
+        }
+        fn add_commentary(
+            &self,
+            cmd: CommandEnvelope<AddCommentary>,
+        ) -> ControlPlaneResult<CommitReceipt> {
+            self.inner.add_commentary(cmd)
+        }
+        fn override_gate(
+            &self,
+            cmd: CommandEnvelope<GateOverride>,
+        ) -> ControlPlaneResult<CommitReceipt> {
+            self.inner.override_gate(cmd)
+        }
+        fn answer_clarification(
+            &self,
+            cmd: CommandEnvelope<ClarificationAnswer>,
+        ) -> ControlPlaneResult<CommitReceipt> {
+            self.inner.answer_clarification(cmd)
+        }
+        fn list_projects(&self) -> ControlPlaneResult<Vec<crate::db::RepositoryRecord>> {
+            self.inner.list_projects()
+        }
+        fn register_project(
+            &self,
+            cmd: CommandEnvelope<RegisterProject>,
+        ) -> ControlPlaneResult<crate::db::RepositoryRecord> {
+            self.inner.register_project(cmd)
+        }
+        fn get_settings(&self) -> ControlPlaneResult<crate::db::AppSettings> {
+            self.inner.get_settings()
+        }
+        fn update_settings(
+            &self,
+            cmd: CommandEnvelope<crate::db::AppSettings>,
+        ) -> ControlPlaneResult<CommitReceipt> {
+            self.inner.update_settings(cmd)
+        }
+        fn promote_wwsd(
+            &self,
+            cmd: CommandEnvelope<PromoteWwsd>,
+        ) -> ControlPlaneResult<crate::wwsd::WwsdPromoteOutcome> {
+            self.inner.promote_wwsd(cmd)
+        }
+        fn get_phase_logs(
+            &self,
+            code: &crate::model::TaskCode,
+            run_id: &str,
+        ) -> ControlPlaneResult<Vec<crate::db::PhaseLogRecord>> {
+            self.inner.get_phase_logs(code, run_id)
+        }
+        fn get_finops_overview(&self) -> ControlPlaneResult<crate::db::FinOpsOverview> {
+            self.inner.get_finops_overview()
+        }
+        fn list_existing_index_tasks(&self) -> ControlPlaneResult<Vec<crate::model::TaskEntry>> {
+            self.inner.list_existing_index_tasks()
+        }
+        fn unresolved_dependencies(
+            &self,
+            entry: &crate::model::TaskEntry,
+            all_tasks: &[crate::model::TaskEntry],
+        ) -> Vec<String> {
+            self.inner.unresolved_dependencies(entry, all_tasks)
+        }
+        fn is_dependency_satisfied(
+            &self,
+            dep_code: &str,
+            all_tasks: &[crate::model::TaskEntry],
+        ) -> bool {
+            self.inner.is_dependency_satisfied(dep_code, all_tasks)
+        }
+        fn enqueue_execution_queue(
+            &self,
+            cmd: CommandEnvelope<EnqueueTask>,
+        ) -> ControlPlaneResult<CommitReceipt> {
+            self.enqueue_calls.fetch_add(1, Ordering::SeqCst);
+            self.inner.enqueue_execution_queue(cmd)
+        }
+        fn list_pending_execution_candidates(
+            &self,
+        ) -> ControlPlaneResult<Vec<(String, Option<String>)>> {
+            self.inner.list_pending_execution_candidates()
+        }
+        fn mutate_task_index(
+            &self,
+            cmd: CommandEnvelope<TaskIndexMutation>,
+        ) -> ControlPlaneResult<CommitReceipt> {
+            self.inner.mutate_task_index(cmd)
+        }
+    }
+
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("log");
+    std::fs::create_dir_all(&dir).unwrap();
+    let store = crate::db::SqliteStore::open(dir.join("dusky.db")).unwrap();
+    let inner = LocalControlPlane::with_store(
+        tmp.path().to_path_buf(),
+        dir.clone(),
+        Some(store.clone()),
+        None,
+    );
+    let created = inner
+        .submit_task(CommandEnvelope::local(SubmitTask {
+            slug: "http-start-bridge".to_string(),
+            title: Some("HTTP Start Bridge".to_string()),
+            ..Default::default()
+        }))
+        .unwrap();
+
+    let start_calls = Arc::new(AtomicUsize::new(0));
+    let enqueue_calls = Arc::new(AtomicUsize::new(0));
+    let spy: Arc<dyn TaskControlPlane> = Arc::new(SpyControlPlane {
+        inner,
+        start_calls: Arc::clone(&start_calls),
+        enqueue_calls: Arc::clone(&enqueue_calls),
+    });
+
+    let req = HttpRequest {
+        method: HttpMethod::Post,
+        path: format!("/api/tasks/{}/start", created.code.as_str()),
+        query: None,
+        headers: browser_headers(),
+        body: br#"{"queue_only": true}"#.to_vec(),
+    };
+    let resp = HttpServer::handle_external_request_with_wake(
+        &req,
+        Some(&store),
+        Some(&dir),
+        Some(tmp.path()),
+        None,
+        &MutationPolicy::for_default_listener(),
+        None,
+        loopback_provenance_peer(ServerConfig::default().port),
+        None,
+        Some(&spy),
+    );
+    assert_eq!(resp.status, HttpStatus::Ok);
+    assert_eq!(
+        start_calls.load(Ordering::SeqCst),
+        1,
+        "HTTP POST /api/tasks/{{code}}/start must invoke injected control_plane.start_task"
+    );
+    assert_eq!(
+        enqueue_calls.load(Ordering::SeqCst),
+        1,
+        "HTTP POST /api/tasks/{{code}}/start queue_only must invoke injected control_plane.enqueue_execution_queue"
+    );
+    assert_eq!(store.queued_tasks().unwrap(), vec![created.code.as_str()]);
+}

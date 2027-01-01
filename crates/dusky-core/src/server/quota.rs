@@ -441,7 +441,10 @@ impl HttpServer {
                 }
 
                 append_quota_interrupt_note(&dir, &slot.task_code, &effective_reason, &now_iso);
-                let _ = store.enqueue_task_for_repo(&slot.task_code, repo_id.as_deref());
+                if let Ok(tc) = crate::model::TaskCode::new(&slot.task_code) {
+                    let _ = super::orchestrator::ExecutionOrchestrator::for_dir(&dir, Some(store))
+                        .enqueue_task(tc, repo_id.clone());
+                }
 
                 if !candidate_latch
                     .snapshot
@@ -520,7 +523,14 @@ impl HttpServer {
             }
 
             if !is_terminal {
-                let _ = store.enqueue_task_for_repo(&snap.task_code, snap.repo_id.as_deref());
+                if let Ok(tc) = crate::model::TaskCode::new(&snap.task_code) {
+                    let enqueue_dir = target_dir.as_deref().unwrap_or_else(|| Path::new("."));
+                    let _ = super::orchestrator::ExecutionOrchestrator::for_dir(
+                        enqueue_dir,
+                        Some(store),
+                    )
+                    .enqueue_task(tc, snap.repo_id.clone());
+                }
                 if !resumed_tasks.contains(&snap.task_code) {
                     resumed_tasks.push(snap.task_code.clone());
                 }

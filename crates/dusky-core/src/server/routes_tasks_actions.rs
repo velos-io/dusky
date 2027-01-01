@@ -33,12 +33,15 @@ impl HttpServer {
     fn ensure_task_not_running_and_release_slots(
         active_dir: &Path,
         code: &str,
+        control_plane: Option<&Arc<dyn crate::control_plane::TaskControlPlane>>,
     ) -> std::result::Result<(), HttpResponse> {
         let index_path = active_dir.join("index.json");
         if index_path.is_file() {
-            if let Ok(tasks) =
-                super::orchestrator::ExecutionOrchestrator::for_index_path(&index_path)
-                    .load_all_tasks()
+            if let Ok(tasks) = super::orchestrator::ExecutionOrchestrator::resolve_for_index(
+                control_plane,
+                &index_path,
+            )
+            .load_all_tasks()
             {
                 if let Some(entry) = tasks
                     .iter()
@@ -120,12 +123,20 @@ impl HttpServer {
         }
     }
 
-    fn sync_index_entry_to_db(active_dir: &Path, store: &crate::db::SqliteStore, code: &str) {
+    fn sync_index_entry_to_db(
+        active_dir: &Path,
+        store: &crate::db::SqliteStore,
+        code: &str,
+        control_plane: Option<&Arc<dyn crate::control_plane::TaskControlPlane>>,
+    ) {
         let index_path = active_dir.join("index.json");
         if index_path.is_file() {
-            if let Ok(tasks) =
-                super::orchestrator::ExecutionOrchestrator::for_dir(active_dir, Some(store))
-                    .load_all_tasks()
+            if let Ok(tasks) = super::orchestrator::ExecutionOrchestrator::resolve(
+                control_plane,
+                active_dir,
+                Some(store),
+            )
+            .load_all_tasks()
             {
                 if let Some(entry) = tasks
                     .iter()
@@ -434,6 +445,7 @@ impl HttpServer {
         code: &str,
         db: Option<&crate::db::SqliteStore>,
         active_dir: Option<&Path>,
+        control_plane: Option<&Arc<dyn crate::control_plane::TaskControlPlane>>,
     ) -> HttpResponse {
         if code.is_empty() {
             return HttpResponse::error(HttpStatus::BadRequest, "Missing task code in path");
@@ -444,7 +456,9 @@ impl HttpServer {
         let now_iso = clock.now_iso8601();
 
         let moved_workspace = if let Some(dir) = active_dir {
-            if let Err(err_resp) = Self::ensure_task_not_running_and_release_slots(dir, code) {
+            if let Err(err_resp) =
+                Self::ensure_task_not_running_and_release_slots(dir, code, control_plane)
+            {
                 return err_resp;
             }
             match Self::move_task_workspaces_to_bin(dir, code) {
@@ -457,7 +471,7 @@ impl HttpServer {
 
         if let Some(store) = db {
             if let Some(dir) = active_dir {
-                Self::sync_index_entry_to_db(dir, store, code);
+                Self::sync_index_entry_to_db(dir, store, code, control_plane);
             }
 
             if let Err(e) = store.soft_delete_task(code, &now_iso) {
@@ -473,9 +487,11 @@ impl HttpServer {
             let index_path = dir.join("index.json");
             if index_path.is_file() {
                 if let Ok(task_code_obj) = crate::model::TaskCode::new(code) {
-                    if let Err(e) =
-                        super::orchestrator::ExecutionOrchestrator::for_index_path(&index_path)
-                            .remove_from_index(task_code_obj)
+                    if let Err(e) = super::orchestrator::ExecutionOrchestrator::resolve_for_index(
+                        control_plane,
+                        &index_path,
+                    )
+                    .remove_from_index(task_code_obj)
                     {
                         if let Some(store) = db {
                             let _ = store.restore_task(code);
@@ -505,6 +521,7 @@ impl HttpServer {
         code: &str,
         db: Option<&crate::db::SqliteStore>,
         active_dir: Option<&Path>,
+        control_plane: Option<&Arc<dyn crate::control_plane::TaskControlPlane>>,
     ) -> HttpResponse {
         if code.is_empty() {
             return HttpResponse::error(HttpStatus::BadRequest, "Missing task code in path");
@@ -536,9 +553,11 @@ impl HttpServer {
                     Self::build_restored_task_entry(code, db, restored_workspace.as_ref());
 
                 if let Some(restored_task) = task_to_restore {
-                    if let Err(e) =
-                        super::orchestrator::ExecutionOrchestrator::for_index_path(&index_path)
-                            .upsert_if_missing(restored_task)
+                    if let Err(e) = super::orchestrator::ExecutionOrchestrator::resolve_for_index(
+                        control_plane,
+                        &index_path,
+                    )
+                    .upsert_if_missing(restored_task)
                     {
                         if let Some(store) = db {
                             let clock = crate::traits::SystemClock::new();
@@ -795,7 +814,8 @@ impl HttpServer {
                         if index_path.is_file() {
                             if let Ok(task_code_obj) = crate::model::TaskCode::new(code) {
                                 let orch =
-                                    super::orchestrator::ExecutionOrchestrator::for_index_path(
+                                    super::orchestrator::ExecutionOrchestrator::resolve_for_index(
+                                        control_plane,
                                         &index_path,
                                     );
                                 let existing_status =
@@ -1161,20 +1181,22 @@ impl HttpServer {
                         let index_path = dir.join("index.json");
                         if index_path.is_file() {
                             if let Ok(task_code_obj) = crate::model::TaskCode::new(code) {
-                                let _ = super::orchestrator::ExecutionOrchestrator::for_index_path(
-                                    &index_path,
-                                )
-                                .apply_patches(
-                                    Vec::new(),
-                                    vec![crate::control_plane::ExecutionIndexPatch {
-                                        status: Some(crate::model::TaskStatus::TaskStarted),
-                                        paused: Some(false),
-                                        last_updated: Some(created_at.clone()),
-                                        ..crate::control_plane::ExecutionIndexPatch::for_task(
-                                            task_code_obj,
-                                        )
-                                    }],
-                                );
+                                let _ =
+                                    super::orchestrator::ExecutionOrchestrator::resolve_for_index(
+                                        control_plane,
+                                        &index_path,
+                                    )
+                                    .apply_patches(
+                                        Vec::new(),
+                                        vec![crate::control_plane::ExecutionIndexPatch {
+                                            status: Some(crate::model::TaskStatus::TaskStarted),
+                                            paused: Some(false),
+                                            last_updated: Some(created_at.clone()),
+                                            ..crate::control_plane::ExecutionIndexPatch::for_task(
+                                                task_code_obj,
+                                            )
+                                        }],
+                                    );
                             }
                         }
 
@@ -1251,11 +1273,11 @@ impl HttpServer {
                                     })
                                     .collect();
                                 if !archive_patches.is_empty() {
-                                    let _ =
-                                        super::orchestrator::ExecutionOrchestrator::for_index_path(
-                                            &index_path,
-                                        )
-                                        .apply_patches(Vec::new(), archive_patches);
+                                    let _ = super::orchestrator::ExecutionOrchestrator::resolve_for_index(
+                                        control_plane,
+                                        &index_path,
+                                    )
+                                    .apply_patches(Vec::new(), archive_patches);
                                 }
                             }
                         }
@@ -1283,15 +1305,15 @@ impl HttpServer {
             },
             (HttpMethod::Post, p) if p.starts_with("/api/tasks/") && p.ends_with("/delete") => {
                 let code = Self::route_segment(p, "/api/tasks/", "/delete");
-                Self::handle_delete_task(code, db, active_dir)
+                Self::handle_delete_task(code, db, active_dir, control_plane)
             }
             (HttpMethod::Delete, p) if p.starts_with("/api/tasks/") => {
                 let code = &p["/api/tasks/".len()..];
-                Self::handle_delete_task(code, db, active_dir)
+                Self::handle_delete_task(code, db, active_dir, control_plane)
             }
             (HttpMethod::Post, p) if p.starts_with("/api/tasks/") && p.ends_with("/restore") => {
                 let code = Self::route_segment(p, "/api/tasks/", "/restore");
-                Self::handle_restore_task(code, db, active_dir)
+                Self::handle_restore_task(code, db, active_dir, control_plane)
             }
             (HttpMethod::Post, p) if p.starts_with("/api/tasks/") && p.ends_with("/archive") => {
                 let code = Self::route_segment(p, "/api/tasks/", "/archive");
@@ -1310,8 +1332,11 @@ impl HttpServer {
                     let index_path = dir.join("index.json");
                     if index_path.is_file() {
                         if let Ok(tasks) =
-                            super::orchestrator::ExecutionOrchestrator::for_index_path(&index_path)
-                                .load_all_tasks()
+                            super::orchestrator::ExecutionOrchestrator::resolve_for_index(
+                                control_plane,
+                                &index_path,
+                            )
+                            .load_all_tasks()
                         {
                             if let Some(entry) = tasks
                                 .iter()
@@ -1333,7 +1358,8 @@ impl HttpServer {
                     let index_path = dir.join("index.json");
                     if index_path.is_file() {
                         if let Ok(task_code_obj) = crate::model::TaskCode::new(code) {
-                            let _ = super::orchestrator::ExecutionOrchestrator::for_index_path(
+                            let _ = super::orchestrator::ExecutionOrchestrator::resolve_for_index(
+                                control_plane,
                                 &index_path,
                             )
                             .apply_patches(
@@ -1376,7 +1402,8 @@ impl HttpServer {
                     let index_path = dir.join("index.json");
                     if index_path.is_file() {
                         if let Ok(task_code_obj) = crate::model::TaskCode::new(code) {
-                            let _ = super::orchestrator::ExecutionOrchestrator::for_index_path(
+                            let _ = super::orchestrator::ExecutionOrchestrator::resolve_for_index(
+                                control_plane,
                                 &index_path,
                             )
                             .apply_patches(

@@ -312,14 +312,17 @@ impl HttpServer {
         );
 
         let mut queued = false;
-        if schedule.auto_start
-            && store
-                .enqueue_task_for_repo(&code, target_repo_id.as_deref())
-                .is_ok()
-        {
-            queued = true;
-            if let Some(wake) = queue_wake {
-                wake.store(true, Ordering::Release);
+        if schedule.auto_start {
+            if let Ok(tc) = crate::model::TaskCode::new(&code) {
+                if super::orchestrator::ExecutionOrchestrator::for_dir(&target_dir, Some(store))
+                    .enqueue_task(tc, target_repo_id.clone())
+                    .is_ok()
+                {
+                    queued = true;
+                    if let Some(wake) = queue_wake {
+                        wake.store(true, Ordering::Release);
+                    }
+                }
             }
         }
 

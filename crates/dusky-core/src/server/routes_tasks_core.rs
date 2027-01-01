@@ -535,8 +535,9 @@ impl HttpServer {
         db: Option<&crate::db::SqliteStore>,
         repo_meta: Option<&crate::db::RepositoryRecord>,
         sync_db: bool,
+        control_plane: Option<&Arc<dyn crate::control_plane::TaskControlPlane>>,
     ) -> std::result::Result<Vec<BoardTask>, String> {
-        let orch = super::orchestrator::ExecutionOrchestrator::for_dir(dir, db);
+        let orch = super::orchestrator::ExecutionOrchestrator::resolve(control_plane, dir, db);
         let mut tasks = orch
             .load_all_tasks()
             .map_err(|e| format!("Failed to load index: {}", e))?;
@@ -1074,8 +1075,18 @@ impl HttpServer {
                             resolve_repo_active_dir(Path::new(&repo.path), repo_root, active_dir);
                         let mut repo_tasks: Vec<BoardTask> = Vec::new();
                         if r_dir.join("index.json").is_file() {
-                            match Self::collect_board_tasks_for_dir(&r_dir, db, Some(repo), sync_db)
-                            {
+                            let repo_cp = if active_dir.is_some_and(|ad| ad == r_dir) {
+                                control_plane
+                            } else {
+                                None
+                            };
+                            match Self::collect_board_tasks_for_dir(
+                                &r_dir,
+                                db,
+                                Some(repo),
+                                sync_db,
+                                repo_cp,
+                            ) {
                                 Ok(index_tasks) => repo_tasks = index_tasks,
                                 Err(err) => {
                                     return Some(HttpResponse::error(
@@ -1111,7 +1122,13 @@ impl HttpServer {
                     Self::board_tasks_response_with_etag(req, &aggregated)
                 } else {
                     match active_dir {
-                        Some(dir) => match Self::collect_board_tasks_for_dir(dir, db, None, true) {
+                        Some(dir) => match Self::collect_board_tasks_for_dir(
+                            dir,
+                            db,
+                            None,
+                            true,
+                            control_plane,
+                        ) {
                             Ok(board_tasks) => {
                                 Self::board_tasks_response_with_etag(req, &board_tasks)
                             }
@@ -1230,7 +1247,13 @@ impl HttpServer {
                     if let Some(store) = db {
                         if let Ok(db_max) = store.query_max_task_code_number() {
                             if db_max > 0 {
-                                let _ = super::orchestrator::ExecutionOrchestrator::for_dir(
+                                let hw_cp = if active_dir.is_some_and(|ad| ad == dir) {
+                                    control_plane
+                                } else {
+                                    None
+                                };
+                                let _ = super::orchestrator::ExecutionOrchestrator::resolve(
+                                    hw_cp,
                                     dir,
                                     Some(store),
                                 )
@@ -1665,6 +1688,7 @@ impl HttpServer {
                     db,
                     worker_db_path,
                     queue_wake,
+                    control_plane,
                 ) {
                     Ok(response) => {
                         HttpResponse::json(HttpStatus::Ok, &response).unwrap_or_else(|_| {
@@ -1730,7 +1754,8 @@ impl HttpServer {
                             if index_path.is_file() {
                                 if let Ok(tc) = crate::model::TaskCode::new(code) {
                                     if let Ok(tasks) =
-                                        super::orchestrator::ExecutionOrchestrator::for_index_path(
+                                        super::orchestrator::ExecutionOrchestrator::resolve_for_index(
+                                            control_plane,
                                             &index_path,
                                         )
                                         .load_all_tasks()
@@ -1765,21 +1790,15 @@ impl HttpServer {
 
                     if index_path.is_file() {
                         if let Ok(tc) = crate::model::TaskCode::new(code) {
-                            if let Some(cp) = control_plane {
-                                let _ = cp.pause_task(
-                                    crate::control_plane::CommandEnvelope::local(tc.clone()),
-                                );
-                            }
+                            let orch = super::orchestrator::ExecutionOrchestrator::resolve(
+                                control_plane,
+                                dir,
+                                db,
+                            );
                             if mode == "immediate" && termination_confirmed {
-                                let _ = super::orchestrator::ExecutionOrchestrator::for_index_path(
-                                    &index_path,
-                                )
-                                .set_execution_state(
-                                    tc,
-                                    None,
-                                    Some(true),
-                                    None,
-                                );
+                                let _ = orch.set_execution_state(tc, None, Some(true), None);
+                            } else {
+                                let _ = orch.pause_task(tc);
                             }
                         }
                     }
@@ -1877,38 +1896,18 @@ impl HttpServer {
                     ));
                 }
 
-                if let Some(cp) = control_plane {
-                    match cp.get_task_detail(&tc) {
-                        Ok(_) => {}
-                        Err(crate::control_plane::ControlPlaneError::NotFound { .. }) => {
-                            return Some(HttpResponse::error(
-                                HttpStatus::NotFound,
-                                "Task not found",
-                            ));
-                        }
-                        Err(e) => {
-                            return Some(HttpResponse::error(
-                                HttpStatus::InternalServerError,
-                                format!("Failed to load task index: {}", e),
-                            ));
-                        }
-                    }
-                } else {
-                    let tasks = match super::orchestrator::ExecutionOrchestrator::for_index_path(
-                        &index_path,
-                    )
-                    .load_all_tasks()
-                    {
-                        Ok(t) => t,
-                        Err(e) => {
-                            return Some(HttpResponse::error(
-                                HttpStatus::InternalServerError,
-                                format!("Failed to load task index: {}", e),
-                            ));
-                        }
-                    };
-                    if !tasks.iter().any(|t| t.code == tc) {
+                let orch =
+                    super::orchestrator::ExecutionOrchestrator::resolve(control_plane, dir, db);
+                match orch.control_plane().get_task_detail(&tc) {
+                    Ok(_) => {}
+                    Err(crate::control_plane::ControlPlaneError::NotFound { .. }) => {
                         return Some(HttpResponse::error(HttpStatus::NotFound, "Task not found"));
+                    }
+                    Err(e) => {
+                        return Some(HttpResponse::error(
+                            HttpStatus::InternalServerError,
+                            format!("Failed to load task index: {}", e),
+                        ));
                     }
                 }
 
@@ -1919,8 +1918,7 @@ impl HttpServer {
                     .find(|s| s.task_code == code && crate::slot::is_pid_alive(s.pid));
 
                 let (status_str, message_str) = if let Some(slot) = live_runner {
-                    let _ = super::orchestrator::ExecutionOrchestrator::for_index_path(&index_path)
-                        .set_execution_state(tc, None, Some(false), Some(slot.pid));
+                    let _ = orch.set_execution_state(tc, None, Some(false), Some(slot.pid));
                     (
                         "running".to_string(),
                         format!(
@@ -1936,6 +1934,7 @@ impl HttpServer {
                         db,
                         worker_db_path,
                         queue_wake,
+                        control_plane,
                     ) {
                         Ok(start_resp) => {
                             let pid_info = start_resp

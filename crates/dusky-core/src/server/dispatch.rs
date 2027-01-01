@@ -119,6 +119,7 @@ impl HttpServer {
 
     fn enqueue_deferred_task_with_reason(
         store: &crate::db::SqliteStore,
+        orch: &super::orchestrator::ExecutionOrchestrator,
         code: &str,
         repo_root: &Path,
         message: String,
@@ -136,10 +137,9 @@ impl HttpServer {
                 })
             })
             .map(|r| r.id);
-        if store
-            .enqueue_task_for_repo(code, matched_repo_id.as_deref())
-            .is_err()
-        {
+        let task_code = crate::model::TaskCode::new(code)
+            .map_err(|_| HttpResponse::error(HttpStatus::BadRequest, "Invalid task code format"))?;
+        if orch.enqueue_task(task_code, matched_repo_id).is_err() {
             return Err(HttpResponse::error(
                 HttpStatus::InternalServerError,
                 "Failed to queue task",
@@ -329,6 +329,7 @@ impl HttpServer {
         explicit_path.or_else(|| store.and_then(crate::db::SqliteStore::path))
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn dispatch_task_runner_with_wake(
         code: &str,
         dir: &Path,
@@ -336,6 +337,7 @@ impl HttpServer {
         db: Option<&crate::db::SqliteStore>,
         worker_db_path: Option<&Path>,
         queue_wake: Option<&Arc<AtomicBool>>,
+        control_plane: Option<&Arc<dyn crate::control_plane::TaskControlPlane>>,
     ) -> std::result::Result<StartTaskResponse, HttpResponse> {
         if !Self::is_start_task_code(code) {
             return Err(HttpResponse::error(
@@ -351,9 +353,8 @@ impl HttpServer {
                 "Task index not found",
             ));
         }
-        let tasks = match super::orchestrator::ExecutionOrchestrator::for_dir(dir, db)
-            .load_existing_tasks()
-        {
+        let orch = super::orchestrator::ExecutionOrchestrator::resolve(control_plane, dir, db);
+        let tasks = match orch.load_existing_tasks() {
             Ok(tasks) => tasks,
             Err(crate::control_plane::ControlPlaneError::NotFound { .. }) => {
                 return Err(HttpResponse::error(
@@ -390,6 +391,7 @@ impl HttpServer {
             worker_db_path,
             AdmissionSource::DirectStart,
             queue_wake,
+            control_plane,
         )
         .map(TaskAdmission::into_response)
     }
@@ -404,12 +406,14 @@ impl HttpServer {
         worker_db_path: Option<&Path>,
         source: AdmissionSource,
         queue_wake: Option<&Arc<AtomicBool>>,
+        control_plane: Option<&Arc<dyn crate::control_plane::TaskControlPlane>>,
     ) -> std::result::Result<TaskAdmission, HttpResponse> {
         let index_path_for_reaper = dir.join("index.json");
         let task_code_for_reaper = entry.code.clone();
         let wake_for_reaper = queue_wake.map(Arc::clone);
+        let cp_for_reaper = control_plane.map(Arc::clone);
         let worktree_key_for_slot = resolve_execution_worktree_key(entry, repo_root, dir);
-        Self::admit_indexed_task_with_launcher(
+        Self::admit_indexed_task_with_launcher_and_cp(
             entry,
             tasks,
             dir,
@@ -417,6 +421,7 @@ impl HttpServer {
             db,
             worker_db_path,
             source,
+            control_plane,
             crate::provider::is_provider_accessible,
             |params, slots_dir, parallelism_limit| {
                 let task_code = params.code;
@@ -427,6 +432,7 @@ impl HttpServer {
                         let index_path = index_path_for_reaper.clone();
                         let code_obj = task_code_for_reaper.clone();
                         let wake = wake_for_reaper.clone();
+                        let cp_reaper = cp_for_reaper.clone();
                         match crate::reaper::admit_runner_with_rwlock_on_release(
                             child,
                             slots_dir,
@@ -436,11 +442,11 @@ impl HttpServer {
                             super::coordinator::ExecutionCoordinator::default_shared().as_rwlock(),
                             move |release| {
                                 if index_path.is_file() {
-                                    let _ =
-                                        super::orchestrator::ExecutionOrchestrator::for_index_path(
-                                            &index_path,
-                                        )
-                                        .clear_stale_pid(code_obj.clone(), pid);
+                                    let _ = super::orchestrator::ExecutionOrchestrator::resolve_for_index(
+                                        cp_reaper.as_ref(),
+                                        &index_path,
+                                    )
+                                    .clear_stale_pid(code_obj.clone(), pid);
                                 }
                                 if matches!(
                                     release,
@@ -558,6 +564,7 @@ impl HttpServer {
         }
     }
 
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     pub(super) fn admit_indexed_task_with_launcher<P, L>(
         entry: &crate::model::TaskEntry,
@@ -567,6 +574,41 @@ impl HttpServer {
         db: Option<&crate::db::SqliteStore>,
         worker_db_path: Option<&Path>,
         source: AdmissionSource,
+        is_provider_accessible: P,
+        launch_worker: L,
+    ) -> std::result::Result<TaskAdmission, HttpResponse>
+    where
+        P: Fn(&str) -> bool,
+        L: FnMut(
+            WorkerCommandParams<'_>,
+            &Path,
+            usize,
+        ) -> std::result::Result<LaunchedWorker, HttpResponse>,
+    {
+        Self::admit_indexed_task_with_launcher_and_cp(
+            entry,
+            tasks,
+            dir,
+            repo_root,
+            db,
+            worker_db_path,
+            source,
+            None,
+            is_provider_accessible,
+            launch_worker,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn admit_indexed_task_with_launcher_and_cp<P, L>(
+        entry: &crate::model::TaskEntry,
+        tasks: &[crate::model::TaskEntry],
+        dir: &Path,
+        repo_root: Option<&Path>,
+        db: Option<&crate::db::SqliteStore>,
+        worker_db_path: Option<&Path>,
+        source: AdmissionSource,
+        control_plane: Option<&Arc<dyn crate::control_plane::TaskControlPlane>>,
         is_provider_accessible: P,
         mut launch_worker: L,
     ) -> std::result::Result<TaskAdmission, HttpResponse>
@@ -578,6 +620,7 @@ impl HttpServer {
             usize,
         ) -> std::result::Result<LaunchedWorker, HttpResponse>,
     {
+        let orch = super::orchestrator::ExecutionOrchestrator::resolve(control_plane, dir, db);
         let code = entry.code.as_str();
         let repo_root = match repo_root {
             Some(r) => {
@@ -603,8 +646,7 @@ impl HttpServer {
             1
         };
 
-        let unresolved = super::orchestrator::ExecutionOrchestrator::for_dir(dir, db)
-            .unresolved_dependencies(entry, tasks);
+        let unresolved = orch.unresolved_dependencies(entry, tasks);
         if !unresolved.is_empty() {
             return Err(HttpResponse::error(HttpStatus::BadRequest, format!("Task {} cannot be started because it depends on incomplete task(s): {}. Each prerequisite must reach REVIEW_DONE or COMPLETED first.",
                     code,
@@ -638,8 +680,12 @@ impl HttpServer {
         if let Some(store) = db {
             let latch = store.get_quota_pause_latch().unwrap_or_default();
             if latch.blocks_provider(&provider) {
+                if source == AdmissionSource::DirectStart {
+                    let _ = orch.start_task(entry.code.clone(), false);
+                }
                 return Self::enqueue_deferred_task_with_reason(
                     store,
+                    &orch,
                     code,
                     repo_root,
                     format!(
@@ -661,13 +707,13 @@ impl HttpServer {
         }
 
         if source == AdmissionSource::DirectStart {
+            let _ = orch.start_task(entry.code.clone(), false);
             use crate::traits::Clock;
             let start_pressed_at = crate::traits::SystemClock::new().now_iso8601();
             if let Some(store) = db {
                 let _ = store.record_task_started_at(code, &start_pressed_at);
             }
-            let _ = super::orchestrator::ExecutionOrchestrator::for_dir(dir, db)
-                .record_started_at(entry.code.clone(), start_pressed_at);
+            let _ = orch.record_started_at(entry.code.clone(), start_pressed_at);
         }
 
         let has_eligible_earlier_task = if source == AdmissionSource::DirectStart {
@@ -720,7 +766,13 @@ impl HttpServer {
             } else {
                 format!("Task {code} queued; waiting in FIFO queue behind earlier eligible task(s)")
             };
-            return Self::enqueue_deferred_task_with_reason(store, code, repo_root, deferral_msg);
+            return Self::enqueue_deferred_task_with_reason(
+                store,
+                &orch,
+                code,
+                repo_root,
+                deferral_msg,
+            );
         }
 
         if let Err(err_msg) = prepare_task_workspace(dir, entry) {
@@ -745,8 +797,7 @@ impl HttpServer {
         let provider_options = Self::load_worker_provider_options(db, &provider, entry, repo_root);
 
         if entry.paused {
-            let _ = super::orchestrator::ExecutionOrchestrator::for_dir(dir, db)
-                .clear_paused(entry.code.clone());
+            let _ = orch.clear_paused(entry.code.clone());
         }
 
         let (worker_repo_root, worker_active_dir) =
@@ -774,7 +825,7 @@ impl HttpServer {
         let child_pid = launched.pid;
         let allocated_slot = launched.slot_index;
 
-        let _ = super::orchestrator::ExecutionOrchestrator::for_dir(dir, db).record_launched(
+        let _ = orch.record_launched(
             entry.code.clone(),
             child_pid,
             launched.slot_acquired_at.clone(),
@@ -1133,6 +1184,7 @@ impl HttpServer {
                     target_wdb,
                     AdmissionSource::QueueDispatcher,
                     queue_wake,
+                    None,
                 )
             },
         );

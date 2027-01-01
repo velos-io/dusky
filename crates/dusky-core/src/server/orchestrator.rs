@@ -1,6 +1,6 @@
 use crate::control_plane::{
-    CommandEnvelope, ControlPlaneResult, EnqueueTask, ExecutionIndexPatch, LocalControlPlane,
-    TaskControlPlane, TaskFilter, TaskIndexMutation,
+    CommandEnvelope, CommitReceipt, ControlPlaneResult, EnqueueTask, ExecutionIndexPatch,
+    LocalControlPlane, StartOutcome, StartTask, TaskControlPlane, TaskFilter, TaskIndexMutation,
 };
 use crate::db::SqliteStore;
 use crate::model::{TaskCode, TaskEntry, TaskStatus};
@@ -15,6 +15,27 @@ pub struct ExecutionOrchestrator {
 impl ExecutionOrchestrator {
     pub fn from_control_plane(control_plane: Arc<dyn TaskControlPlane>) -> Self {
         Self { control_plane }
+    }
+
+    pub fn resolve(
+        control_plane: Option<&Arc<dyn TaskControlPlane>>,
+        active_dir: &Path,
+        db: Option<&SqliteStore>,
+    ) -> Self {
+        match control_plane {
+            Some(cp) => Self::from_control_plane(Arc::clone(cp)),
+            None => Self::for_dir(active_dir, db),
+        }
+    }
+
+    pub fn resolve_for_index(
+        control_plane: Option<&Arc<dyn TaskControlPlane>>,
+        index_path: &Path,
+    ) -> Self {
+        match control_plane {
+            Some(cp) => Self::from_control_plane(Arc::clone(cp)),
+            None => Self::for_index_path(index_path),
+        }
     }
 
     pub fn for_dir(active_dir: &Path, db: Option<&SqliteStore>) -> Self {
@@ -77,9 +98,38 @@ impl ExecutionOrchestrator {
         task_code: TaskCode,
         repo_id: Option<String>,
     ) -> ControlPlaneResult<()> {
-        self.control_plane
-            .enqueue_execution_queue(CommandEnvelope::local(EnqueueTask { task_code, repo_id }))
+        self.enqueue_task_with_idempotency(task_code, repo_id, None)
             .map(|_| ())
+    }
+
+    pub fn enqueue_task_with_idempotency(
+        &self,
+        task_code: TaskCode,
+        repo_id: Option<String>,
+        command_id: Option<String>,
+    ) -> ControlPlaneResult<CommitReceipt> {
+        let mut env = CommandEnvelope::local(EnqueueTask { task_code, repo_id });
+        if let Some(id) = command_id {
+            env = env.with_idempotency(id, None);
+        }
+        self.control_plane.enqueue_execution_queue(env)
+    }
+
+    pub fn start_task(
+        &self,
+        task_code: TaskCode,
+        queue_dependencies: bool,
+    ) -> ControlPlaneResult<StartOutcome> {
+        self.control_plane
+            .start_task(CommandEnvelope::local(StartTask {
+                task_code,
+                queue_dependencies,
+            }))
+    }
+
+    pub fn pause_task(&self, task_code: TaskCode) -> ControlPlaneResult<CommitReceipt> {
+        self.control_plane
+            .pause_task(CommandEnvelope::local(task_code))
     }
 
     pub fn record_launched(
