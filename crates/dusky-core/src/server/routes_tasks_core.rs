@@ -536,8 +536,9 @@ impl HttpServer {
         repo_meta: Option<&crate::db::RepositoryRecord>,
         sync_db: bool,
     ) -> std::result::Result<Vec<BoardTask>, String> {
-        let index_path = dir.join("index.json");
-        let mut tasks = crate::queue::TaskQueue::load_index(&index_path)
+        let orch = super::orchestrator::ExecutionOrchestrator::for_dir(dir, db);
+        let mut tasks = orch
+            .load_all_tasks()
             .map_err(|e| format!("Failed to load index: {}", e))?;
         if sync_db {
             if let Some(store) = db {
@@ -597,9 +598,10 @@ impl HttpServer {
                                         t.pid = None;
                                         index_changed = true;
                                     }
-                                    crate::queue::TaskQueue::scrub_residual_wait_state_on_completed(
-                                        t, task_dir,
-                                    );
+                                    if t.user_input.is_some() || had_wait_file {
+                                        t.user_input = None;
+                                        let _ = orch.scrub_completed_wait_state(t.code.clone());
+                                    }
                                     if (t.user_input != before_user_input || had_wait_file)
                                         && t.status.lifecycle()
                                             == crate::model::TaskStatus::Completed
@@ -710,34 +712,19 @@ impl HttpServer {
         }
 
         if index_changed {
-            let _ = crate::queue::TaskQueue::update_index(&index_path, |live_tasks| {
-                if !removed_bin_codes.is_empty() {
-                    live_tasks.retain(|t| !removed_bin_codes.contains(&t.code));
-                }
-                for live in live_tasks.iter_mut() {
-                    if let Some(patch) = patches.get(&live.code) {
-                        if let Some(status) = patch.status {
-                            live.status = status;
-                        }
-                        if let Some(paused) = patch.paused {
-                            live.paused = paused;
-                        }
-                        if let Some(pid) = patch.pid {
-                            live.pid = pid;
-                        }
-                        if live.started_at.is_none() {
-                            if let Some(ref ts) = patch.started_at {
-                                live.started_at = Some(ts.clone());
-                            }
-                        }
-                        if let Some((archived, ref archived_at)) = patch.archived {
-                            live.archived = archived;
-                            live.archived_at = archived_at.clone();
-                        }
-                    }
-                }
-                Ok(())
-            });
+            let remove_codes: Vec<_> = removed_bin_codes.into_iter().collect();
+            let exec_patches: Vec<_> = patches
+                .into_iter()
+                .map(|(task_code, p)| crate::control_plane::ExecutionIndexPatch {
+                    status: p.status,
+                    paused: p.paused,
+                    pid: p.pid,
+                    started_at: p.started_at,
+                    archived: p.archived,
+                    ..crate::control_plane::ExecutionIndexPatch::for_task(task_code)
+                })
+                .collect();
+            let _ = orch.apply_patches(remove_codes, exec_patches);
         }
 
         if let Some(store) = db {
@@ -764,7 +751,7 @@ impl HttpServer {
         let now_secs = crate::traits::SystemClock::parse_iso8601_to_unix_secs(&now_iso);
         let completed_codes: std::collections::HashSet<String> = tasks
             .iter()
-            .filter(|t| crate::queue::TaskQueue::is_entry_prerequisite_satisfied(t))
+            .filter(|t| orch.is_entry_prerequisite_satisfied(t))
             .map(|t| t.code.as_str().to_ascii_uppercase())
             .collect();
         if sync_db {
@@ -824,26 +811,23 @@ impl HttpServer {
                 task.paused = false;
                 task.user_input = None;
                 task.last_updated = now_iso.clone();
-                if let Some(task_dir) = find_task_dir(dir, task.code.as_str()) {
-                    crate::queue::TaskQueue::clear_task_wait_artifacts(&task_dir);
-                }
                 auto_completed_parents.push(task.code.as_str().to_string());
             }
         }
         if !auto_completed_parents.is_empty() {
-            let done_set: std::collections::HashSet<String> =
-                auto_completed_parents.iter().cloned().collect();
-            let _ = crate::queue::TaskQueue::update_index(&index_path, |live_tasks| {
-                for live in live_tasks.iter_mut() {
-                    if done_set.contains(live.code.as_str()) {
-                        live.status = crate::model::TaskStatus::TaskCompleted;
-                        live.paused = false;
-                        live.user_input = None;
-                        live.last_updated = now_iso.clone();
-                    }
-                }
-                Ok(())
-            });
+            let parent_patches: Vec<_> = auto_completed_parents
+                .iter()
+                .filter_map(|code| crate::model::TaskCode::new(code).ok())
+                .map(|task_code| crate::control_plane::ExecutionIndexPatch {
+                    status: Some(crate::model::TaskStatus::TaskCompleted),
+                    paused: Some(false),
+                    clear_user_input: true,
+                    last_updated: Some(now_iso.clone()),
+                    clear_wait_artifacts: true,
+                    ..crate::control_plane::ExecutionIndexPatch::for_task(task_code)
+                })
+                .collect();
+            let _ = orch.apply_patches(Vec::new(), parent_patches);
             if sync_db {
                 if let Some(store) = db {
                     for code in &auto_completed_parents {
@@ -982,11 +966,7 @@ impl HttpServer {
                         }
                     })
                     .collect();
-                let unresolved_prerequisites = crate::queue::TaskQueue::get_unresolved_dependencies(
-                    &task,
-                    &tasks_for_hold,
-                    Some(dir),
-                );
+                let unresolved_prerequisites = orch.unresolved_dependencies(&task, &tasks_for_hold);
                 let is_live_running = !task.paused
                     && active_slots.iter().any(|s| {
                         s.task_code == task.code.as_str() && crate::slot::is_pid_alive(s.pid)
@@ -1250,8 +1230,11 @@ impl HttpServer {
                     if let Some(store) = db {
                         if let Ok(db_max) = store.query_max_task_code_number() {
                             if db_max > 0 {
-                                let _ =
-                                    crate::queue::TaskQueue::record_high_water_code(dir, db_max);
+                                let _ = super::orchestrator::ExecutionOrchestrator::for_dir(
+                                    dir,
+                                    Some(store),
+                                )
+                                .record_high_water(db_max);
                             }
                         }
                     }
@@ -1747,7 +1730,10 @@ impl HttpServer {
                             if index_path.is_file() {
                                 if let Ok(tc) = crate::model::TaskCode::new(code) {
                                     if let Ok(tasks) =
-                                        crate::queue::TaskQueue::load_index(&index_path)
+                                        super::orchestrator::ExecutionOrchestrator::for_index_path(
+                                            &index_path,
+                                        )
+                                        .load_all_tasks()
                                     {
                                         return tasks
                                             .iter()
@@ -1785,9 +1771,11 @@ impl HttpServer {
                                 );
                             }
                             if mode == "immediate" && termination_confirmed {
-                                let _ = crate::queue::TaskQueue::update_task_execution_state(
+                                let _ = super::orchestrator::ExecutionOrchestrator::for_index_path(
                                     &index_path,
-                                    &tc,
+                                )
+                                .set_execution_state(
+                                    tc,
                                     None,
                                     Some(true),
                                     None,
@@ -1906,7 +1894,11 @@ impl HttpServer {
                         }
                     }
                 } else {
-                    let tasks = match crate::queue::TaskQueue::load_index(&index_path) {
+                    let tasks = match super::orchestrator::ExecutionOrchestrator::for_index_path(
+                        &index_path,
+                    )
+                    .load_all_tasks()
+                    {
                         Ok(t) => t,
                         Err(e) => {
                             return Some(HttpResponse::error(
@@ -1927,13 +1919,8 @@ impl HttpServer {
                     .find(|s| s.task_code == code && crate::slot::is_pid_alive(s.pid));
 
                 let (status_str, message_str) = if let Some(slot) = live_runner {
-                    let _ = crate::queue::TaskQueue::update_task_execution_state(
-                        &index_path,
-                        &tc,
-                        None,
-                        Some(false),
-                        Some(slot.pid),
-                    );
+                    let _ = super::orchestrator::ExecutionOrchestrator::for_index_path(&index_path)
+                        .set_execution_state(tc, None, Some(false), Some(slot.pid));
                     (
                         "running".to_string(),
                         format!(

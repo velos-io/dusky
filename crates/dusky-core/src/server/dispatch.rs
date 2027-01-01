@@ -219,8 +219,8 @@ impl HttpServer {
             .find(|t| t.code.as_str() == code)
             .ok_or_else(|| "Task not found in index".to_string())?;
 
-        let unresolved =
-            crate::queue::TaskQueue::get_unresolved_dependencies(entry, tasks, Some(dir));
+        let unresolved = super::orchestrator::ExecutionOrchestrator::for_dir(dir, db)
+            .unresolved_dependencies(entry, tasks);
         if !unresolved.is_empty() {
             return Err(format!(
                 "Task {} cannot be started because it depends on incomplete task(s): {}. Each prerequisite must reach REVIEW_DONE or COMPLETED first.",
@@ -351,11 +351,20 @@ impl HttpServer {
                 "Task index not found",
             ));
         }
-        let tasks = match crate::queue::TaskQueue::load_existing_index(&index_path) {
+        let tasks = match super::orchestrator::ExecutionOrchestrator::for_dir(dir, db)
+            .load_existing_tasks()
+        {
             Ok(tasks) => tasks,
-            Err(OrchestratorError::Io { source, .. })
-                if source.kind() == std::io::ErrorKind::NotFound =>
-            {
+            Err(crate::control_plane::ControlPlaneError::NotFound { .. }) => {
+                return Err(HttpResponse::error(
+                    HttpStatus::NotFound,
+                    "Task index not found",
+                ));
+            }
+            Err(crate::control_plane::ControlPlaneError::Orchestrator(OrchestratorError::Io {
+                source,
+                ..
+            })) if source.kind() == std::io::ErrorKind::NotFound => {
                 return Err(HttpResponse::error(
                     HttpStatus::NotFound,
                     "Task index not found",
@@ -427,11 +436,11 @@ impl HttpServer {
                             super::coordinator::ExecutionCoordinator::default_shared().as_rwlock(),
                             move |release| {
                                 if index_path.is_file() {
-                                    let _ = crate::queue::TaskQueue::clear_stale_task_pid(
-                                        &index_path,
-                                        &code_obj,
-                                        pid,
-                                    );
+                                    let _ =
+                                        super::orchestrator::ExecutionOrchestrator::for_index_path(
+                                            &index_path,
+                                        )
+                                        .clear_stale_pid(code_obj.clone(), pid);
                                 }
                                 if matches!(
                                     release,
@@ -594,8 +603,8 @@ impl HttpServer {
             1
         };
 
-        let unresolved =
-            crate::queue::TaskQueue::get_unresolved_dependencies(entry, tasks, Some(dir));
+        let unresolved = super::orchestrator::ExecutionOrchestrator::for_dir(dir, db)
+            .unresolved_dependencies(entry, tasks);
         if !unresolved.is_empty() {
             return Err(HttpResponse::error(HttpStatus::BadRequest, format!("Task {} cannot be started because it depends on incomplete task(s): {}. Each prerequisite must reach REVIEW_DONE or COMPLETED first.",
                     code,
@@ -657,14 +666,8 @@ impl HttpServer {
             if let Some(store) = db {
                 let _ = store.record_task_started_at(code, &start_pressed_at);
             }
-            let _ = crate::queue::TaskQueue::update_index(&dir.join("index.json"), |live_tasks| {
-                if let Some(t) = live_tasks.iter_mut().find(|t| t.code == entry.code) {
-                    if t.started_at.is_none() {
-                        t.started_at = Some(start_pressed_at.clone());
-                    }
-                }
-                Ok(())
-            });
+            let _ = super::orchestrator::ExecutionOrchestrator::for_dir(dir, db)
+                .record_started_at(entry.code.clone(), start_pressed_at);
         }
 
         let has_eligible_earlier_task = if source == AdmissionSource::DirectStart {
@@ -742,8 +745,8 @@ impl HttpServer {
         let provider_options = Self::load_worker_provider_options(db, &provider, entry, repo_root);
 
         if entry.paused {
-            let _ =
-                crate::queue::TaskQueue::clear_task_paused(&dir.join("index.json"), &entry.code);
+            let _ = super::orchestrator::ExecutionOrchestrator::for_dir(dir, db)
+                .clear_paused(entry.code.clone());
         }
 
         let (worker_repo_root, worker_active_dir) =
@@ -771,11 +774,10 @@ impl HttpServer {
         let child_pid = launched.pid;
         let allocated_slot = launched.slot_index;
 
-        let _ = crate::queue::TaskQueue::record_task_launched(
-            &dir.join("index.json"),
-            &entry.code,
+        let _ = super::orchestrator::ExecutionOrchestrator::for_dir(dir, db).record_launched(
+            entry.code.clone(),
             child_pid,
-            launched.slot_acquired_at.as_deref(),
+            launched.slot_acquired_at.clone(),
         );
 
         if let Some(store) = db {
@@ -849,8 +851,8 @@ impl HttpServer {
                 }
         })?;
 
-        let unresolved =
-            crate::queue::TaskQueue::get_unresolved_dependencies(entry, tasks, Some(dir));
+        let unresolved = super::orchestrator::ExecutionOrchestrator::for_dir(dir, db)
+            .unresolved_dependencies(entry, tasks);
         if !unresolved.is_empty() {
             return Some(format!(
                 "Waiting on incomplete prerequisite(s): {} (each must reach REVIEW_DONE or COMPLETED)",
@@ -903,7 +905,8 @@ impl HttpServer {
                     let other_dir =
                         resolve_repo_active_dir(Path::new(&repo.path), repo_root, Some(dir));
                     let other_tasks =
-                        crate::queue::TaskQueue::load_existing_index(&other_dir.join("index.json"))
+                        super::orchestrator::ExecutionOrchestrator::for_dir(&other_dir, db)
+                            .load_existing_tasks()
                             .ok()?;
                     Some(
                         Self::is_task_eligible_with_provider(
@@ -1006,9 +1009,11 @@ impl HttpServer {
             if !idx_path.is_file() {
                 continue;
             }
+            let orch =
+                super::orchestrator::ExecutionOrchestrator::for_dir(&target_dir, Some(store));
             let tasks = match index_cache.get(&idx_path) {
                 Some(cached) => cached.clone(),
-                None => match crate::queue::TaskQueue::load_existing_index(&idx_path) {
+                None => match orch.load_existing_tasks() {
                     Ok(loaded) => {
                         index_cache.insert(idx_path.clone(), loaded.clone());
                         loaded
@@ -1024,11 +1029,7 @@ impl HttpServer {
                 let _ = store.dequeue_task(&code);
                 continue;
             }
-            let unresolved = crate::queue::TaskQueue::get_unresolved_dependencies(
-                entry,
-                &tasks,
-                Some(&target_dir),
-            );
+            let unresolved = orch.unresolved_dependencies(entry, &tasks);
             if !unresolved.is_empty() {
                 Self::log_queue_dispatch_skip(
                     &code,
@@ -1205,8 +1206,9 @@ impl HttpServer {
         }
 
         let index_path = dir.join("index.json");
+        let orch = super::orchestrator::ExecutionOrchestrator::for_dir(dir, Some(store));
         if limit == 1 && index_path.is_file() {
-            if let Ok(snapshot) = crate::queue::TaskQueue::load_existing_index(&index_path) {
+            if let Ok(snapshot) = orch.load_existing_tasks() {
                 if let Some(blocker) = Self::find_single_slot_blocker(limit, &snapshot, dir) {
                     Self::log_queue_dispatch_defer(&format!(
                         "single slot held by blocked task {} (status {}); deferring queued tasks",
@@ -1228,7 +1230,7 @@ impl HttpServer {
             if !index_path.is_file() {
                 break;
             }
-            let Ok(tasks) = crate::queue::TaskQueue::load_existing_index(&index_path) else {
+            let Ok(tasks) = orch.load_existing_tasks() else {
                 break;
             };
             let Some(entry) = tasks.iter().find(|entry| entry.code.as_str() == code) else {

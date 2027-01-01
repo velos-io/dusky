@@ -36,7 +36,10 @@ impl HttpServer {
     ) -> std::result::Result<(), HttpResponse> {
         let index_path = active_dir.join("index.json");
         if index_path.is_file() {
-            if let Ok(tasks) = crate::queue::TaskQueue::load_index(&index_path) {
+            if let Ok(tasks) =
+                super::orchestrator::ExecutionOrchestrator::for_index_path(&index_path)
+                    .load_all_tasks()
+            {
                 if let Some(entry) = tasks
                     .iter()
                     .find(|t| t.code.as_str().eq_ignore_ascii_case(code))
@@ -120,7 +123,10 @@ impl HttpServer {
     fn sync_index_entry_to_db(active_dir: &Path, store: &crate::db::SqliteStore, code: &str) {
         let index_path = active_dir.join("index.json");
         if index_path.is_file() {
-            if let Ok(tasks) = crate::queue::TaskQueue::load_index(&index_path) {
+            if let Ok(tasks) =
+                super::orchestrator::ExecutionOrchestrator::for_dir(active_dir, Some(store))
+                    .load_all_tasks()
+            {
                 if let Some(entry) = tasks
                     .iter()
                     .find(|t| t.code.as_str().eq_ignore_ascii_case(code))
@@ -221,7 +227,10 @@ impl HttpServer {
     ) -> Option<PathBuf> {
         find_task_dir(active_dir, code).or_else(|| {
             if index_path.is_file() {
-                if let Ok(tasks) = crate::queue::TaskQueue::load_index(index_path) {
+                if let Ok(tasks) =
+                    super::orchestrator::ExecutionOrchestrator::for_index_path(index_path)
+                        .load_all_tasks()
+                {
                     if let Some(entry) = tasks
                         .iter()
                         .find(|t| t.code.as_str().eq_ignore_ascii_case(code))
@@ -287,7 +296,8 @@ impl HttpServer {
         if !index_path.is_file() {
             return false;
         }
-        crate::queue::TaskQueue::load_index(index_path)
+        super::orchestrator::ExecutionOrchestrator::for_index_path(index_path)
+            .load_all_tasks()
             .ok()
             .and_then(|tasks| {
                 tasks
@@ -463,10 +473,10 @@ impl HttpServer {
             let index_path = dir.join("index.json");
             if index_path.is_file() {
                 if let Ok(task_code_obj) = crate::model::TaskCode::new(code) {
-                    if let Err(e) = crate::queue::TaskQueue::update_index(&index_path, |tasks| {
-                        tasks.retain(|t| t.code != task_code_obj);
-                        Ok(())
-                    }) {
+                    if let Err(e) =
+                        super::orchestrator::ExecutionOrchestrator::for_index_path(&index_path)
+                            .remove_from_index(task_code_obj)
+                    {
                         if let Some(store) = db {
                             let _ = store.restore_task(code);
                         }
@@ -526,12 +536,10 @@ impl HttpServer {
                     Self::build_restored_task_entry(code, db, restored_workspace.as_ref());
 
                 if let Some(restored_task) = task_to_restore {
-                    if let Err(e) = crate::queue::TaskQueue::update_index(&index_path, |tasks| {
-                        if !tasks.iter().any(|t| t.code == restored_task.code) {
-                            tasks.push(restored_task.clone());
-                        }
-                        Ok(())
-                    }) {
+                    if let Err(e) =
+                        super::orchestrator::ExecutionOrchestrator::for_index_path(&index_path)
+                            .upsert_if_missing(restored_task)
+                    {
                         if let Some(store) = db {
                             let clock = crate::traits::SystemClock::new();
                             use crate::traits::Clock;
@@ -786,49 +794,59 @@ impl HttpServer {
 
                         if index_path.is_file() {
                             if let Ok(task_code_obj) = crate::model::TaskCode::new(code) {
-                                let mut updated_status_opt: Option<crate::model::TaskStatus> = None;
-                                let _ = crate::queue::TaskQueue::update_index(
-                                    &index_path,
-                                    |tasks| {
-                                        for t in tasks.iter_mut() {
-                                            if t.code
-                                                .as_str()
-                                                .eq_ignore_ascii_case(task_code_obj.as_str())
-                                            {
-                                                if is_pass {
-                                                    if promote_to_completed {
-                                                        t.status =
-                                                            crate::model::TaskStatus::Completed;
-                                                        t.paused = false;
-                                                        t.pid = None;
-                                                        t.user_input = None;
-                                                        crate::queue::TaskQueue::clear_task_wait_artifacts(&path);
-                                                    } else if let Some(phase) = stage_kind {
-                                                        t.status = phase.task_status(false);
-                                                        t.paused = action_opt.as_deref()
-                                                            == Some("pass_only");
-                                                    }
-                                                } else {
-                                                    t.status = stage_kind
-                                                        .map(|phase| phase.failure_status())
-                                                        .unwrap_or(
-                                                            crate::model::TaskStatus::Failed,
-                                                        );
-                                                    t.paused = true;
-                                                    t.pid = None;
-                                                }
-                                                t.last_updated = created_at.clone();
-                                                updated_status_opt = Some(t.status);
-                                                break;
-                                            }
+                                let orch =
+                                    super::orchestrator::ExecutionOrchestrator::for_index_path(
+                                        &index_path,
+                                    );
+                                let existing_status =
+                                    orch.load_all_tasks().ok().and_then(|tasks| {
+                                        tasks
+                                            .into_iter()
+                                            .find(|t| {
+                                                t.code
+                                                    .as_str()
+                                                    .eq_ignore_ascii_case(task_code_obj.as_str())
+                                            })
+                                            .map(|t| t.status)
+                                    });
+                                if let Some(prev_status) = existing_status {
+                                    let mut patch =
+                                        crate::control_plane::ExecutionIndexPatch::for_task(
+                                            task_code_obj,
+                                        );
+                                    patch.last_updated = Some(created_at.clone());
+                                    let new_status = if is_pass {
+                                        if promote_to_completed {
+                                            patch.status =
+                                                Some(crate::model::TaskStatus::Completed);
+                                            patch.paused = Some(false);
+                                            patch.pid = Some(None);
+                                            patch.clear_user_input = true;
+                                            patch.clear_wait_artifacts = true;
+                                            crate::model::TaskStatus::Completed
+                                        } else if let Some(phase) = stage_kind {
+                                            let st = phase.task_status(false);
+                                            patch.status = Some(st);
+                                            patch.paused =
+                                                Some(action_opt.as_deref() == Some("pass_only"));
+                                            st
+                                        } else {
+                                            prev_status
                                         }
-                                        Ok(())
-                                    },
-                                );
-                                if let Some(new_status) = updated_status_opt {
-                                    applied_status_label = new_status.as_str().to_string();
-                                    if let Some(store) = db {
-                                        let _ = store.migrate_tasks_from_index(&index_path);
+                                    } else {
+                                        let st = stage_kind
+                                            .map(|phase| phase.failure_status())
+                                            .unwrap_or(crate::model::TaskStatus::Failed);
+                                        patch.status = Some(st);
+                                        patch.paused = Some(true);
+                                        patch.pid = Some(None);
+                                        st
+                                    };
+                                    if orch.apply_patches(Vec::new(), vec![patch]).is_ok() {
+                                        applied_status_label = new_status.as_str().to_string();
+                                        if let Some(store) = db {
+                                            let _ = store.migrate_tasks_from_index(&index_path);
+                                        }
                                     }
                                 }
                             }
@@ -1143,18 +1161,20 @@ impl HttpServer {
                         let index_path = dir.join("index.json");
                         if index_path.is_file() {
                             if let Ok(task_code_obj) = crate::model::TaskCode::new(code) {
-                                let _ =
-                                    crate::queue::TaskQueue::update_index(&index_path, |tasks| {
-                                        for t in tasks.iter_mut() {
-                                            if t.code == task_code_obj {
-                                                t.status = crate::model::TaskStatus::TaskStarted;
-                                                t.paused = false;
-                                                t.last_updated = created_at.clone();
-                                                break;
-                                            }
-                                        }
-                                        Ok(())
-                                    });
+                                let _ = super::orchestrator::ExecutionOrchestrator::for_index_path(
+                                    &index_path,
+                                )
+                                .apply_patches(
+                                    Vec::new(),
+                                    vec![crate::control_plane::ExecutionIndexPatch {
+                                        status: Some(crate::model::TaskStatus::TaskStarted),
+                                        paused: Some(false),
+                                        last_updated: Some(created_at.clone()),
+                                        ..crate::control_plane::ExecutionIndexPatch::for_task(
+                                            task_code_obj,
+                                        )
+                                    }],
+                                );
                             }
                         }
 
@@ -1220,20 +1240,23 @@ impl HttpServer {
                         let index_path = dir.join("index.json");
                         if index_path.is_file() {
                             if let Ok(db_tasks) = store.query_tasks() {
-                                let archived_set: std::collections::HashSet<_> = db_tasks
+                                let archive_patches: Vec<_> = db_tasks
                                     .into_iter()
                                     .filter(|t| t.archived)
-                                    .map(|t| t.code)
+                                    .map(|t| crate::control_plane::ExecutionIndexPatch {
+                                        archived: Some((true, t.archived_at)),
+                                        ..crate::control_plane::ExecutionIndexPatch::for_task(
+                                            t.code,
+                                        )
+                                    })
                                     .collect();
-                                let _ =
-                                    crate::queue::TaskQueue::update_index(&index_path, |tasks| {
-                                        for t in tasks.iter_mut() {
-                                            if archived_set.contains(&t.code) {
-                                                t.archived = true;
-                                            }
-                                        }
-                                        Ok(())
-                                    });
+                                if !archive_patches.is_empty() {
+                                    let _ =
+                                        super::orchestrator::ExecutionOrchestrator::for_index_path(
+                                            &index_path,
+                                        )
+                                        .apply_patches(Vec::new(), archive_patches);
+                                }
                             }
                         }
                     }
@@ -1286,7 +1309,10 @@ impl HttpServer {
                 if let Some(dir) = active_dir {
                     let index_path = dir.join("index.json");
                     if index_path.is_file() {
-                        if let Ok(tasks) = crate::queue::TaskQueue::load_index(&index_path) {
+                        if let Ok(tasks) =
+                            super::orchestrator::ExecutionOrchestrator::for_index_path(&index_path)
+                                .load_all_tasks()
+                        {
                             if let Some(entry) = tasks
                                 .iter()
                                 .find(|t| t.code.as_str().eq_ignore_ascii_case(code))
@@ -1307,16 +1333,18 @@ impl HttpServer {
                     let index_path = dir.join("index.json");
                     if index_path.is_file() {
                         if let Ok(task_code_obj) = crate::model::TaskCode::new(code) {
-                            let _ = crate::queue::TaskQueue::update_index(&index_path, |tasks| {
-                                for t in tasks.iter_mut() {
-                                    if t.code == task_code_obj {
-                                        t.archived = true;
-                                        t.archived_at = Some(now_iso.clone());
-                                        break;
-                                    }
-                                }
-                                Ok(())
-                            });
+                            let _ = super::orchestrator::ExecutionOrchestrator::for_index_path(
+                                &index_path,
+                            )
+                            .apply_patches(
+                                Vec::new(),
+                                vec![crate::control_plane::ExecutionIndexPatch {
+                                    archived: Some((true, Some(now_iso.clone()))),
+                                    ..crate::control_plane::ExecutionIndexPatch::for_task(
+                                        task_code_obj,
+                                    )
+                                }],
+                            );
                         }
                     }
                 }
@@ -1348,16 +1376,18 @@ impl HttpServer {
                     let index_path = dir.join("index.json");
                     if index_path.is_file() {
                         if let Ok(task_code_obj) = crate::model::TaskCode::new(code) {
-                            let _ = crate::queue::TaskQueue::update_index(&index_path, |tasks| {
-                                for t in tasks.iter_mut() {
-                                    if t.code == task_code_obj {
-                                        t.archived = false;
-                                        t.archived_at = None;
-                                        break;
-                                    }
-                                }
-                                Ok(())
-                            });
+                            let _ = super::orchestrator::ExecutionOrchestrator::for_index_path(
+                                &index_path,
+                            )
+                            .apply_patches(
+                                Vec::new(),
+                                vec![crate::control_plane::ExecutionIndexPatch {
+                                    archived: Some((false, None)),
+                                    ..crate::control_plane::ExecutionIndexPatch::for_task(
+                                        task_code_obj,
+                                    )
+                                }],
+                            );
                         }
                     }
                 }

@@ -3689,6 +3689,49 @@ impl SqliteStore {
         Ok(())
     }
 
+    pub fn get_command_receipt(&self, command_id: &str) -> Result<Option<(String, String)>> {
+        let trimmed = command_id.trim();
+        if trimmed.is_empty() {
+            return Ok(None);
+        }
+        let conn = self.conn.lock().map_err(|_| {
+            OrchestratorError::Database("Poisoned lock on SQLite connection".to_string())
+        })?;
+        conn.query_row(
+            "SELECT entity_id, response_json FROM cp_command_receipts WHERE command_id = ?1",
+            [trimmed],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()
+        .map_err(|e| OrchestratorError::Database(format!("Failed to query command receipt: {e}")))
+    }
+
+    pub fn save_command_receipt(
+        &self,
+        command_id: &str,
+        entity_id: &str,
+        response_json: &str,
+        now_iso: &str,
+    ) -> Result<()> {
+        let trimmed = command_id.trim();
+        if trimmed.is_empty() {
+            return Ok(());
+        }
+        let conn = self.conn.lock().map_err(|_| {
+            OrchestratorError::Database("Poisoned lock on SQLite connection".to_string())
+        })?;
+        conn.execute(
+            r#"
+            INSERT INTO cp_command_receipts (command_id, entity_id, response_json, created_at)
+            VALUES (?1, ?2, ?3, ?4)
+            ON CONFLICT(command_id) DO NOTHING
+            "#,
+            params![trimmed, entity_id, response_json, now_iso],
+        )
+        .map_err(|e| OrchestratorError::Database(format!("Failed to save command receipt: {e}")))?;
+        Ok(())
+    }
+
     pub fn set_task_cli_override(&self, task_code: &str, provider: Option<&str>) -> Result<()> {
         let conn = self.conn.lock().map_err(|_| {
             OrchestratorError::Database("Poisoned lock on SQLite connection".to_string())

@@ -43,7 +43,9 @@ impl HttpServer {
                     status: None,
                 })
                 .ok(),
-            None => crate::queue::TaskQueue::load_index(&dir.join("index.json")).ok(),
+            None => super::orchestrator::ExecutionOrchestrator::for_dir(dir, None)
+                .load_all_tasks()
+                .ok(),
         }
     }
 
@@ -66,15 +68,10 @@ impl HttpServer {
             .into_iter()
             .map(|c| c.to_ascii_uppercase())
             .collect();
+        let orch = super::orchestrator::ExecutionOrchestrator::for_dir(dir, Some(store));
         let completed_set: HashSet<String> = tasks
             .iter()
-            .filter(|t| {
-                crate::queue::TaskQueue::is_task_dependency_satisfied(
-                    t.code.as_str(),
-                    tasks,
-                    Some(dir),
-                )
-            })
+            .filter(|t| orch.is_dependency_satisfied(t.code.as_str(), tasks))
             .map(|t| t.code.as_str().to_ascii_uppercase())
             .collect();
         StartDependencySnapshot {
@@ -332,14 +329,14 @@ impl HttpServer {
         let target_entry = tasks_snap
             .iter()
             .find(|t| t.code.as_str().eq_ignore_ascii_case(params.code));
-        let has_unsatisfied = target_entry.is_some_and(|entry| {
-            !crate::queue::TaskQueue::get_unresolved_dependencies(
-                entry,
-                &tasks_snap,
-                Some(params.dir),
-            )
-            .is_empty()
-        });
+        let orch = match params.control_plane {
+            Some(cp) => {
+                super::orchestrator::ExecutionOrchestrator::from_control_plane(Arc::clone(cp))
+            }
+            None => super::orchestrator::ExecutionOrchestrator::for_dir(params.dir, Some(store)),
+        };
+        let has_unsatisfied = target_entry
+            .is_some_and(|entry| !orch.unresolved_dependencies(entry, &tasks_snap).is_empty());
         if !has_unsatisfied {
             if params.queue_only && Self::is_start_task_code(params.code) && target_entry.is_some()
             {

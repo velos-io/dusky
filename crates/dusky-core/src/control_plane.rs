@@ -128,12 +128,91 @@ pub struct StartTask {
     pub queue_dependencies: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StartOutcome {
     pub task_code: TaskCode,
     pub status: TaskStatus,
     pub unresolved_dependencies: Vec<String>,
     pub receipt: CommitReceipt,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EnqueueTask {
+    pub task_code: TaskCode,
+    pub repo_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExecutionIndexPatch {
+    pub task_code: TaskCode,
+    pub status: Option<TaskStatus>,
+    pub paused: Option<bool>,
+    pub pid: Option<Option<u32>>,
+    pub clear_user_input: bool,
+    pub set_user_input: Option<Option<String>>,
+    pub started_at: Option<String>,
+    pub archived: Option<(bool, Option<String>)>,
+    pub last_updated: Option<String>,
+    pub clear_wait_artifacts: bool,
+}
+
+impl ExecutionIndexPatch {
+    pub fn for_task(task_code: TaskCode) -> Self {
+        Self {
+            task_code,
+            status: None,
+            paused: None,
+            pid: None,
+            clear_user_input: false,
+            set_user_input: None,
+            started_at: None,
+            archived: None,
+            last_updated: None,
+            clear_wait_artifacts: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TaskIndexMutation {
+    RecordLaunched {
+        task_code: TaskCode,
+        pid: Option<u32>,
+        started_at: Option<String>,
+    },
+    ClearStalePid {
+        task_code: TaskCode,
+        expected_pid: u32,
+    },
+    SetExecutionState {
+        task_code: TaskCode,
+        status: Option<TaskStatus>,
+        paused: Option<bool>,
+        pid: Option<u32>,
+    },
+    ClearPaused {
+        task_code: TaskCode,
+    },
+    RecordStartedAt {
+        task_code: TaskCode,
+        started_at: String,
+    },
+    RemoveFromIndex {
+        task_code: TaskCode,
+    },
+    UpsertIfMissing {
+        entry: Box<TaskEntry>,
+    },
+    ApplyPatches {
+        remove_codes: Vec<TaskCode>,
+        patches: Vec<ExecutionIndexPatch>,
+    },
+    RecordHighWater {
+        max_code: u32,
+    },
+    ScrubCompletedWaitState {
+        task_code: TaskCode,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -235,6 +314,24 @@ pub trait TaskControlPlane: Send + Sync {
         run_id: &str,
     ) -> ControlPlaneResult<Vec<PhaseLogRecord>>;
     fn get_finops_overview(&self) -> ControlPlaneResult<FinOpsOverview>;
+
+    fn list_existing_index_tasks(&self) -> ControlPlaneResult<Vec<TaskEntry>>;
+    fn unresolved_dependencies(&self, entry: &TaskEntry, all_tasks: &[TaskEntry]) -> Vec<String>;
+    fn is_dependency_satisfied(&self, dep_code: &str, all_tasks: &[TaskEntry]) -> bool;
+    fn is_entry_prerequisite_satisfied(&self, entry: &TaskEntry) -> bool {
+        TaskQueue::is_entry_prerequisite_satisfied(entry)
+    }
+    fn enqueue_execution_queue(
+        &self,
+        cmd: CommandEnvelope<EnqueueTask>,
+    ) -> ControlPlaneResult<CommitReceipt>;
+    fn list_pending_execution_candidates(
+        &self,
+    ) -> ControlPlaneResult<Vec<(String, Option<String>)>>;
+    fn mutate_task_index(
+        &self,
+        cmd: CommandEnvelope<TaskIndexMutation>,
+    ) -> ControlPlaneResult<CommitReceipt>;
 }
 
 pub struct LocalControlPlane {
@@ -326,6 +423,73 @@ impl LocalControlPlane {
             .and_then(|path| SqliteStore::open(path).ok())
     }
 
+    fn check_command_replay<T: serde::de::DeserializeOwned>(
+        &self,
+        command_id: Option<&str>,
+    ) -> ControlPlaneResult<Option<T>> {
+        let Some(cmd_id) = command_id.map(str::trim).filter(|s| !s.is_empty()) else {
+            return Ok(None);
+        };
+        let store = self.open_store()?;
+        let Some((_entity_id, raw_json)) = store.get_command_receipt(cmd_id)? else {
+            return Ok(None);
+        };
+        let parsed = serde_json::from_str::<T>(&raw_json).map_err(|e| {
+            ControlPlaneError::Conflict(format!(
+                "command_id '{cmd_id}' already committed with incompatible payload: {e}"
+            ))
+        })?;
+        Ok(Some(parsed))
+    }
+
+    fn record_command_receipt<T: Serialize>(
+        &self,
+        command_id: Option<&str>,
+        entity_id: &str,
+        value: &T,
+        now_iso: &str,
+    ) {
+        let Some(cmd_id) = command_id.map(str::trim).filter(|s| !s.is_empty()) else {
+            return;
+        };
+        if let Ok(store) = self.open_store() {
+            if let Ok(json) = serde_json::to_string(value) {
+                let _ = store.save_command_receipt(cmd_id, entity_id, &json, now_iso);
+            }
+        }
+    }
+
+    fn entry_version(entry: &TaskEntry) -> u64 {
+        let mut hash: u64 = 0xcbf29ce484222325;
+        for byte in entry
+            .code
+            .as_str()
+            .bytes()
+            .chain(entry.status.as_str().bytes())
+            .chain(entry.last_updated.bytes())
+            .chain(std::iter::once(u8::from(entry.paused)))
+        {
+            hash ^= u64::from(byte);
+            hash = hash.wrapping_mul(0x100000001b3);
+        }
+        hash
+    }
+
+    fn check_expected_version(
+        expected: Option<u64>,
+        actual: u64,
+        entity_id: &str,
+    ) -> ControlPlaneResult<()> {
+        if let Some(exp) = expected {
+            if exp != actual {
+                return Err(ControlPlaneError::Conflict(format!(
+                    "expected version {exp} for {entity_id}, current version is {actual}"
+                )));
+            }
+        }
+        Ok(())
+    }
+
     fn load_status_log(&self, code: &TaskCode) -> Option<StatusLog> {
         let normalized = FlowEngine::normalize_code(code.as_str());
         let task_dir = FlowEngine::find_task_dir(&self.active_dir, &normalized)?;
@@ -401,6 +565,9 @@ impl LocalControlPlane {
 
 impl TaskControlPlane for LocalControlPlane {
     fn submit_task(&self, cmd: CommandEnvelope<SubmitTask>) -> ControlPlaneResult<TaskEntry> {
+        if let Some(replayed) = self.check_command_replay::<TaskEntry>(cmd.command_id.as_deref())? {
+            return Ok(replayed);
+        }
         let now_iso = self.clock.now_iso8601();
         let payload = cmd.payload;
         let entry = TaskWriter::create_indexed(
@@ -419,6 +586,12 @@ impl TaskControlPlane for LocalControlPlane {
             },
             payload.target_repos,
         )?;
+        self.record_command_receipt(
+            cmd.command_id.as_deref(),
+            entry.code.as_str(),
+            &entry,
+            &now_iso,
+        );
         Ok(entry)
     }
 
@@ -512,10 +685,22 @@ impl TaskControlPlane for LocalControlPlane {
     }
 
     fn start_task(&self, cmd: CommandEnvelope<StartTask>) -> ControlPlaneResult<StartOutcome> {
+        if let Some(replayed) =
+            self.check_command_replay::<StartOutcome>(cmd.command_id.as_deref())?
+        {
+            return Ok(replayed);
+        }
         let detail = self.get_task_detail(&cmd.payload.task_code)?;
+        let current_ver = Self::entry_version(&detail.entry);
+        Self::check_expected_version(
+            cmd.expected_version,
+            current_ver,
+            detail.entry.code.as_str(),
+        )?;
         let now_iso = self.clock.now_iso8601();
         let target = FlowEngine::normalize_code(detail.entry.code.as_str());
         let mut resulting_status = detail.entry.status;
+        let mut next_ver = current_ver;
 
         TaskQueue::update_index(&self.index_path(), |tasks| {
             for entry in tasks.iter_mut() {
@@ -526,22 +711,30 @@ impl TaskControlPlane for LocalControlPlane {
                     }
                     entry.last_updated = now_iso.clone();
                     resulting_status = entry.status;
+                    next_ver = Self::entry_version(entry);
                     break;
                 }
             }
             Ok(())
         })?;
 
-        Ok(StartOutcome {
+        let outcome = StartOutcome {
             task_code: detail.entry.code.clone(),
             status: resulting_status,
             unresolved_dependencies: detail.unresolved_dependencies,
             receipt: CommitReceipt {
                 entity_id: detail.entry.code.as_str().to_string(),
-                committed_at: now_iso,
-                version: None,
+                committed_at: now_iso.clone(),
+                version: Some(next_ver),
             },
-        })
+        };
+        self.record_command_receipt(
+            cmd.command_id.as_deref(),
+            outcome.task_code.as_str(),
+            &outcome,
+            &now_iso,
+        );
+        Ok(outcome)
     }
 
     fn rerun_stage(&self, cmd: CommandEnvelope<RerunStage>) -> ControlPlaneResult<RerunOutcome> {
@@ -826,6 +1019,239 @@ impl TaskControlPlane for LocalControlPlane {
     fn get_finops_overview(&self) -> ControlPlaneResult<FinOpsOverview> {
         let store = self.open_store()?;
         Ok(store.query_finops_overview()?)
+    }
+
+    fn list_existing_index_tasks(&self) -> ControlPlaneResult<Vec<TaskEntry>> {
+        let path = self.index_path();
+        match TaskQueue::load_existing_index(&path) {
+            Ok(tasks) => Ok(tasks),
+            Err(OrchestratorError::Io { source, .. })
+                if source.kind() == std::io::ErrorKind::NotFound =>
+            {
+                Err(ControlPlaneError::NotFound {
+                    entity: "index",
+                    id: path.display().to_string(),
+                })
+            }
+            Err(err) => Err(ControlPlaneError::Orchestrator(err)),
+        }
+    }
+
+    fn unresolved_dependencies(&self, entry: &TaskEntry, all_tasks: &[TaskEntry]) -> Vec<String> {
+        TaskQueue::get_unresolved_dependencies(entry, all_tasks, Some(&self.active_dir))
+    }
+
+    fn is_dependency_satisfied(&self, dep_code: &str, all_tasks: &[TaskEntry]) -> bool {
+        TaskQueue::is_task_dependency_satisfied(dep_code, all_tasks, Some(&self.active_dir))
+    }
+
+    fn enqueue_execution_queue(
+        &self,
+        cmd: CommandEnvelope<EnqueueTask>,
+    ) -> ControlPlaneResult<CommitReceipt> {
+        if let Some(replayed) =
+            self.check_command_replay::<CommitReceipt>(cmd.command_id.as_deref())?
+        {
+            return Ok(replayed);
+        }
+        let now_iso = self.clock.now_iso8601();
+        let store = self.open_store()?;
+        store.enqueue_task_for_repo(
+            cmd.payload.task_code.as_str(),
+            cmd.payload.repo_id.as_deref(),
+        )?;
+        let receipt = CommitReceipt {
+            entity_id: cmd.payload.task_code.as_str().to_string(),
+            committed_at: now_iso.clone(),
+            version: None,
+        };
+        self.record_command_receipt(
+            cmd.command_id.as_deref(),
+            &receipt.entity_id,
+            &receipt,
+            &now_iso,
+        );
+        Ok(receipt)
+    }
+
+    fn list_pending_execution_candidates(
+        &self,
+    ) -> ControlPlaneResult<Vec<(String, Option<String>)>> {
+        let store = self.open_store()?;
+        Ok(store.queued_tasks_with_repos()?)
+    }
+
+    fn mutate_task_index(
+        &self,
+        cmd: CommandEnvelope<TaskIndexMutation>,
+    ) -> ControlPlaneResult<CommitReceipt> {
+        if let Some(replayed) =
+            self.check_command_replay::<CommitReceipt>(cmd.command_id.as_deref())?
+        {
+            return Ok(replayed);
+        }
+        let now_iso = self.clock.now_iso8601();
+        let index_path = self.index_path();
+        let entity_id = match cmd.payload {
+            TaskIndexMutation::RecordLaunched {
+                task_code,
+                pid,
+                started_at,
+            } => {
+                TaskQueue::record_task_launched(
+                    &index_path,
+                    &task_code,
+                    pid,
+                    started_at.as_deref(),
+                )?;
+                task_code.as_str().to_string()
+            }
+            TaskIndexMutation::ClearStalePid {
+                task_code,
+                expected_pid,
+            } => {
+                TaskQueue::clear_stale_task_pid(&index_path, &task_code, expected_pid)?;
+                task_code.as_str().to_string()
+            }
+            TaskIndexMutation::SetExecutionState {
+                task_code,
+                status,
+                paused,
+                pid,
+            } => {
+                TaskQueue::update_task_execution_state(
+                    &index_path,
+                    &task_code,
+                    status,
+                    paused,
+                    pid,
+                )?;
+                task_code.as_str().to_string()
+            }
+            TaskIndexMutation::ClearPaused { task_code } => {
+                TaskQueue::clear_task_paused(&index_path, &task_code)?;
+                task_code.as_str().to_string()
+            }
+            TaskIndexMutation::RecordStartedAt {
+                task_code,
+                started_at,
+            } => {
+                TaskQueue::update_index(&index_path, |live_tasks| {
+                    if let Some(t) = live_tasks.iter_mut().find(|t| t.code == task_code) {
+                        if t.started_at.is_none() {
+                            t.started_at = Some(started_at.clone());
+                        }
+                    }
+                    Ok(())
+                })?;
+                task_code.as_str().to_string()
+            }
+            TaskIndexMutation::RemoveFromIndex { task_code } => {
+                TaskQueue::update_index(&index_path, |tasks| {
+                    tasks.retain(|t| t.code != task_code);
+                    Ok(())
+                })?;
+                task_code.as_str().to_string()
+            }
+            TaskIndexMutation::UpsertIfMissing { entry } => {
+                let code = entry.code.as_str().to_string();
+                TaskQueue::update_index(&index_path, |tasks| {
+                    if !tasks.iter().any(|t| t.code == entry.code) {
+                        tasks.push((*entry).clone());
+                    }
+                    Ok(())
+                })?;
+                code
+            }
+            TaskIndexMutation::ApplyPatches {
+                remove_codes,
+                patches,
+            } => {
+                let remove_set: std::collections::HashSet<TaskCode> =
+                    remove_codes.into_iter().collect();
+                let mut patch_map: std::collections::HashMap<TaskCode, ExecutionIndexPatch> =
+                    std::collections::HashMap::with_capacity(patches.len());
+                for p in patches {
+                    if p.clear_wait_artifacts {
+                        if let Some(task_dir) = FlowEngine::find_task_dir(
+                            &self.active_dir,
+                            &FlowEngine::normalize_code(p.task_code.as_str()),
+                        ) {
+                            TaskQueue::clear_task_wait_artifacts(&task_dir);
+                        }
+                    }
+                    patch_map.insert(p.task_code.clone(), p);
+                }
+                TaskQueue::update_index(&index_path, |live_tasks| {
+                    if !remove_set.is_empty() {
+                        live_tasks.retain(|t| !remove_set.contains(&t.code));
+                    }
+                    for live in live_tasks.iter_mut() {
+                        if let Some(patch) = patch_map.get(&live.code) {
+                            if let Some(status) = patch.status {
+                                live.status = status;
+                            }
+                            if let Some(paused) = patch.paused {
+                                live.paused = paused;
+                            }
+                            if let Some(pid) = patch.pid {
+                                live.pid = pid;
+                            }
+                            if patch.clear_user_input {
+                                live.user_input = None;
+                            }
+                            if let Some(ref ui) = patch.set_user_input {
+                                live.user_input = ui.clone();
+                            }
+                            if live.started_at.is_none() {
+                                if let Some(ref ts) = patch.started_at {
+                                    live.started_at = Some(ts.clone());
+                                }
+                            }
+                            if let Some((archived, ref archived_at)) = patch.archived {
+                                live.archived = archived;
+                                live.archived_at = archived_at.clone();
+                            }
+                            if let Some(ref ts) = patch.last_updated {
+                                live.last_updated = ts.clone();
+                            }
+                        }
+                    }
+                    Ok(())
+                })?;
+                "batch".to_string()
+            }
+            TaskIndexMutation::RecordHighWater { max_code } => {
+                TaskQueue::record_high_water_code(&self.active_dir, max_code)?;
+                format!("T{max_code}")
+            }
+            TaskIndexMutation::ScrubCompletedWaitState { task_code } => {
+                if let Some(task_dir) = FlowEngine::find_task_dir(
+                    &self.active_dir,
+                    &FlowEngine::normalize_code(task_code.as_str()),
+                ) {
+                    TaskQueue::update_index(&index_path, |tasks| {
+                        if let Some(entry) = tasks.iter_mut().find(|t| t.code == task_code) {
+                            TaskQueue::scrub_residual_wait_state_on_completed(entry, &task_dir);
+                        }
+                        Ok(())
+                    })?;
+                }
+                task_code.as_str().to_string()
+            }
+        };
+        let receipt = CommitReceipt {
+            entity_id,
+            committed_at: now_iso.clone(),
+            version: None,
+        };
+        self.record_command_receipt(
+            cmd.command_id.as_deref(),
+            &receipt.entity_id,
+            &receipt,
+            &now_iso,
+        );
+        Ok(receipt)
     }
 }
 
@@ -1174,6 +1600,50 @@ mod tests {
         fn get_finops_overview(&self) -> ControlPlaneResult<FinOpsOverview> {
             Err(ControlPlaneError::Unavailable("mock".to_string()))
         }
+
+        fn list_existing_index_tasks(&self) -> ControlPlaneResult<Vec<TaskEntry>> {
+            Ok(Vec::new())
+        }
+
+        fn unresolved_dependencies(
+            &self,
+            _entry: &TaskEntry,
+            _all_tasks: &[TaskEntry],
+        ) -> Vec<String> {
+            Vec::new()
+        }
+
+        fn is_dependency_satisfied(&self, _dep_code: &str, _all_tasks: &[TaskEntry]) -> bool {
+            true
+        }
+
+        fn enqueue_execution_queue(
+            &self,
+            cmd: CommandEnvelope<EnqueueTask>,
+        ) -> ControlPlaneResult<CommitReceipt> {
+            Ok(CommitReceipt {
+                entity_id: cmd.payload.task_code.as_str().to_string(),
+                committed_at: "2026-12-29T12:00:00Z".to_string(),
+                version: None,
+            })
+        }
+
+        fn list_pending_execution_candidates(
+            &self,
+        ) -> ControlPlaneResult<Vec<(String, Option<String>)>> {
+            Ok(Vec::new())
+        }
+
+        fn mutate_task_index(
+            &self,
+            _cmd: CommandEnvelope<TaskIndexMutation>,
+        ) -> ControlPlaneResult<CommitReceipt> {
+            Ok(CommitReceipt {
+                entity_id: "index".to_string(),
+                committed_at: "2026-12-29T12:00:00Z".to_string(),
+                version: None,
+            })
+        }
     }
 
     #[test]
@@ -1274,5 +1744,76 @@ mod tests {
         assert!(!after_detail.entry.paused);
         let commentary = std::fs::read_to_string(task_dir.join("commentary.md")).unwrap();
         assert!(commentary.contains("revisit architecture"));
+    }
+
+    #[test]
+    fn test_t17_command_id_replay_on_submit_and_start() {
+        let tmp = tempfile::tempdir().unwrap();
+        let plane = test_plane(&tmp);
+
+        let submit_cmd = CommandEnvelope::local(SubmitTask {
+            slug: "idempotent-task".to_string(),
+            title: Some("Idempotent Task".to_string()),
+            priority: Some("HIGH".to_string()),
+            ..Default::default()
+        })
+        .with_idempotency("cmd-submit-001", None);
+        let first = plane.submit_task(submit_cmd.clone()).unwrap();
+        let replayed = plane.submit_task(submit_cmd).unwrap();
+        assert_eq!(first.code, replayed.code);
+        assert_eq!(first.slug, replayed.slug);
+        assert_eq!(
+            plane.list_tasks(&TaskFilter::default()).unwrap().len(),
+            1,
+            "replaying submit_task with the same command_id must not mint a second task"
+        );
+
+        let start_cmd = CommandEnvelope::local(StartTask {
+            task_code: first.code.clone(),
+            queue_dependencies: false,
+        })
+        .with_idempotency("cmd-start-001", None);
+        let started_first = plane.start_task(start_cmd.clone()).unwrap();
+        let started_replayed = plane.start_task(start_cmd).unwrap();
+        assert_eq!(started_first, started_replayed);
+    }
+
+    #[test]
+    fn test_t17_expected_version_conflict_on_start() {
+        let tmp = tempfile::tempdir().unwrap();
+        let plane = test_plane(&tmp);
+
+        let created = plane
+            .submit_task(CommandEnvelope::local(SubmitTask {
+                slug: "conflict-check".to_string(),
+                title: Some("Conflict Check".to_string()),
+                ..Default::default()
+            }))
+            .unwrap();
+
+        let err = plane
+            .start_task(
+                CommandEnvelope::local(StartTask {
+                    task_code: created.code.clone(),
+                    queue_dependencies: false,
+                })
+                .with_idempotency("cmd-start-stale", Some(999_999)),
+            )
+            .unwrap_err();
+        assert!(
+            matches!(err, ControlPlaneError::Conflict(_)),
+            "stale expected_version must return ControlPlaneError::Conflict, got: {err:?}"
+        );
+
+        let ok = plane
+            .start_task(
+                CommandEnvelope::local(StartTask {
+                    task_code: created.code,
+                    queue_dependencies: false,
+                })
+                .with_idempotency("cmd-start-fresh", None),
+            )
+            .unwrap();
+        assert_eq!(ok.status, TaskStatus::Backlog);
     }
 }

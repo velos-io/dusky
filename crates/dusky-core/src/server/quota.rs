@@ -434,13 +434,9 @@ impl HttpServer {
 
                 if index_path.is_file() {
                     if let Ok(tc) = crate::model::TaskCode::new(&slot.task_code) {
-                        let _ = crate::queue::TaskQueue::update_task_execution_state(
-                            &index_path,
-                            &tc,
-                            None,
-                            Some(false),
-                            None,
-                        );
+                        let _ =
+                            super::orchestrator::ExecutionOrchestrator::for_index_path(&index_path)
+                                .set_execution_state(tc, None, Some(false), None);
                     }
                 }
 
@@ -504,7 +500,9 @@ impl HttpServer {
             if let Some(ref dir) = target_dir {
                 let index_path = dir.join("index.json");
                 if index_path.is_file() {
-                    if let Ok(tasks) = crate::queue::TaskQueue::load_existing_index(&index_path) {
+                    let orch =
+                        super::orchestrator::ExecutionOrchestrator::for_index_path(&index_path);
+                    if let Ok(tasks) = orch.load_existing_tasks() {
                         if let Some(entry) =
                             tasks.iter().find(|t| t.code.as_str() == snap.task_code)
                         {
@@ -512,10 +510,7 @@ impl HttpServer {
                                 || entry.deleted_at.is_some()
                                 || entry.status.lifecycle() == crate::model::TaskStatus::Completed;
                             if !is_terminal {
-                                let _ = crate::queue::TaskQueue::clear_task_paused(
-                                    &index_path,
-                                    &entry.code,
-                                );
+                                let _ = orch.clear_paused(entry.code.clone());
                             }
                         } else {
                             is_terminal = true;

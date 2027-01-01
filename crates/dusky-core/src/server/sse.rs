@@ -274,7 +274,9 @@ impl HttpServer {
             }
         };
         if let Some(path) = index_path {
-            if let Ok(tasks) = crate::queue::TaskQueue::load_index(&path) {
+            if let Ok(tasks) =
+                super::orchestrator::ExecutionOrchestrator::for_index_path(&path).load_all_tasks()
+            {
                 if let Some(task) = tasks.into_iter().find(|t| t.code.as_str() == task_code) {
                     return (Some(task.paused), Some(task.status.as_str().to_string()));
                 }

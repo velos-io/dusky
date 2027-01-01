@@ -166,7 +166,9 @@ impl HttpServer {
         if !index_path.is_file() {
             return false;
         }
-        let Ok(existing) = crate::queue::TaskQueue::load_existing_index(index_path) else {
+        let Ok(existing) = super::orchestrator::ExecutionOrchestrator::for_index_path(index_path)
+            .load_existing_tasks()
+        else {
             return false;
         };
         existing.iter().any(|t| {
@@ -238,7 +240,11 @@ impl HttpServer {
         if is_default_dir {
             if let Ok(db_max) = store.query_max_task_code_number() {
                 if db_max > 0 {
-                    let _ = crate::queue::TaskQueue::record_high_water_code(&target_dir, db_max);
+                    let _ = super::orchestrator::ExecutionOrchestrator::for_dir(
+                        &target_dir,
+                        Some(store),
+                    )
+                    .record_high_water(db_max);
                 }
             }
         }

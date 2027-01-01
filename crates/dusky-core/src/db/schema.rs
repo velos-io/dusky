@@ -158,6 +158,13 @@ pub(crate) fn configure_and_migrate(conn: &mut Connection) -> Result<()> {
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS cp_command_receipts (
+                command_id TEXT PRIMARY KEY,
+                entity_id TEXT NOT NULL,
+                response_json TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            );
             "#,
         )
         .map_err(|e| OrchestratorError::Database(format!("Failed to execute schema migration: {e}")))?;

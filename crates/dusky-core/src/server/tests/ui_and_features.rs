@@ -3093,3 +3093,35 @@ fn test_execution_inspector_surfaces_agent_history_across_sqlite_and_status_log(
     assert_eq!(logs[1].provider.as_deref(), Some("openai"));
     assert_eq!(logs[1].model.as_deref(), Some("gpt-5"));
 }
+
+#[test]
+fn test_t17_no_direct_task_queue_calls_in_server_production_code() {
+    let server_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/server");
+    let mut violations = Vec::new();
+    for entry in std::fs::read_dir(&server_dir).unwrap().flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|e| e.to_str()) != Some("rs") {
+            continue;
+        }
+        let source = std::fs::read_to_string(&path).unwrap();
+        let prod_slice = match source.find("#[cfg(test)]") {
+            Some(idx) => &source[..idx],
+            None => source.as_str(),
+        };
+        for (line_idx, line) in prod_slice.lines().enumerate() {
+            if line.contains("TaskQueue::") {
+                violations.push(format!(
+                    "{}:{}: {}",
+                    path.file_name().unwrap().to_string_lossy(),
+                    line_idx + 1,
+                    line.trim()
+                ));
+            }
+        }
+    }
+    assert!(
+        violations.is_empty(),
+        "production server/*.rs must route backlog I/O through TaskControlPlane/ExecutionOrchestrator, found direct TaskQueue:: calls:\n{}",
+        violations.join("\n")
+    );
+}
