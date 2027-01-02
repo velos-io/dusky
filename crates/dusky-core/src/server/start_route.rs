@@ -305,7 +305,10 @@ impl HttpServer {
         let matched_repo_id = Self::resolve_matched_repo_id(store, repo_root);
         let task_code = crate::model::TaskCode::new(code)
             .map_err(|_| HttpResponse::error(HttpStatus::BadRequest, "Invalid task code format"))?;
-        if orch.enqueue_task(task_code, matched_repo_id).is_err() {
+        if orch
+            .enqueue_task(task_code.clone(), matched_repo_id)
+            .is_err()
+        {
             return Err(HttpResponse::error(
                 HttpStatus::InternalServerError,
                 "Failed to queue task",
@@ -313,7 +316,7 @@ impl HttpServer {
         }
         use crate::traits::Clock;
         let now_iso = crate::traits::SystemClock::new().now_iso8601();
-        let _ = store.record_task_started_at(code, &now_iso);
+        let _ = orch.record_started_at(task_code, now_iso);
         if let Some(wake) = queue_wake {
             wake.store(true, Ordering::SeqCst);
         }

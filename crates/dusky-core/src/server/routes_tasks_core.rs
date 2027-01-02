@@ -1075,11 +1075,12 @@ impl HttpServer {
                             resolve_repo_active_dir(Path::new(&repo.path), repo_root, active_dir);
                         let mut repo_tasks: Vec<BoardTask> = Vec::new();
                         if r_dir.join("index.json").is_file() {
-                            let repo_cp = if active_dir.is_some_and(|ad| ad == r_dir) {
-                                control_plane
-                            } else {
-                                None
-                            };
+                            let repo_cp =
+                                super::orchestrator::ExecutionOrchestrator::scoped_control_plane(
+                                    control_plane,
+                                    active_dir,
+                                    &r_dir,
+                                );
                             match Self::collect_board_tasks_for_dir(
                                 &r_dir,
                                 db,
@@ -1247,13 +1248,9 @@ impl HttpServer {
                     if let Some(store) = db {
                         if let Ok(db_max) = store.query_max_task_code_number() {
                             if db_max > 0 {
-                                let hw_cp = if active_dir.is_some_and(|ad| ad == dir) {
-                                    control_plane
-                                } else {
-                                    None
-                                };
-                                let _ = super::orchestrator::ExecutionOrchestrator::resolve(
-                                    hw_cp,
+                                let _ = super::orchestrator::ExecutionOrchestrator::resolve_scoped(
+                                    control_plane,
+                                    active_dir,
                                     dir,
                                     Some(store),
                                 )

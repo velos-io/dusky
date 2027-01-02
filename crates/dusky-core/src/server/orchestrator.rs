@@ -17,6 +17,37 @@ impl ExecutionOrchestrator {
         Self { control_plane }
     }
 
+    pub fn dirs_match(a: &Path, b: &Path) -> bool {
+        let ca = std::fs::canonicalize(a).unwrap_or_else(|_| a.to_path_buf());
+        let cb = std::fs::canonicalize(b).unwrap_or_else(|_| b.to_path_buf());
+        ca == cb
+    }
+
+    pub fn resolve_scoped(
+        injected: Option<&Arc<dyn TaskControlPlane>>,
+        serve_active_dir: Option<&Path>,
+        target_dir: &Path,
+        db: Option<&SqliteStore>,
+    ) -> Self {
+        match (injected, serve_active_dir) {
+            (Some(cp), Some(serve_dir)) if Self::dirs_match(serve_dir, target_dir) => {
+                Self::from_control_plane(Arc::clone(cp))
+            }
+            _ => Self::for_dir(target_dir, db),
+        }
+    }
+
+    pub fn scoped_control_plane<'a>(
+        injected: Option<&'a Arc<dyn TaskControlPlane>>,
+        serve_active_dir: Option<&Path>,
+        target_dir: &Path,
+    ) -> Option<&'a Arc<dyn TaskControlPlane>> {
+        match (injected, serve_active_dir) {
+            (Some(cp), Some(serve_dir)) if Self::dirs_match(serve_dir, target_dir) => Some(cp),
+            _ => None,
+        }
+    }
+
     pub fn resolve(
         control_plane: Option<&Arc<dyn TaskControlPlane>>,
         active_dir: &Path,

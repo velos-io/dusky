@@ -710,9 +710,6 @@ impl HttpServer {
             let _ = orch.start_task(entry.code.clone(), false);
             use crate::traits::Clock;
             let start_pressed_at = crate::traits::SystemClock::new().now_iso8601();
-            if let Some(store) = db {
-                let _ = store.record_task_started_at(code, &start_pressed_at);
-            }
             let _ = orch.record_started_at(entry.code.clone(), start_pressed_at);
         }
 
@@ -832,9 +829,6 @@ impl HttpServer {
         );
 
         if let Some(store) = db {
-            if let Some(ref started_at) = launched.slot_acquired_at {
-                let _ = store.record_task_started_at(code, started_at);
-            }
             let _ = store.dequeue_task(code);
         }
 
@@ -869,7 +863,7 @@ impl HttpServer {
         active_dir: Option<&Path>,
         repo_root: Option<&Path>,
     ) {
-        Self::dispatch_queued_task_with_wake(db, active_dir, repo_root, None, None);
+        Self::dispatch_queued_task_with_wake(db, active_dir, repo_root, None, None, None);
     }
 
     fn log_queue_dispatch_skip(task_code: &str, summary: &str) {
@@ -1001,6 +995,7 @@ impl HttpServer {
         Some("Queued; waiting for an execution slot".to_string())
     }
 
+    #[cfg(test)]
     pub(super) fn dispatch_queued_pairs_with_admit(
         store: &crate::db::SqliteStore,
         default_dir: &Path,
@@ -1012,6 +1007,35 @@ impl HttpServer {
             &Path,
             &Path,
             Option<&Path>,
+        ) -> std::result::Result<TaskAdmission, HttpResponse>,
+    ) {
+        Self::dispatch_queued_pairs_with_admit_and_cp(
+            store,
+            default_dir,
+            default_repo,
+            worker_db_path,
+            None,
+            None,
+            |entry, tasks, target_dir, target_repo, target_wdb, _cp| {
+                admit(entry, tasks, target_dir, target_repo, target_wdb)
+            },
+        );
+    }
+
+    pub(super) fn dispatch_queued_pairs_with_admit_and_cp(
+        store: &crate::db::SqliteStore,
+        default_dir: &Path,
+        default_repo: &Path,
+        worker_db_path: Option<&Path>,
+        serve_active_dir: Option<&Path>,
+        control_plane: Option<&Arc<dyn crate::control_plane::TaskControlPlane>>,
+        mut admit: impl FnMut(
+            &crate::model::TaskEntry,
+            &[crate::model::TaskEntry],
+            &Path,
+            &Path,
+            Option<&Path>,
+            Option<&Arc<dyn crate::control_plane::TaskControlPlane>>,
         ) -> std::result::Result<TaskAdmission, HttpResponse>,
     ) {
         let _control = super::coordinator::ExecutionCoordinator::default_shared().lock();
@@ -1060,8 +1084,17 @@ impl HttpServer {
             if !idx_path.is_file() {
                 continue;
             }
-            let orch =
-                super::orchestrator::ExecutionOrchestrator::for_dir(&target_dir, Some(store));
+            let orch = super::orchestrator::ExecutionOrchestrator::resolve_scoped(
+                control_plane,
+                serve_active_dir,
+                &target_dir,
+                Some(store),
+            );
+            let scoped_cp = super::orchestrator::ExecutionOrchestrator::scoped_control_plane(
+                control_plane,
+                serve_active_dir,
+                &target_dir,
+            );
             let tasks = match index_cache.get(&idx_path) {
                 Some(cached) => cached.clone(),
                 None => match orch.load_existing_tasks() {
@@ -1133,6 +1166,7 @@ impl HttpServer {
                 &target_dir,
                 &target_repo,
                 target_wdb.as_deref(),
+                scoped_cp,
             ) {
                 Ok(TaskAdmission::Started(_)) => {
                     available -= 1;
@@ -1159,6 +1193,7 @@ impl HttpServer {
         repo_root: Option<&Path>,
         worker_db_path: Option<&Path>,
         queue_wake: Option<&Arc<AtomicBool>>,
+        control_plane: Option<&Arc<dyn crate::control_plane::TaskControlPlane>>,
     ) {
         let (Some(store), Some(dir)) = (db, active_dir) else {
             return;
@@ -1169,12 +1204,14 @@ impl HttpServer {
         if !repo.is_dir() {
             return;
         }
-        Self::dispatch_queued_pairs_with_admit(
+        Self::dispatch_queued_pairs_with_admit_and_cp(
             store,
             dir,
             repo,
             worker_db_path,
-            |entry, tasks, target_dir, target_repo, target_wdb| {
+            Some(dir),
+            control_plane,
+            |entry, tasks, target_dir, target_repo, target_wdb, scoped_cp| {
                 Self::admit_indexed_task(
                     entry,
                     tasks,
@@ -1184,7 +1221,7 @@ impl HttpServer {
                     target_wdb,
                     AdmissionSource::QueueDispatcher,
                     queue_wake,
-                    None,
+                    scoped_cp,
                 )
             },
         );
@@ -1327,8 +1364,16 @@ impl HttpServer {
         repo_root: Option<&Path>,
         worker_db_path: Option<&Path>,
         queue_wake: Option<&Arc<AtomicBool>>,
+        control_plane: Option<&Arc<dyn crate::control_plane::TaskControlPlane>>,
     ) {
         let _guard = coordinator.lock();
-        Self::dispatch_queued_task_with_wake(db, active_dir, repo_root, worker_db_path, queue_wake);
+        Self::dispatch_queued_task_with_wake(
+            db,
+            active_dir,
+            repo_root,
+            worker_db_path,
+            queue_wake,
+            control_plane,
+        );
     }
 }

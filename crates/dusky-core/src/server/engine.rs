@@ -716,6 +716,7 @@ impl HttpServer {
                     self.repo_root.as_deref(),
                     self.worker_db_path.as_deref(),
                     Some(&queue_wake),
+                    self.control_plane.as_ref(),
                 );
                 last_dispatch = std::time::Instant::now();
             }

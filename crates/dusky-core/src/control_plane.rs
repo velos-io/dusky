@@ -1104,6 +1104,11 @@ impl TaskControlPlane for LocalControlPlane {
                     pid,
                     started_at.as_deref(),
                 )?;
+                if let Some(ref ts) = started_at {
+                    if let Some(store) = self.configured_store() {
+                        let _ = store.record_task_started_at(task_code.as_str(), ts);
+                    }
+                }
                 task_code.as_str().to_string()
             }
             TaskIndexMutation::ClearStalePid {
@@ -1136,14 +1141,19 @@ impl TaskControlPlane for LocalControlPlane {
                 task_code,
                 started_at,
             } => {
-                TaskQueue::update_index(&index_path, |live_tasks| {
-                    if let Some(t) = live_tasks.iter_mut().find(|t| t.code == task_code) {
-                        if t.started_at.is_none() {
-                            t.started_at = Some(started_at.clone());
+                if index_path.is_file() {
+                    TaskQueue::update_index(&index_path, |live_tasks| {
+                        if let Some(t) = live_tasks.iter_mut().find(|t| t.code == task_code) {
+                            if t.started_at.is_none() {
+                                t.started_at = Some(started_at.clone());
+                            }
                         }
-                    }
-                    Ok(())
-                })?;
+                        Ok(())
+                    })?;
+                }
+                if let Some(store) = self.configured_store() {
+                    let _ = store.record_task_started_at(task_code.as_str(), &started_at);
+                }
                 task_code.as_str().to_string()
             }
             TaskIndexMutation::RemoveFromIndex { task_code } => {

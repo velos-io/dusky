@@ -3383,3 +3383,458 @@ fn test_t18_http_start_invokes_injected_control_plane_start_task_and_enqueue() {
     );
     assert_eq!(store.queued_tasks().unwrap(), vec![created.code.as_str()]);
 }
+
+#[test]
+fn test_t19_no_direct_record_task_started_at_in_server_production_code() {
+    let server_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/server");
+    let mut violations = Vec::new();
+    for entry in std::fs::read_dir(&server_dir).unwrap().flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|e| e.to_str()) != Some("rs") {
+            continue;
+        }
+        let source = std::fs::read_to_string(&path).unwrap();
+        let prod_slice = match source.find("#[cfg(test)]") {
+            Some(idx) => &source[..idx],
+            None => source.as_str(),
+        };
+        for (line_idx, line) in prod_slice.lines().enumerate() {
+            if line.contains("record_task_started_at") {
+                violations.push(format!(
+                    "{}:{}: {}",
+                    path.file_name().unwrap().to_string_lossy(),
+                    line_idx + 1,
+                    line.trim()
+                ));
+            }
+        }
+    }
+    assert!(
+        violations.is_empty(),
+        "production server/*.rs must route started_at telemetry through TaskControlPlane/ExecutionOrchestrator, found direct record_task_started_at calls:\n{}",
+        violations.join("\n")
+    );
+}
+
+#[test]
+fn test_t19_resolve_scoped_uses_injected_only_when_dirs_match() {
+    use crate::control_plane::{LocalControlPlane, TaskControlPlane};
+    use crate::server::orchestrator::ExecutionOrchestrator;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let primary = tmp.path().join("primary");
+    let secondary = tmp.path().join("secondary");
+    std::fs::create_dir_all(&primary).unwrap();
+    std::fs::create_dir_all(&secondary).unwrap();
+
+    let cp: Arc<dyn TaskControlPlane> = Arc::new(LocalControlPlane::new(
+        tmp.path().to_path_buf(),
+        primary.clone(),
+        None,
+    ));
+
+    let matched = ExecutionOrchestrator::resolve_scoped(Some(&cp), Some(&primary), &primary, None);
+    assert!(
+        Arc::ptr_eq(matched.control_plane(), &cp),
+        "matching canonical serve_active_dir and target_dir must reuse injected Arc"
+    );
+
+    let mismatched =
+        ExecutionOrchestrator::resolve_scoped(Some(&cp), Some(&primary), &secondary, None);
+    assert!(
+        !Arc::ptr_eq(mismatched.control_plane(), &cp),
+        "secondary target_dir must never reuse primary injected Arc"
+    );
+
+    let unscoped = ExecutionOrchestrator::resolve_scoped(Some(&cp), None, &primary, None);
+    assert!(
+        !Arc::ptr_eq(unscoped.control_plane(), &cp),
+        "missing serve_active_dir must fall back to for_dir"
+    );
+}
+
+#[cfg(test)]
+struct T19DispatchSpyControlPlane {
+    inner: crate::control_plane::LocalControlPlane,
+    list_existing_calls: Arc<std::sync::atomic::AtomicUsize>,
+    unresolved_dep_calls: Arc<std::sync::atomic::AtomicUsize>,
+    mutate_calls: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+#[cfg(test)]
+impl crate::control_plane::TaskControlPlane for T19DispatchSpyControlPlane {
+    fn submit_task(
+        &self,
+        cmd: crate::control_plane::CommandEnvelope<crate::control_plane::SubmitTask>,
+    ) -> crate::control_plane::ControlPlaneResult<crate::model::TaskEntry> {
+        self.inner.submit_task(cmd)
+    }
+    fn list_tasks(
+        &self,
+        filter: &crate::control_plane::TaskFilter,
+    ) -> crate::control_plane::ControlPlaneResult<Vec<crate::model::TaskEntry>> {
+        self.inner.list_tasks(filter)
+    }
+    fn list_pending_flow_codes(
+        &self,
+    ) -> crate::control_plane::ControlPlaneResult<Vec<crate::model::TaskCode>> {
+        self.inner.list_pending_flow_codes()
+    }
+    fn get_task_detail(
+        &self,
+        code: &crate::model::TaskCode,
+    ) -> crate::control_plane::ControlPlaneResult<crate::control_plane::TaskDetail> {
+        self.inner.get_task_detail(code)
+    }
+    fn identify_next_stage(
+        &self,
+        code: &crate::model::TaskCode,
+    ) -> crate::control_plane::ControlPlaneResult<crate::control_plane::StageDecision> {
+        self.inner.identify_next_stage(code)
+    }
+    fn next_task_code(&self) -> crate::control_plane::ControlPlaneResult<crate::model::TaskCode> {
+        self.inner.next_task_code()
+    }
+    fn delete_task(
+        &self,
+        cmd: crate::control_plane::CommandEnvelope<crate::model::TaskCode>,
+    ) -> crate::control_plane::ControlPlaneResult<crate::control_plane::CommitReceipt> {
+        self.inner.delete_task(cmd)
+    }
+    fn restore_task(
+        &self,
+        cmd: crate::control_plane::CommandEnvelope<crate::model::TaskCode>,
+    ) -> crate::control_plane::ControlPlaneResult<crate::control_plane::CommitReceipt> {
+        self.inner.restore_task(cmd)
+    }
+    fn start_task(
+        &self,
+        cmd: crate::control_plane::CommandEnvelope<crate::control_plane::StartTask>,
+    ) -> crate::control_plane::ControlPlaneResult<crate::control_plane::StartOutcome> {
+        self.inner.start_task(cmd)
+    }
+    fn rerun_stage(
+        &self,
+        cmd: crate::control_plane::CommandEnvelope<crate::control_plane::RerunStage>,
+    ) -> crate::control_plane::ControlPlaneResult<crate::control_plane::RerunOutcome> {
+        self.inner.rerun_stage(cmd)
+    }
+    fn pause_task(
+        &self,
+        cmd: crate::control_plane::CommandEnvelope<crate::model::TaskCode>,
+    ) -> crate::control_plane::ControlPlaneResult<crate::control_plane::CommitReceipt> {
+        self.inner.pause_task(cmd)
+    }
+    fn resume_task(
+        &self,
+        cmd: crate::control_plane::CommandEnvelope<crate::model::TaskCode>,
+    ) -> crate::control_plane::ControlPlaneResult<crate::control_plane::CommitReceipt> {
+        self.inner.resume_task(cmd)
+    }
+    fn add_commentary(
+        &self,
+        cmd: crate::control_plane::CommandEnvelope<crate::control_plane::AddCommentary>,
+    ) -> crate::control_plane::ControlPlaneResult<crate::control_plane::CommitReceipt> {
+        self.inner.add_commentary(cmd)
+    }
+    fn override_gate(
+        &self,
+        cmd: crate::control_plane::CommandEnvelope<crate::control_plane::GateOverride>,
+    ) -> crate::control_plane::ControlPlaneResult<crate::control_plane::CommitReceipt> {
+        self.inner.override_gate(cmd)
+    }
+    fn answer_clarification(
+        &self,
+        cmd: crate::control_plane::CommandEnvelope<crate::control_plane::ClarificationAnswer>,
+    ) -> crate::control_plane::ControlPlaneResult<crate::control_plane::CommitReceipt> {
+        self.inner.answer_clarification(cmd)
+    }
+    fn list_projects(
+        &self,
+    ) -> crate::control_plane::ControlPlaneResult<Vec<crate::db::RepositoryRecord>> {
+        self.inner.list_projects()
+    }
+    fn register_project(
+        &self,
+        cmd: crate::control_plane::CommandEnvelope<crate::control_plane::RegisterProject>,
+    ) -> crate::control_plane::ControlPlaneResult<crate::db::RepositoryRecord> {
+        self.inner.register_project(cmd)
+    }
+    fn get_settings(&self) -> crate::control_plane::ControlPlaneResult<crate::db::AppSettings> {
+        self.inner.get_settings()
+    }
+    fn update_settings(
+        &self,
+        cmd: crate::control_plane::CommandEnvelope<crate::db::AppSettings>,
+    ) -> crate::control_plane::ControlPlaneResult<crate::control_plane::CommitReceipt> {
+        self.inner.update_settings(cmd)
+    }
+    fn promote_wwsd(
+        &self,
+        cmd: crate::control_plane::CommandEnvelope<crate::control_plane::PromoteWwsd>,
+    ) -> crate::control_plane::ControlPlaneResult<crate::wwsd::WwsdPromoteOutcome> {
+        self.inner.promote_wwsd(cmd)
+    }
+    fn get_phase_logs(
+        &self,
+        code: &crate::model::TaskCode,
+        run_id: &str,
+    ) -> crate::control_plane::ControlPlaneResult<Vec<crate::db::PhaseLogRecord>> {
+        self.inner.get_phase_logs(code, run_id)
+    }
+    fn get_finops_overview(
+        &self,
+    ) -> crate::control_plane::ControlPlaneResult<crate::db::FinOpsOverview> {
+        self.inner.get_finops_overview()
+    }
+    fn list_existing_index_tasks(
+        &self,
+    ) -> crate::control_plane::ControlPlaneResult<Vec<crate::model::TaskEntry>> {
+        self.list_existing_calls
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.inner.list_existing_index_tasks()
+    }
+    fn unresolved_dependencies(
+        &self,
+        entry: &crate::model::TaskEntry,
+        all_tasks: &[crate::model::TaskEntry],
+    ) -> Vec<String> {
+        self.unresolved_dep_calls
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.inner.unresolved_dependencies(entry, all_tasks)
+    }
+    fn is_dependency_satisfied(
+        &self,
+        dep_code: &str,
+        all_tasks: &[crate::model::TaskEntry],
+    ) -> bool {
+        self.inner.is_dependency_satisfied(dep_code, all_tasks)
+    }
+    fn enqueue_execution_queue(
+        &self,
+        cmd: crate::control_plane::CommandEnvelope<crate::control_plane::EnqueueTask>,
+    ) -> crate::control_plane::ControlPlaneResult<crate::control_plane::CommitReceipt> {
+        self.inner.enqueue_execution_queue(cmd)
+    }
+    fn list_pending_execution_candidates(
+        &self,
+    ) -> crate::control_plane::ControlPlaneResult<Vec<(String, Option<String>)>> {
+        self.inner.list_pending_execution_candidates()
+    }
+    fn mutate_task_index(
+        &self,
+        cmd: crate::control_plane::CommandEnvelope<crate::control_plane::TaskIndexMutation>,
+    ) -> crate::control_plane::ControlPlaneResult<crate::control_plane::CommitReceipt> {
+        self.mutate_calls
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.inner.mutate_task_index(cmd)
+    }
+}
+
+#[test]
+fn test_t19_dispatch_queued_pairs_uses_injected_cp_on_primary_dir() {
+    use crate::control_plane::{
+        CommandEnvelope, EnqueueTask, LocalControlPlane, SubmitTask, TaskControlPlane,
+    };
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let repo_a = tmp.path().join("repo-a");
+    let dir_a = tmp.path().join("log-a");
+    std::fs::create_dir_all(repo_a.join(".git")).unwrap();
+    std::fs::create_dir_all(&dir_a).unwrap();
+
+    let db = crate::db::SqliteStore::open(tmp.path().join("dusky.db")).unwrap();
+    let inner =
+        LocalControlPlane::with_store(repo_a.clone(), dir_a.clone(), Some(db.clone()), None);
+    let created = inner
+        .submit_task(CommandEnvelope::local(SubmitTask {
+            slug: "primary-dispatch".to_string(),
+            title: Some("Primary Dispatch".to_string()),
+            ..Default::default()
+        }))
+        .unwrap();
+    inner
+        .enqueue_execution_queue(CommandEnvelope::local(EnqueueTask {
+            task_code: created.code.clone(),
+            repo_id: None,
+        }))
+        .unwrap();
+
+    let list_existing_calls = Arc::new(AtomicUsize::new(0));
+    let unresolved_dep_calls = Arc::new(AtomicUsize::new(0));
+    let mutate_calls = Arc::new(AtomicUsize::new(0));
+    let spy: Arc<dyn TaskControlPlane> = Arc::new(T19DispatchSpyControlPlane {
+        inner,
+        list_existing_calls: Arc::clone(&list_existing_calls),
+        unresolved_dep_calls: Arc::clone(&unresolved_dep_calls),
+        mutate_calls: Arc::clone(&mutate_calls),
+    });
+
+    let mut observed_same_arc = false;
+    HttpServer::dispatch_queued_pairs_with_admit_and_cp(
+        &db,
+        &dir_a,
+        &repo_a,
+        None,
+        Some(&dir_a),
+        Some(&spy),
+        |entry, _, _, _, _, scoped_cp| {
+            observed_same_arc = scoped_cp.is_some_and(|cp| Arc::ptr_eq(cp, &spy));
+            Ok(started_task_admission(entry.code.as_str(), 49001))
+        },
+    );
+
+    assert!(
+        observed_same_arc,
+        "primary dir dispatch must pass the exact injected Arc into admit"
+    );
+    assert_eq!(list_existing_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(unresolved_dep_calls.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn test_t19_dispatch_queued_pairs_skips_injected_cp_on_secondary_dir() {
+    use crate::control_plane::{LocalControlPlane, TaskControlPlane};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let repo_a = tmp.path().join("repo-a");
+    let repo_b = tmp.path().join("repo-b");
+    let dir_a = crate::dusky_home::default_active_dir_for_repo(&repo_a);
+    let dir_b = crate::dusky_home::default_active_dir_for_repo(&repo_b);
+    std::fs::create_dir_all(repo_a.join(".git")).unwrap();
+    std::fs::create_dir_all(repo_b.join(".git")).unwrap();
+    std::fs::create_dir_all(&dir_a).unwrap();
+    std::fs::create_dir_all(&dir_b).unwrap();
+
+    let db = crate::db::SqliteStore::open(tmp.path().join("dusky.db")).unwrap();
+    let _rec_a = db
+        .register_repository("RepoA", repo_a.to_str().unwrap(), true)
+        .unwrap();
+    let rec_b = db
+        .register_repository("RepoB", repo_b.to_str().unwrap(), true)
+        .unwrap();
+
+    std::fs::write(dir_a.join("index.json"), "[]").unwrap();
+    std::fs::write(
+        dir_b.join("index.json"),
+        serde_json::to_string_pretty(&serde_json::json!([{
+            "code": "T10",
+            "slug": "secondary-task",
+            "title": "Secondary Task",
+            "stage": "PENDING",
+            "status": "PENDING",
+            "priority": "HIGH",
+            "created": "2026-12-20T00:00:00Z",
+            "last_updated": "2026-12-20T00:00:00Z",
+            "paused": false
+        }]))
+        .unwrap(),
+    )
+    .unwrap();
+    db.enqueue_task_for_repo("T10", Some(&rec_b.id)).unwrap();
+
+    let list_existing_calls = Arc::new(AtomicUsize::new(0));
+    let unresolved_dep_calls = Arc::new(AtomicUsize::new(0));
+    let mutate_calls = Arc::new(AtomicUsize::new(0));
+    let spy: Arc<dyn TaskControlPlane> = Arc::new(T19DispatchSpyControlPlane {
+        inner: LocalControlPlane::with_store(repo_a.clone(), dir_a.clone(), Some(db.clone()), None),
+        list_existing_calls: Arc::clone(&list_existing_calls),
+        unresolved_dep_calls: Arc::clone(&unresolved_dep_calls),
+        mutate_calls: Arc::clone(&mutate_calls),
+    });
+
+    let mut launched_codes = Vec::new();
+    let mut saw_injected_cp = false;
+    HttpServer::dispatch_queued_pairs_with_admit_and_cp(
+        &db,
+        &dir_a,
+        &repo_a,
+        None,
+        Some(&dir_a),
+        Some(&spy),
+        |entry, _, _, _, _, scoped_cp| {
+            launched_codes.push(entry.code.as_str().to_string());
+            if scoped_cp.is_some() {
+                saw_injected_cp = true;
+            }
+            Ok(started_task_admission(entry.code.as_str(), 49002))
+        },
+    );
+
+    assert_eq!(launched_codes, vec!["T10"]);
+    assert!(
+        !saw_injected_cp,
+        "secondary repo target_dir must receive None for scoped_cp"
+    );
+    assert_eq!(
+        list_existing_calls.load(Ordering::SeqCst),
+        0,
+        "primary injected spy must not be called for secondary repo tasks"
+    );
+    assert_eq!(unresolved_dep_calls.load(Ordering::SeqCst), 0);
+    assert_eq!(mutate_calls.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn test_t19_dispatch_queued_task_with_wake_threads_control_plane() {
+    use crate::control_plane::{
+        CommandEnvelope, EnqueueTask, LocalControlPlane, SubmitTask, TaskControlPlane,
+    };
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let repo_a = tmp.path().join("repo-a");
+    let dir_a = tmp.path().join("log-a");
+    std::fs::create_dir_all(repo_a.join(".git")).unwrap();
+    std::fs::create_dir_all(&dir_a).unwrap();
+
+    let db = crate::db::SqliteStore::open(tmp.path().join("dusky.db")).unwrap();
+    let inner =
+        LocalControlPlane::with_store(repo_a.clone(), dir_a.clone(), Some(db.clone()), None);
+    let created = inner
+        .submit_task(CommandEnvelope::local(SubmitTask {
+            slug: "wake-dispatch".to_string(),
+            title: Some("Wake Dispatch".to_string()),
+            blocked_by: Some(vec!["T99".to_string()]),
+            ..Default::default()
+        }))
+        .unwrap();
+    inner
+        .enqueue_execution_queue(CommandEnvelope::local(EnqueueTask {
+            task_code: created.code.clone(),
+            repo_id: None,
+        }))
+        .unwrap();
+
+    let list_existing_calls = Arc::new(AtomicUsize::new(0));
+    let unresolved_dep_calls = Arc::new(AtomicUsize::new(0));
+    let mutate_calls = Arc::new(AtomicUsize::new(0));
+    let spy: Arc<dyn TaskControlPlane> = Arc::new(T19DispatchSpyControlPlane {
+        inner,
+        list_existing_calls: Arc::clone(&list_existing_calls),
+        unresolved_dep_calls: Arc::clone(&unresolved_dep_calls),
+        mutate_calls: Arc::clone(&mutate_calls),
+    });
+
+    HttpServer::dispatch_queued_task_with_wake(
+        Some(&db),
+        Some(&dir_a),
+        Some(&repo_a),
+        None,
+        None,
+        Some(&spy),
+    );
+
+    assert_eq!(
+        list_existing_calls.load(Ordering::SeqCst),
+        1,
+        "dispatch_queued_task_with_wake must thread injected CP into index load"
+    );
+    assert_eq!(
+        unresolved_dep_calls.load(Ordering::SeqCst),
+        1,
+        "dispatch_queued_task_with_wake must thread injected CP into dependency evaluation"
+    );
+}
