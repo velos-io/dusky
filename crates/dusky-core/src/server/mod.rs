@@ -1,3 +1,4 @@
+mod board;
 mod coordinator;
 mod dispatch;
 mod engine;

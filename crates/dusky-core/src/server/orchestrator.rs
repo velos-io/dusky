@@ -48,15 +48,22 @@ impl ExecutionOrchestrator {
         }
     }
 
+    pub fn for_request_context(
+        control_plane: Option<&Arc<dyn TaskControlPlane>>,
+        context_dir: &Path,
+        db: Option<&SqliteStore>,
+    ) -> Self {
+        Self::resolve_scoped(control_plane, Some(context_dir), context_dir, db)
+    }
+
+    #[allow(dead_code)]
+    #[deprecated(note = "use resolve_scoped or for_request_context in server")]
     pub fn resolve(
         control_plane: Option<&Arc<dyn TaskControlPlane>>,
         active_dir: &Path,
         db: Option<&SqliteStore>,
     ) -> Self {
-        match control_plane {
-            Some(cp) => Self::from_control_plane(Arc::clone(cp)),
-            None => Self::for_dir(active_dir, db),
-        }
+        Self::resolve_scoped(control_plane, Some(active_dir), active_dir, db)
     }
 
     pub fn resolve_for_index(

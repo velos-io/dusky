@@ -353,7 +353,8 @@ impl HttpServer {
                 "Task index not found",
             ));
         }
-        let orch = super::orchestrator::ExecutionOrchestrator::resolve(control_plane, dir, db);
+        let orch =
+            super::orchestrator::ExecutionOrchestrator::for_request_context(control_plane, dir, db);
         let tasks = match orch.load_existing_tasks() {
             Ok(tasks) => tasks,
             Err(crate::control_plane::ControlPlaneError::NotFound { .. }) => {
@@ -620,7 +621,8 @@ impl HttpServer {
             usize,
         ) -> std::result::Result<LaunchedWorker, HttpResponse>,
     {
-        let orch = super::orchestrator::ExecutionOrchestrator::resolve(control_plane, dir, db);
+        let orch =
+            super::orchestrator::ExecutionOrchestrator::for_request_context(control_plane, dir, db);
         let code = entry.code.as_str();
         let repo_root = match repo_root {
             Some(r) => {

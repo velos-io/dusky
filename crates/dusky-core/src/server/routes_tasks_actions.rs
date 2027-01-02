@@ -131,7 +131,7 @@ impl HttpServer {
     ) {
         let index_path = active_dir.join("index.json");
         if index_path.is_file() {
-            if let Ok(tasks) = super::orchestrator::ExecutionOrchestrator::resolve(
+            if let Ok(tasks) = super::orchestrator::ExecutionOrchestrator::for_request_context(
                 control_plane,
                 active_dir,
                 Some(store),

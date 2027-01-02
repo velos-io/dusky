@@ -36,10 +36,11 @@ pub use admission_rate_limit::{AdmissionRateLimiter, ADMISSION_RATE_LIMITED_CODE
 pub use claim::{acquire as acquire_claim, ClaimOutcome, EntryPoint, TaskClaim};
 pub use config::AgentConfig;
 pub use control_plane::{
-    AddCommentary, ClarificationAnswer, CommandEnvelope, CommitReceipt, ControlPlaneError,
-    ControlPlaneResult, EnqueueTask, ExecutionIndexPatch, GateOverride, LocalControlPlane,
-    PromoteWwsd, RegisterProject, RerunOutcome, RerunStage, StageDecision, StartOutcome, StartTask,
-    SubmitTask, TaskControlPlane, TaskDetail, TaskFilter, TaskIndexMutation,
+    AddCommentary, BoardReconcileInput, BoardReconcileOutput, ClarificationAnswer, CommandEnvelope,
+    CommitReceipt, ControlPlaneError, ControlPlaneResult, EnqueueTask, ExecutionIndexPatch,
+    GateOverride, LocalControlPlane, PromoteWwsd, RegisterProject, RerunOutcome, RerunStage,
+    StageDecision, StartOutcome, StartTask, SubmitTask, TaskControlPlane, TaskDetail, TaskFilter,
+    TaskIndexMutation,
 };
 pub use db::{
     default_queue_database_path, derive_slug_from_title, prepare_default_queue_database,

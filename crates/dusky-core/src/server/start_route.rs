@@ -342,7 +342,7 @@ impl HttpServer {
         let target_entry = tasks_snap
             .iter()
             .find(|t| t.code.as_str().eq_ignore_ascii_case(params.code));
-        let orch = super::orchestrator::ExecutionOrchestrator::resolve(
+        let orch = super::orchestrator::ExecutionOrchestrator::for_request_context(
             params.control_plane,
             params.dir,
             Some(store),

@@ -3305,6 +3305,9 @@ fn test_t18_http_start_invokes_injected_control_plane_start_task_and_enqueue() {
         ) -> bool {
             self.inner.is_dependency_satisfied(dep_code, all_tasks)
         }
+        fn is_entry_prerequisite_satisfied(&self, entry: &crate::model::TaskEntry) -> bool {
+            self.inner.is_entry_prerequisite_satisfied(entry)
+        }
         fn enqueue_execution_queue(
             &self,
             cmd: CommandEnvelope<EnqueueTask>,
@@ -3322,6 +3325,12 @@ fn test_t18_http_start_invokes_injected_control_plane_start_task_and_enqueue() {
             cmd: CommandEnvelope<TaskIndexMutation>,
         ) -> ControlPlaneResult<CommitReceipt> {
             self.inner.mutate_task_index(cmd)
+        }
+        fn reconcile_board_index(
+            &self,
+            input: &crate::control_plane::BoardReconcileInput,
+        ) -> ControlPlaneResult<crate::control_plane::BoardReconcileOutput> {
+            self.inner.reconcile_board_index(input)
         }
     }
 
@@ -3610,6 +3619,9 @@ impl crate::control_plane::TaskControlPlane for T19DispatchSpyControlPlane {
     ) -> bool {
         self.inner.is_dependency_satisfied(dep_code, all_tasks)
     }
+    fn is_entry_prerequisite_satisfied(&self, entry: &crate::model::TaskEntry) -> bool {
+        self.inner.is_entry_prerequisite_satisfied(entry)
+    }
     fn enqueue_execution_queue(
         &self,
         cmd: crate::control_plane::CommandEnvelope<crate::control_plane::EnqueueTask>,
@@ -3628,6 +3640,12 @@ impl crate::control_plane::TaskControlPlane for T19DispatchSpyControlPlane {
         self.mutate_calls
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         self.inner.mutate_task_index(cmd)
+    }
+    fn reconcile_board_index(
+        &self,
+        input: &crate::control_plane::BoardReconcileInput,
+    ) -> crate::control_plane::ControlPlaneResult<crate::control_plane::BoardReconcileOutput> {
+        self.inner.reconcile_board_index(input)
     }
 }
 
@@ -3836,5 +3854,48 @@ fn test_t19_dispatch_queued_task_with_wake_threads_control_plane() {
         unresolved_dep_calls.load(Ordering::SeqCst),
         1,
         "dispatch_queued_task_with_wake must thread injected CP into dependency evaluation"
+    );
+}
+
+#[test]
+fn test_t20_server_uses_resolve_scoped_and_board_module_owns_collect() {
+    let server_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/server");
+    let mut violations = Vec::new();
+    for entry in std::fs::read_dir(&server_dir).unwrap().flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|e| e.to_str()) != Some("rs") {
+            continue;
+        }
+        let source = std::fs::read_to_string(&path).unwrap();
+        let prod_slice = match source.find("#[cfg(test)]") {
+            Some(idx) => &source[..idx],
+            None => source.as_str(),
+        };
+        for (line_idx, line) in prod_slice.lines().enumerate() {
+            if line.contains("ExecutionOrchestrator::resolve(") {
+                violations.push(format!(
+                    "{}:{}: {}",
+                    path.file_name().unwrap().to_string_lossy(),
+                    line_idx + 1,
+                    line.trim()
+                ));
+            }
+        }
+    }
+    assert!(
+        violations.is_empty(),
+        "production server/*.rs must use resolve_scoped or for_request_context, found ExecutionOrchestrator::resolve(:\n{}",
+        violations.join("\n")
+    );
+
+    let routes_src = std::fs::read_to_string(server_dir.join("routes_tasks_core.rs")).unwrap();
+    assert!(
+        !routes_src.contains("fn collect_board_tasks_for_dir"),
+        "collect_board_tasks_for_dir must live in server/board.rs, not routes_tasks_core.rs"
+    );
+    let board_src = std::fs::read_to_string(server_dir.join("board.rs")).unwrap();
+    assert!(
+        board_src.contains("fn collect_board_tasks_for_dir"),
+        "server/board.rs must define collect_board_tasks_for_dir"
     );
 }

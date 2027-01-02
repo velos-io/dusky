@@ -488,6 +488,8 @@ impl HttpServer {
         )
     }
 
+    /// Prefer CLI-injected `build_control_plane` for the primary active dir; fall back to a
+    /// scoped local control plane for secondary repo requests or direct test entry points.
     pub(super) fn resolve_control_plane(
         injected: Option<&Arc<dyn TaskControlPlane>>,
         db: Option<&crate::db::SqliteStore>,
